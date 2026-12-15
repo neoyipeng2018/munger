@@ -10,6 +10,12 @@
 
 **Case**: a point-in-time company dossier (documents as of a fixed date, a share price, a task) about a fictional company. Fictional so the model cannot recall the outcome.
 
+**Win**: an experiment outcome where the harness addition improves its target score by a clear, worthwhile margin and causes no regression. Only wins merge into the baseline.
+
+**Regression**: a report that was reliably read under the baseline (a **stable-read** report) and is reliably skipped under the harness addition. A confirmed regression blocks a win.
+
+**Not shown**: an experiment outcome that is neither a win nor a regression. The addition is not merged; it may return later as a new experiment.
+
 **Answer key**: the case author's private record of what a strong answer must notice (the planted insight, the trap, the defensible verdict) and each report's sensor. Never readable by the agent.
 
 **Run**: one headless agent attempt at one case under one harness version.
