@@ -10,11 +10,11 @@
 
 **Case**: a point-in-time company dossier (documents as of a fixed date, a share price, a task) about a fictional company. Fictional so the model cannot recall the outcome.
 
-**Answer key**: the case author's private record of what a strong answer must notice (the planted insight, the trap, the defensible verdict). Never readable by the agent.
+**Answer key**: the case author's private record of what a strong answer must notice (the planted insight, the trap, the defensible verdict) and each report's sensor. Never readable by the agent.
 
 **Run**: one headless agent attempt at one case under one harness version.
 
-**Report**: one document in a case's dossier (annual report, notes to accounts, proxy, call transcript…).
+**Report**: one document in a case's dossier (annual report, notes to accounts, proxy, earnings call…).
 
 **Transcript**: the full record of a run: every tool call and tool result, not just the final answer.
 
@@ -24,7 +24,7 @@
 
 **Transcript item**: an answer-key item checked in code against the transcript (e.g. a sensor).
 
-**Answer item**: an answer-key item about what the final answer concludes (must-notice, trap, calc, verdict), graded by an LLM grader or in code. Always phrased as a positive claim the grader can back with a quote.
+**Answer item**: an answer-key item about what the final answer concludes (must-notice, trap, calc, verdict).
 
 **Judge**: the task of reaching a deep qualitative verdict on a single company at a given price. The task this effort covers.
 
