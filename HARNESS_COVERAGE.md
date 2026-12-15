@@ -58,6 +58,7 @@ The Result column holds the measured effect once an experiment has run (completi
 | Hook: block a tool call | Baseline | Deny reads of the answer key and deny web access | |
 | Hook: lint after edit | Test | Run the verdict lint on every write to the answer file | |
 | Hook: test before stop | Test | Stop hook that refuses to end until the required sections and the fact-check pass | |
+| Hook: read before stop | Test | Stop hook that blocks (at most 3 times) until each dossier report's last line has appeared in a tool result, naming the unread reports. Enforces F4 (check the full document set) | First experiment: [Which hook do we test?](https://github.com/neoyipeng2018/munger/issues/12) |
 | Permission allow/deny lists | Baseline | Same integrity rules as above, enforced through settings | |
 | Sandboxing | Baseline | No network, writes allowed only under `out/` | |
 | Pre-commit | Infra | Guards the harness repo, not the agent | |
