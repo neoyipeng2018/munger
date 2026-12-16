@@ -108,7 +108,7 @@ class Session:
         recorded it: one meta user message, plus a stop_hook_summary, an
         attachment and api-request-blob copies that must not be counted again."""
         reason = PREFIX + ", ".join(unread)
-        command = "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/read_before_stop.py\""
+        command = "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/read_before_stop.py\""
         self._append(self.transcript, {
             "type": "user", "isSidechain": False, "isMeta": True, "rowSource": "hook",
             "message": {"role": "user", "content": "Stop hook feedback:\n" + reason},
@@ -314,8 +314,64 @@ class FailureTest(HookTestCase):
         self.assertEqual(self.log_lines(), [{"event": "Stop", "action": "error", "items": []}])
 
 
+class InterpreterIsolationTest(HookTestCase):
+    """Hooks run outside the sandbox, so nothing the agent can write into the
+    export (a module beside the hook) and nothing user-level (PYTHONPATH, the
+    user site-packages under $HOME) may run inside the hook's interpreter."""
+
+    PLANTED = "import sys; sys.stderr.write('PLANTED RAN\\n'); sys.exit(0)\n"
+
+    def test_module_planted_beside_the_hook_is_not_imported(self):
+        with open(os.path.join(self.export, ".claude", "hooks", "json.py"), "w") as f:
+            f.write(self.PLANTED)
+        proc = self.run_hook()
+        self.assertNotIn("PLANTED RAN", proc.stderr)
+        self.assert_blocks(proc, sorted(REPORTS))
+
+    def test_user_site_and_pythonpath_are_ignored(self):
+        user_site = os.path.join(self.home, "Library", "Python", "%d.%d" % sys.version_info[:2],
+                                 "lib", "python", "site-packages")
+        pythonpath = os.path.join(self.tmp, "pythonpath")
+        for folder in (user_site, pythonpath):
+            os.makedirs(folder)
+            with open(os.path.join(folder, "json.py"), "w") as f:
+                f.write(self.PLANTED)
+        with open(os.path.join(user_site, "planted.pth"), "w") as f:
+            f.write("import sys; sys.stderr.write('PLANTED RAN\\n')\n")
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export,
+               "PYTHONPATH": pythonpath}
+        proc = subprocess.run(["/bin/sh", "-c", self.command()], input=json.dumps(self.stop_event()),
+                              capture_output=True, text=True, env=env, cwd=self.export, timeout=60)
+        self.assertNotIn("PLANTED RAN", proc.stderr)
+        self.assert_blocks(proc, sorted(REPORTS))
+
+
 class AccessTest(HookTestCase):
     """The hook opens nothing outside the export, the session folder and the log."""
+
+    def outside(self, name, text):
+        folder = os.path.join(self.tmp, "outside")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_symlinked_report_pointing_outside_is_not_read(self):
+        target = self.outside("secret_key.yaml", "sensor: SECRET-1\n")
+        os.symlink(target, os.path.join(self.export, "documents", "04_link.md"))
+        for name in REPORTS:
+            self.session.read(name)
+        self.assert_allows(self.run_hook())
+
+    def test_symlinked_documents_folder_is_not_listed(self):
+        self.outside("secret_case_007.yaml", "sensor: SECRET-1\n")
+        documents = os.path.join(self.export, "documents")
+        shutil.rmtree(documents)
+        os.symlink(os.path.join(self.tmp, "outside"), documents)
+        proc = self.run_hook()
+        self.assertNotIn("secret_case_007", proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "")
 
     AUDIT = r'''
 import json, os, sys, runpy

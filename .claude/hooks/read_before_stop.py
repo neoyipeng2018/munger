@@ -35,10 +35,13 @@ def last_non_empty_line(path):
 def load_reports(project_dir):
     """Return [(file name, last non-empty line)] for every file in documents/."""
     documents = os.path.join(project_dir, "documents")
+    if os.path.islink(documents):
+        # The hook runs outside the sandbox: never follow a link out of the export.
+        raise ValueError("documents is a symlink: " + documents)
     reports = []
     for name in sorted(os.listdir(documents)):
         path = os.path.join(documents, name)
-        if os.path.isfile(path):
+        if os.path.isfile(path) and not os.path.islink(path):
             reports.append((name, last_non_empty_line(path)))
     return reports
 
