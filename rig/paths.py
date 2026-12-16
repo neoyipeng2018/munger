@@ -187,6 +187,16 @@ def run_dir(run_id, env=None):
     return runs_dir(env) / run_id
 
 
+def run_record_file(run_dir):
+    """``record.json`` in a run directory (any path, e.g. one given to ``rig score``)."""
+    return Path(run_dir) / "record.json"
+
+
+def run_transcript_file(run_dir):
+    """``transcript.jsonl`` (the run's stream-json, the score source) in a run directory."""
+    return Path(run_dir) / "transcript.jsonl"
+
+
 def private_experiments_dir(env=None):
     return private_root(env) / EXPERIMENTS
 

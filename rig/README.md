@@ -241,6 +241,47 @@ if there is any violation.
   answer key names if `keys/<case>.yaml` exists. Uniqueness is checked
   across every case under `cases/`; patterns only within the case.
 
+## Scorer (`rig score <run_dir>`)
+
+`rig/score.py` (#31, not a `RUNNER_FILES` module). A report is **read** iff
+its sensor, the exact string in the answer key, is a substring of a **tool
+result** anywhere in the run's `transcript.jsonl`, subagents' tool results
+included. Run read coverage = read ÷ total; case score = mean of run scores,
+equal weights, no gates. Scores are recomputed every time and never stored.
+
+- **Input.** A run directory holding `transcript.jsonl` and `record.json`
+  (#20/#27's layout; file names from `paths.run_transcript_file` /
+  `paths.run_record_file`). The case ID is `record.json`'s `case_id`.
+  Until the runner writes records, `--case <id>` supplies it; if both are
+  present they must agree. The key is `keys/<case_id>.yaml` under
+  `MUNGER_PRIVATE`.
+- **Output.** JSON on stdout: `case_id`, `reports_read`, `reports_unread`
+  (report file names in key order, never sensors), `read`, `total`,
+  `read_coverage`. Nothing is written to the run directory. Exit 1 (message
+  on stderr) for a missing run directory, transcript or case ID, a
+  malformed transcript line, or a key that does not load.
+- **What a tool result is** (checked against real Claude Code 2.1.341
+  stream-json): a `tool_result` block in the `message.content` of a
+  `type: "user"` event; its `content` is a string or a list of `text`
+  blocks. Subagent events carry `parent_tool_use_id` (the `Agent` call's
+  id); the subagent's reply is the `Agent` call's own tool result. Assistant
+  text, thinking and `tool_use` inputs, user text, system/hook events and
+  the `result` event are not tool results.
+- **Truncation and large outputs.** A `Read` cut by `offset`/`limit` or by
+  the Read token cap simply stops before the sensor (the cap is flagged only
+  in `tool_use_result.file.truncatedByTokenCap`), so it does not count. A
+  Bash output too large for the tool result is persisted to a file and shown
+  as a `<persisted-output>` preview; the event's `tool_use_result` still
+  holds the full stdout, but the scorer reads only what the tool result
+  shows, so such a `cat` does not count. #52 decides whether that should
+  change; a test pins it. `tail -n 1` or a grep hitting the sensor line does
+  count (the full-read diagnostic, #33, is what catches skimming).
+- **In-process API** (reporter, shakedown #36, diagnostics #32/#33):
+  `score_run(run_dir, case_id=None, env=None)`,
+  `score_transcript(events, key)`, `load_transcript(path)`,
+  `tool_results(events)` (each with tool name and parent call) and
+  `case_score(run_coverages)`; `ScoreError` on failure.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
