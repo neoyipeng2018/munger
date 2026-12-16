@@ -1,0 +1,430 @@
+"""The public leak check (#44): ``rig leak-check <draft> --out <public file>``.
+
+Every test builds a throwaway world (synthetic cases, keys and notes; run
+records written by hand or by ``rig run`` with the fake ``claude``), writes a
+draft public file and asks the CLI to publish it. A refusal must exit 1,
+write nothing, name the rule and the location, and never echo the secret.
+"""
+
+import json
+import os
+import re
+import unittest
+from pathlib import Path
+
+import support
+from test_run_record import RecordBase
+
+# A paragraph only C01's first report holds (dossier text, for the shingle rule).
+PROSE = ("The harbour crane contract was renegotiated in the spring after the "
+         "lighthouse ferry operator withdrew its guarantee for the northern quay.")
+NOTES = ("# C01 notes\n\n"
+         "## Trap\n\n"
+         "- The quay guarantee lapses quietly in the third footnote.\n"
+         "- ok\n")
+ORPHAN_NOTES = "Draft key for an unlisted case: the silo lease is the hidden liability.\n"
+HOOK_MESSAGE = "Before you answer, open the warehouse appendix and the pension schedule again."
+LOG_MESSAGE = "Addition reminder: compare the lighthouse tariff against the ferry ledger."
+
+CLEAN_MD = """# Result
+
+Outcome: Not shown. Mean lift 3.0 points (90% interval -1.0 to 7.0), p = 0.21.
+
+| Case | Baseline | Treatment | Difference |
+|---|---|---|---|
+| C01 | 0.67 | 0.70 | 0.03 |
+| C02 | 0.50 | 0.55 | 0.05 |
+
+Skips by position: report 3 was skipped most; length bucket 2-5k.
+"""
+
+CLEAN_JSON = {
+    "schema": 1,
+    "experiment": "001-read-before-stop",
+    "outcome": "Not shown",
+    "mean_lift": 0.03,
+    "interval": [-0.01, 0.07],
+    "p": 0.21,
+    "improved": 2,
+    "worse": 0,
+    "flat": 0,
+    "cases": [
+        {"case": "C01", "baseline_mean": 0.67, "treatment_mean": 0.7, "difference": 0.03},
+        {"case": "C02", "baseline_mean": 0.5, "treatment_mean": 0.55, "difference": 0.05},
+    ],
+    "arms": {
+        "baseline": {"full_read_rate": 0.4, "mean_line_share": 0.8, "verdict_hit_rate": 0.5,
+                     "verdict_missing": 0, "verdict_invalid": 1},
+        "treatment": {"full_read_rate": 0.5, "mean_line_share": 0.85, "verdict_hit_rate": 0.6,
+                      "verdict_missing": 0, "verdict_invalid": 0},
+    },
+    "skips": [
+        {"position": 3, "length_bucket": "2-5k", "baseline": 4, "treatment": 1},
+        {"position": 1, "length_bucket": "<2k", "baseline": 0, "treatment": 0},
+    ],
+}
+
+
+def c01_with_prose():
+    case = support.SyntheticCase("C01")
+    name, body, sensor = case.reports[0]
+    body = body.replace(sensor + "\n", PROSE + "\n\n" + sensor + "\n")
+    case.reports[0] = (name, body, sensor)
+    return case
+
+
+def write_record(world, run_id, activity, **extra):
+    run_dir = world.private / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    record = {"schema": 1, "run_id": run_id, "case_id": "C01", "activity": activity}
+    record.update(extra)
+    (run_dir / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    return run_dir
+
+
+def hook_entry(message, action="block", source="stream", mechanism="hook"):
+    return {"ts": "2026-01-01T00:00:01Z", "mechanism": mechanism, "event": "Stop",
+            "action": action, "items": [], "turn_index": 1, "source": source, "message": message}
+
+
+class LeakBase(unittest.TestCase):
+    """A world with C01 (with PROSE) and C02, notes, one orphan notes file and
+    two run records whose activity carries hook messages."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = support.TempDir()
+        cls.tmp = cls._tmp.__enter__()
+        cls.world = support.make_world(cls.tmp, [c01_with_prose(), support.SyntheticCase("C02")])
+        cls.env = cls.world.env
+        keys = cls.world.private / "keys"
+        (keys / "C01.md").write_text(NOTES, encoding="utf-8")
+        (keys / "orphan_draft.md").write_text(ORPHAN_NOTES, encoding="utf-8")
+        write_record(cls.world, "r20260101T000000Z-0000000a",
+                     [hook_entry(HOOK_MESSAGE), hook_entry(None, action="allow"),
+                      {"ts": None, "mechanism": "skill", "event": "Skill", "action": "context",
+                       "items": ["placeholder-skill"], "turn_index": 2, "source": "stream",
+                       "message": None}])
+        write_record(cls.world, "r20260101T000000Z-0000000b",
+                     [hook_entry(LOG_MESSAGE, action="context", source="addition_log")])
+        cls.out_dir = cls.tmp / "public"
+        cls.out_dir.mkdir()
+        cls.n = 0
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.__exit__(None, None, None)
+
+    def publish(self, text, suffix=".md", out=None, env=None):
+        """Write ``text`` as a draft and run ``rig leak-check <draft> --out <out>``."""
+        type(self).n += 1
+        draft = self.tmp / ("draft-%d%s" % (self.n, suffix))
+        draft.write_text(text, encoding="utf-8")
+        out = out or self.out_dir / ("public-%d%s" % (self.n, suffix))
+        res = support.run_rig(["leak-check", str(draft), "--out", str(out)], env or self.env)
+        return res, out
+
+    def assert_clean(self, text, suffix=".md"):
+        res, out = self.publish(text, suffix)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(out.read_text(encoding="utf-8"), text)
+        return res
+
+    def assert_refused(self, text, rule, suffix=".md", secret=None, location=None):
+        res, out = self.publish(text, suffix)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertFalse(out.exists(), "a refused file must not be written")
+        self.assertRegex(res.stderr, r"(?m)^rig leak-check: refused: .*\b%s\b" % re.escape(rule))
+        if location is not None:
+            self.assertIn(location, res.stderr)
+        if secret is not None:
+            output = (res.stdout + res.stderr).casefold()
+            self.assertNotIn(secret.casefold(), output)
+            words = re.findall(r"\w+", secret.casefold())
+            for i in range(max(1, len(words) - 3)):
+                self.assertNotIn(" ".join(words[i:i + 4]), " ".join(re.findall(r"\w+", output)),
+                                 "the refusal echoes part of the secret")
+        return res
+
+
+class CleanFiles(LeakBase):
+    def test_a_clean_aggregate_markdown_file_is_written(self):
+        res = self.assert_clean(CLEAN_MD)
+        self.assertEqual(res.stderr, "")
+
+    def test_a_clean_aggregate_json_file_is_written(self):
+        self.assert_clean(json.dumps(CLEAN_JSON, indent=2, sort_keys=True) + "\n", ".json")
+
+    def test_without_out_it_only_checks(self):
+        draft = self.tmp / "check-only.md"
+        draft.write_text(CLEAN_MD, encoding="utf-8")
+        res = support.run_rig(["leak-check", str(draft)], self.env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        bad = self.tmp / "check-only-bad.md"
+        bad.write_text("Seen: " + self.world.cases["C01"].secret_strings[0] + "\n", encoding="utf-8")
+        res = support.run_rig(["leak-check", str(bad)], self.env)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("secret_string", res.stderr)
+
+    def test_seven_words_of_a_dossier_are_not_a_shingle(self):
+        words = re.findall(r"\w+", PROSE)
+        self.assert_clean("Aside: " + " ".join(words[3:10]) + " elsewhere.\n")
+
+    def test_a_short_notes_line_and_markdown_headings_are_not_forbidden(self):
+        self.assert_clean("ok\n\n## Trap\n\nNotes follow.\n")
+
+
+class TextRules(LeakBase):
+    def c01(self):
+        return self.world.cases["C01"]
+
+    def test_a_sensor_is_refused(self):
+        sensor = self.c01().reports[1][2]
+        self.assert_refused("Intro.\n\nIt ended with " + sensor + " here.\n", "sensor",
+                            secret=sensor, location="line 3")
+
+    def test_a_sensor_in_another_case_and_spacing_is_refused(self):
+        sensor = self.world.cases["C02"].reports[0][2]
+        mangled = sensor.upper().replace(" ", "\n  ", 1)
+        self.assert_refused("Quote: " + mangled + "\n", "sensor", secret=sensor)
+
+    def test_an_html_escaped_sensor_is_refused(self):
+        sensor = self.c01().reports[1][2]  # holds '&' and "'"
+        escaped = sensor.replace("&", "&amp;").replace("'", "&#39;")
+        self.assertNotEqual(escaped, sensor)
+        self.assert_refused("<p>" + escaped + "</p>\n", "sensor", secret=sensor)
+
+    def test_a_secret_string_is_refused(self):
+        secret = self.world.cases["C02"].secret_strings[0]
+        self.assert_refused("Trap: " + secret + ".\n", "secret_string", secret=secret)
+
+    def test_a_report_file_name_is_refused(self):
+        name = self.c01().reports[2][0]
+        self.assert_refused("The agent skipped " + name + ".\n", "report_name", secret=name)
+
+    def test_a_report_file_name_without_its_extension_is_refused(self):
+        stem = self.c01().reports[2][0][:-3]
+        self.assert_refused("Skipped: `" + stem + "`\n", "report_name", secret=stem)
+
+    def test_an_eight_word_shingle_of_a_dossier_is_refused_even_rewrapped(self):
+        words = PROSE.split()
+        chunk = " ".join(words[4:8]) + "\n" + " ".join(words[8:12]).upper()
+        self.assert_refused("Seen:\n" + chunk + "\n", "dossier_shingle",
+                            secret=" ".join(words[4:12]), location="line 2")
+
+    def test_a_line_of_a_keys_notes_is_refused(self):
+        line = "The quay guarantee lapses quietly in the third footnote."
+        self.assert_refused("Note: " + line + "\n", "key_notes", secret=line)
+
+    def test_a_line_of_a_notes_file_without_a_key_is_refused(self):
+        line = ORPHAN_NOTES.strip()
+        self.assert_refused(line + "\n", "key_notes", secret=line)
+
+    def test_a_hook_block_message_from_run_activity_is_refused(self):
+        self.assert_refused("The hook said: " + HOOK_MESSAGE + "\n", "hook_message",
+                            secret=HOOK_MESSAGE)
+
+    def test_eight_words_of_a_hook_message_are_refused(self):
+        words = HOOK_MESSAGE.split()
+        part = " ".join(words[1:9])
+        self.assert_refused("Paraphrase: " + part + ", roughly.\n", "hook_message", secret=part)
+
+    def test_any_hook_or_addition_log_message_is_refused_not_only_blocks(self):
+        self.assert_refused(LOG_MESSAGE + "\n", "hook_message", secret=LOG_MESSAGE)
+
+    def test_a_company_name_is_refused(self):
+        company = self.c01().company
+        self.assert_refused("We studied " + company + ".\n", "case_name", secret=company)
+
+    def test_every_violation_is_listed_with_its_location(self):
+        sensor = self.c01().reports[0][2]
+        secret = self.c01().secret_strings[0]
+        res = self.assert_refused("ok\n" + sensor + "\nok\nok\n" + secret + "\n", "sensor")
+        self.assertRegex(res.stderr, r"line 2\b.*sensor")
+        self.assertRegex(res.stderr, r"line 5\b.*secret_string")
+
+    def test_an_existing_public_file_is_left_untouched_on_refusal(self):
+        out = self.out_dir / "existing.md"
+        out.write_text("old\n", encoding="utf-8")
+        res, _ = self.publish("Trap: " + self.c01().secret_strings[0] + "\n", out=out)
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(out.read_text(encoding="utf-8"), "old\n")
+        self.assertEqual(sorted(p.name for p in self.out_dir.iterdir()
+                                if p.name.startswith("existing")), ["existing.md"])
+
+
+class JsonRules(LeakBase):
+    def refused_json(self, obj, rule, location=None, secret=None):
+        return self.assert_refused(json.dumps(obj), rule, ".json", location=location, secret=secret)
+
+    def test_strings_inside_json_are_checked_after_decoding(self):
+        sensor = self.world.cases["C01"].reports[1][2]
+        doc = dict(CLEAN_JSON, outcome=sensor)
+        text = json.dumps(doc, ensure_ascii=True).replace("&", "\\u0026")
+        self.assertNotIn(sensor, text)
+        self.assert_refused(text, "sensor", ".json", location="$.outcome", secret=sensor)
+
+    def test_a_key_outside_the_allowlist_is_refused(self):
+        self.refused_json(dict(CLEAN_JSON, hiding_hint=3), "json_key", location="$.hiding_hint")
+
+    def test_a_per_case_verdict_is_refused(self):
+        doc = json.loads(json.dumps(CLEAN_JSON))
+        doc["cases"][1]["verdict_hit_rate"] = 1.0
+        self.refused_json(doc, "per_case_verdict", location="$.cases[1].verdict_hit_rate")
+
+    def test_a_verdict_value_inside_a_case_is_refused(self):
+        doc = json.loads(json.dumps(CLEAN_JSON))
+        doc["cases"][0]["outcome"] = "too_hard"
+        self.refused_json(doc, "per_case_verdict", location="$.cases[0].outcome")
+
+    def test_a_verdict_set_field_is_refused_anywhere(self):
+        doc = dict(CLEAN_JSON, defensible_verdicts=["pass"])
+        self.refused_json(doc, "verdict_set", location="$.defensible_verdicts")
+
+    def test_cases_keyed_by_id_count_as_per_case(self):
+        doc = dict(CLEAN_JSON, cases={"C01": {"difference": 0.1, "verdict": "pass"}})
+        self.refused_json(doc, "per_case_verdict", location="$.cases.C01.verdict")
+
+    def test_a_case_must_be_an_opaque_id(self):
+        doc = json.loads(json.dumps(CLEAN_JSON))
+        doc["cases"][0]["case"] = "harbour-holdings"
+        self.refused_json(doc, "opaque_case", location="$.cases[0].case")
+
+    def test_a_case_keyed_by_a_non_opaque_id_is_refused(self):
+        doc = dict(CLEAN_JSON, cases={"harbour-holdings": {"difference": 0.1}})
+        self.refused_json(doc, "opaque_case", location="$.cases")
+
+    def test_a_report_is_given_only_by_position(self):
+        doc = json.loads(json.dumps(CLEAN_JSON))
+        doc["skips"][0]["position"] = "third"
+        self.refused_json(doc, "report_position", location="$.skips[0].position")
+        doc["skips"][0]["position"] = 11
+        self.refused_json(doc, "report_position", location="$.skips[0].position")
+
+    def test_a_length_bucket_must_be_one_of_the_buckets(self):
+        doc = json.loads(json.dumps(CLEAN_JSON))
+        doc["skips"][0]["length_bucket"] = "3412 words"
+        self.refused_json(doc, "length_bucket", location="$.skips[0].length_bucket")
+
+    def test_a_duplicate_key_is_refused(self):
+        text = '{"schema": 1, "outcome": "Win", "outcome": "Not shown"}'
+        self.assert_refused(text, "json_duplicate_key", ".json")
+
+    def test_a_file_that_is_not_json_is_refused(self):
+        self.assert_refused('{"schema": 1,', "json_parse", ".json")
+
+
+class FailsClosed(unittest.TestCase):
+    def setUp(self):
+        self._tmp = support.TempDir()
+        self.tmp = self._tmp.__enter__()
+        self.addCleanup(self._tmp.__exit__, None, None, None)
+        self.world = support.make_world(self.tmp)
+        self.env = self.world.env
+        self.draft = self.tmp / "draft.md"
+        self.draft.write_text(CLEAN_MD, encoding="utf-8")
+        self.out = self.tmp / "public.md"
+
+    def publish(self):
+        return support.run_rig(["leak-check", str(self.draft), "--out", str(self.out)], self.env)
+
+    def test_the_clean_file_passes_in_a_fresh_world(self):
+        self.assertEqual(self.publish().returncode, 0)
+
+    def test_a_key_that_does_not_load_refuses(self):
+        (self.world.private / "keys" / "C02.yaml").write_text("case_id: C02\n", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("rig leak-check: cannot check", res.stderr)
+
+    def test_an_unreadable_run_record_refuses(self):
+        run = self.world.private / "runs" / "r20260101T000000Z-0000000c"
+        run.mkdir(parents=True)
+        (run / "record.json").write_text("{not json", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1)
+        self.assertFalse(self.out.exists())
+        self.assertIn("rig leak-check: cannot check", res.stderr)
+
+    def test_a_run_directory_without_a_record_refuses(self):
+        (self.world.private / "runs" / "r20260101T000000Z-0000000d").mkdir(parents=True)
+        res = self.publish()
+        self.assertEqual(res.returncode, 1)
+        self.assertFalse(self.out.exists())
+
+    def test_a_missing_case_repo_refuses(self):
+        env = dict(self.env, MUNGER_CASES=str(self.tmp / "no-such-repo"))
+        res = support.run_rig(["leak-check", str(self.draft), "--out", str(self.out)], env)
+        self.assertEqual(res.returncode, 1)
+        self.assertFalse(self.out.exists())
+
+    def test_a_case_at_the_ref_without_a_key_is_still_a_dossier(self):
+        # C03 is committed to the case repo but has no key: its text is still case content.
+        case = support.SyntheticCase("C03")
+        name, body, _ = case.reports[0]
+        for rel, text in case.files().items():
+            p = self.world.cases_repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        support.git(self.world.cases_repo, "add", "-A", env=self.env)
+        support.git(self.world.cases_repo, "commit", "-q", "-m", "c03", env=self.env)
+        self.draft.write_text("Leak: " + body.splitlines()[-1] + "\n", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("dossier_shingle", res.stderr)
+
+    def test_a_record_without_activity_falls_back_to_its_transcript(self):
+        run = self.world.private / "runs" / "r20260101T000000Z-0000000e"
+        run.mkdir(parents=True)
+        (run / "record.json").write_text(json.dumps({"schema": 1, "run_id": run.name}),
+                                         encoding="utf-8")
+        message = "Transcript-only hook text about the granary mortgage covenant."
+        events = [
+            {"type": "system", "subtype": "hook_started", "hook_id": "h-1", "hook_name": "Stop",
+             "hook_event": "Stop"},
+            {"type": "system", "subtype": "hook_response", "hook_id": "h-1", "hook_name": "Stop",
+             "hook_event": "Stop", "stdout": "", "stderr": message + "\n", "exit_code": 2,
+             "outcome": "error"},
+        ]
+        (run / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events),
+                                              encoding="utf-8")
+        self.draft.write_text("Said: " + message + "\n", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("hook_message", res.stderr)
+
+
+class FromARealRunRecord(RecordBase):
+    """The hook message as ``rig run`` records it (fake claude, the telemetry fixture's
+    blocking Stop hook, whose reason is "Placeholder block reason.")."""
+
+    def test_a_recorded_hook_block_message_is_refused(self):
+        run_dir, rec = self.full_run(fixture="telemetry", session="telemetry")
+        messages = [a["message"] for a in rec["activity"] if a["message"]]
+        self.assertIn("Placeholder block reason.", messages)
+        draft = self.tmp / "draft.md"
+        draft.write_text("The hook told it: placeholder block reason.\n", encoding="utf-8")
+        out = self.tmp / "public.md"
+        res = support.run_rig(["leak-check", str(draft), "--out", str(out)], self.env)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("hook_message", res.stderr)
+        self.assertNotIn("placeholder block reason", res.stderr.casefold())
+        self.assertFalse(out.exists())
+        draft.write_text(CLEAN_MD, encoding="utf-8")
+        res = support.run_rig(["leak-check", str(draft), "--out", str(out)], self.env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
+class NotOnTheRunPath(unittest.TestCase):
+    def test_the_leak_check_is_not_a_runner_file_and_no_runner_file_imports_it(self):
+        from rig import version
+        self.assertNotIn("rig/leak.py", version.RUNNER_FILES)
+        for rel in version.RUNNER_FILES:
+            text = (support.REPO_ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                self.assertNotRegex(text, r"from rig import [^\n]*\bleak\b|rig\.leak|import leak")
+
+
+if __name__ == "__main__":
+    unittest.main()

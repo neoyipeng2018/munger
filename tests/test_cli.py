@@ -6,12 +6,12 @@ import support
 
 RIG_SUBCOMMANDS = (
     "render", "check", "set-version", "key", "export", "run", "score",
-    "selftest", "shakedown", "init", "lock", "run-arm",
+    "selftest", "shakedown", "init", "lock", "run-arm", "leak-check",
 )
 REPORT_STAGES = ("freeze", "confirm", "final")
 # Subcommands whose ticket has landed; every other one is still a stub.
 IMPLEMENTED = ("render", "set-version", "key", "init", "check", "export", "score",
-               "run", "lock")  # #23, #22, #39, #24, #25, #31, #26, #40
+               "run", "lock", "leak-check")  # #23, #22, #39, #24, #25, #31, #26, #40, #44
 STUBBED = tuple(n for n in RIG_SUBCOMMANDS if n not in IMPLEMENTED)
 EXIT_NOT_IMPLEMENTED = 3
 

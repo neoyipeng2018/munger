@@ -12,8 +12,8 @@ Scripts that run fictional **cases** under the **baseline** (`main`) and under a
 - **Entry points.** The rig CLI is `python3 -m rig <subcommand>`, run from the
   repo root (or with the repo root on `PYTHONPATH`). Subcommands: `render`,
   `check`, `set-version`, `key`, `export`, `run`, `score`, `selftest`,
-  `shakedown`, `init`, `lock`, `run-arm`, plus `paths` (print the resolved
-  roots) and `runner-version`. A subcommand whose ticket hasn't landed exits 3
+  `shakedown`, `init`, `lock`, `run-arm`, `leak-check`, plus `paths` (print
+  the resolved roots) and `runner-version`. A subcommand whose ticket hasn't landed exits 3
   with `not implemented`. The reporter is a separate entry point,
   `python3 scripts/experiment_report.py freeze|confirm|final` (name fixed by
   #19). Exit codes: 0 ok, 1 failure, 2 usage error, 3 not implemented.
@@ -166,9 +166,11 @@ case, and anything in `documents/` that is not a regular file.
 
 Which caller uses which strings:
 
-- the exporter's static harness check (#25) and the public leak check (#44):
-  `answer_key_strings()`, every sensor and every secret string (the leak
-  check also uses `load_keys` for report file names and `all_key_notes`);
+- the exporter's static harness check (#25): `answer_key_strings()`, every
+  sensor and every secret string; the public leak check (#44) uses
+  `load_keys` for the same strings and the report file names, and reads
+  every `keys/*.md` itself (not `all_key_notes`, which skips notes without a
+  key);
 - the validity classifier (#29): `other_case_sensors(case_id)`, the other
   cases' sensors only. Secret strings are not used for validity: an agent
   can reproduce trap wording on its own, and those runs must not be
@@ -833,6 +835,47 @@ adds a `full_read` object to the output: per report, in key order, `file`,
   env=None)`, `full_read_transcript(events, key, dossier)`,
   `attribute(results, dossier)` and `load_dossier(key, env=None,
   case_tree=None)`; `score.ScoreError` on failure.
+
+## Public leak check (`rig leak-check <draft> [--out <file>]`)
+
+`rig/leak.py` (#44, not a `RUNNER_FILES` module: it runs inside the
+reporter, after the runs, and nothing on the run path imports it; a test
+checks both). Every public write goes through it: the reporter (#45-#49)
+writes `results.public.json`, `FREEZE.md` and `RESULT.md`'s generated
+sections only with `leak.write_public(path, text, env=None,
+forbidden=None)`, which raises `leak.LeakError` (`violations`) and writes
+nothing, or `leak.LeakCheckError` if the check can't run. `rig leak-check
+<draft> --out <file>` does the same from the command line (without `--out` it
+only checks). Exit 1 on a refusal, naming each rule and location (`line N`,
+or a JSON path such as `$.cases[1].verdict`) and never the matched text.
+Full rules in the module docstring.
+
+- **Forbidden text** (loaded fresh each call; fails closed: a key that
+  doesn't load, an unreadable case tree, notes file or run record, or a run
+  directory without `record.json` is a `LeakCheckError`): every key's
+  sensors (`sensor`) and `secret_strings` (`secret_string`); every report file
+  name and its stem (`report_name`); non-opaque case IDs and each case's
+  `company` (`case_name`); any 8-word shingle of any report of any case
+  under `cases/` at `MUNGER_CASES_REF` or at a key's `case_tree`
+  (`dossier_shingle`); any line (16+ characters, 3+ words, Markdown prefix
+  dropped) or 8-word shingle of any `keys/*.md`, keyed or not (`key_notes`);
+  and the `message` of every `activity` entry of every run record, whatever
+  its action, whole or as an 8-word shingle (`hook_message`). Hook output is
+  not a tool result, so #29's contamination check never sees it.
+- **Matching** ignores case and treats any whitespace run as one space; names
+  must stand alone; each text is also checked with HTML entities and
+  backslash escapes undone. JSON strings are checked after decoding.
+- **Public JSON** (`.json`): keys only from `leak.PUBLIC_JSON_KEYS` or data
+  keys (opaque case IDs, positions `"1"`..`"10"`, `leak.LENGTH_BUCKETS`
+  `<2k`, `2-5k`, `5-10k`); no `VERDICT_SET_KEYS` field; no verdict key or
+  value inside a per-case entry (per-arm aggregates such as
+  `verdict_hit_rate` are fine); cases only as `C01`-style IDs; reports only
+  as `position` (1-10) and `length_bucket`; no duplicate keys, no `NaN`.
+  Reporter tickets add the keys they publish to `PUBLIC_JSON_KEYS`.
+- **Gaps**: a hook message longer than 4096 characters is checked only as
+  far as the record kept it; `TASK.md` (mostly the public template) is not
+  shingled, though its company name is caught; a paraphrase shorter than 8
+  words is not caught.
 
 ## YAML subset
 
