@@ -66,7 +66,7 @@ PARENT_HARNESS = ("CLAUDE.md", "CLAUDE.local.md", ".claude")
 RunResult = collections.namedtuple("RunResult", [
     "run_id",     # str
     "run_dir",    # Path: $MUNGER_PRIVATE/runs/<run_id>
-    "export",     # export.ExportResult (the export is kept)
+    "export",     # export.ExportResult (collection deletes the export unless an error keeps it)
     "session_id",  # str
     "exit_code",  # int or None (killed)
     "timed_out",  # bool
@@ -273,13 +273,14 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     except BaseException:
         export.remove_export(result, env)
         raise
+    # From here on the run directory exists: nothing that can raise runs
+    # outside the try below, so whatever happens the run is collected,
+    # cleaned up and indexed.
     exp = str(result.path)
     session_id = str(uuid.uuid4())
-    task = (result.path / export.TASK).read_text(encoding="utf-8")
-    prompt = runline.prompt(task, exp)
-    argv = runline.argv(prompt, exp, str(root), session_id)
     addition_log = paths.export_addition_log_file(exp)
-    run_env = runline.environment(parent_env, addition_log)
+    # What collection's purge runs with if the run line could not be built.
+    run_env = parent_env
     record = {
         "schema": RECORD_SCHEMA,
         "run_id": run_id,
@@ -294,7 +295,7 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "branch": branch,
         "harness_commit": result.harness_commit,
         "harness_hash": fixed["harness_hash"],
-        "exported_files": dict(result.manifest["files"]),
+        "exported_files": None,
         "runner_version": fixed["runner_version"],
         "requested_model": runline.MODEL,
         "requested_effort": runline.EFFORT,
@@ -302,10 +303,10 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "claude_code_version": None,
         "system_init": None,
         "transcript_unparsed_lines": 0,
-        "settings": runline.settings(exp, str(root)),
-        "disallowed_tools": runline.disallowed_tools(exp),
-        "argv": argv,
-        "env_added": runline.env_additions(addition_log),
+        "settings": None,
+        "disallowed_tools": None,
+        "argv": None,
+        "env_added": None,
         "claude_path": claude,
         "export": exp,
         "session_id": session_id,
@@ -332,9 +333,19 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     start = time.monotonic()
     proc = None
     start_error = None
+    failure = None
     try:
-        # Inside the try: if even this fails, the run is still collected,
-        # cleaned up and indexed below.
+        task = (result.path / export.TASK).read_text(encoding="utf-8")
+        prompt = runline.prompt(task, exp)
+        argv = runline.argv(prompt, exp, str(root), session_id)
+        run_env = runline.environment(parent_env, addition_log)
+        record.update({
+            "exported_files": dict(result.manifest["files"]),
+            "settings": runline.settings(exp, str(root)),
+            "disallowed_tools": runline.disallowed_tools(exp),
+            "argv": argv,
+            "env_added": runline.env_additions(addition_log),
+        })
         _write_record(run_dir, record)
         with open(str(paths.run_transcript_file(run_dir)), "wb") as out, \
                 open(str(paths.run_stderr_file(run_dir)), "wb") as err:
@@ -358,13 +369,16 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
                     os.killpg(proc.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass
+    except BaseException as exc:
+        failure = "%s: %s" % (type(exc).__name__, exc)
+        raise
     finally:
         record.update({
             "ended_at": _utc(),
             "wall_seconds": round(time.monotonic() - start, 3),
             "exit_code": None if (timed_out or proc is None) else proc.returncode,
             "timed_out": timed_out,
-            "error": start_error,
+            "error": start_error or failure,
         })
         # Collect and clean up whatever happened, even on an interrupt.
         record["collection"] = collect.collect(result, run_dir, session_id, claude, run_env, env)

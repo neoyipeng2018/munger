@@ -42,9 +42,11 @@ RECORD_FIELDS = {
     "error", "collection", "collected_at",
     "validity", "disposition", "telemetry", "activity", "lock_hashes",
 }
-INDEX_FIELDS = {"run_id", "experiment", "arm", "case_id", "case_tree", "case_set_version",
+INDEX_FIELDS = {"run_id", "experiment", "arm", "run_number", "replaces_run_id",
+                "case_id", "case_tree", "case_set_version", "branch", "harness_commit",
                 "harness_hash", "runner_version", "requested_model", "requested_effort",
-                "claude_code_version", "disposition"}
+                "claude_code_version", "exit_code", "timed_out", "disposition",
+                "collection_ok"}
 SCOREISH = re.compile(r"score|coverage|verdict|reports_read|full_read|line_share", re.I)
 
 
@@ -219,8 +221,11 @@ class Layout(RecordBase):
         lines = self.index()
         self.assertEqual(len(lines), 1)
         self.assertEqual(set(lines[0]), INDEX_FIELDS)
-        for k in INDEX_FIELDS:
+        for k in INDEX_FIELDS - {"collection_ok"}:
             self.assertEqual(lines[0][k], self.rec[k], k)
+        self.assertIs(lines[0]["collection_ok"], True)
+        self.assertEqual((lines[0]["branch"], lines[0]["harness_commit"]), ("main", self.sha))
+        self.assertEqual((lines[0]["exit_code"], lines[0]["timed_out"]), (0, False))
         run_dir2, rec2 = self.full_run()
         lines = self.index()
         self.assertEqual([l["run_id"] for l in lines], [self.rec["run_id"], rec2["run_id"]])
@@ -292,11 +297,41 @@ class HarnessHash(RecordBase):
         self.assertEqual(hook, ls_tree_hash(self.repo, "hook", self.env))
         self.assertEqual(main, hashlib.sha256(b"").hexdigest())
 
+    def test_user_git_config_does_not_change_it(self):
+        # The reuse key (#42) must not depend on the experimenter's git config:
+        # core.quotePath changes how ls-tree prints a non-ASCII path.
+        self.commit_on("accent", {".claude/skills/café/SKILL.md": "# Café\n"})
+        hashes = []
+        for quote in ("true", "false"):
+            cfg = self.tmp / ("gitconfig-%s" % quote)
+            cfg.write_text("[core]\n\tquotePath = %s\n" % quote, encoding="utf-8")
+            self.env["GIT_CONFIG_GLOBAL"] = str(cfg)
+            hashes.append(self.hash_of("accent"))
+        self.assertEqual(hashes[0], hashes[1])
+        self.env["GIT_CONFIG_GLOBAL"] = os.devnull
+        self.assertEqual(hashes[0], ls_tree_hash(self.repo, "accent", self.env))
+
     def test_claude_md_and_agents_md_count(self):
         self.commit_on("cmd", {"CLAUDE.md": "# Harness\n"})
         self.commit_on("agents", {"AGENTS.md": "# Harness\n"})
         hashes = {self.hash_of(b) for b in ("main", "cmd", "agents")}
         self.assertEqual(len(hashes), 3)
+
+
+class WholeProjectFolderIsCopied(RecordBase):
+    def test_everything_the_purge_deletes_is_copied_first(self):
+        extra = {"other.jsonl.superseded-1700000000": '{"set": "aside"}\n',
+                 "memory/MEMORY.md": "# notes\n"}
+        run_dir, rec = self.full_run(project_files=extra)
+        self.assertEqual(rec["collection"]["errors"], [])
+        for rel, text in extra.items():
+            self.assertEqual((run_dir / "session" / "project" / rel).read_text(encoding="utf-8"),
+                             text)
+        sid = rec["session_id"]
+        self.assertEqual(rec["collection"]["session"]["files"], sorted([
+            "%s.jsonl" % sid, "subagents/agent-a0f1c2d3e4.jsonl",
+            "project/other.jsonl.superseded-1700000000", "project/memory/MEMORY.md"]))
+        self.assertEqual(len(self.purges()), 1)
 
 
 class AnswerHandling(RecordBase):
@@ -477,6 +512,21 @@ class UnwritableRecordIsStillIndexed(RecordBase):
         self.assertTrue((self.world.private / "runs" / lines[0]["run_id"]).is_dir())
         self.assertEqual(os.listdir(str(self.world.export_root)), [])
 
+    def test_a_failure_building_the_run_line_is_still_collected_and_indexed(self):
+        from rig import runline, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all")
+        with mock.patch.object(runline, "prompt", side_effect=ValueError("bad TASK.md")):
+            with self.assertRaises(ValueError):
+                runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.assertEqual(self.calls(), [])
+        lines = self.index()
+        self.assertEqual(len(lines), 1, lines)
+        run_dir = self.world.private / "runs" / lines[0]["run_id"]
+        rec = load(run_dir / "record.json")
+        self.assertIn("bad TASK.md", rec["error"])
+        self.assertIsNone(rec["exit_code"])
+        self.assertEqual(os.listdir(str(self.world.export_root)), [])
+
     def test_final_record_write_failure_is_reported(self):
         from rig import runner
         support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
@@ -494,6 +544,7 @@ class UnwritableRecordIsStillIndexed(RecordBase):
             res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
         self.assertTrue(any(e.startswith("record:") for e in res.errors), res.errors)
         self.assertEqual([l["run_id"] for l in self.index()], [res.run_id])
+        self.assertIs(self.index()[0]["collection_ok"], False)
 
 
 class InProcessExperimentFields(RecordBase):

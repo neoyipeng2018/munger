@@ -10,7 +10,8 @@ cleans up, in this order:
    exporter wrote under the private root);
 3. the persisted session -> ``session/``: ``<session_id>.jsonl`` and the
    session's folder (``subagents/``, and ``tool-results/`` if any) from
-   ``paths.claude_project_dir(export)``, copied **before** the purge;
+   ``paths.claude_project_dir(export)``, and anything else in that project
+   folder -> ``session/project/``, copied **before** the purge;
 4. ``claude purge <export> --yes`` (:func:`rig.runline.purge_argv`): deletes
    the run's project (transcripts, its entry in Claude Code's global config, history
    lines) so no later run sees it; one purge at a time (a lock file under the
@@ -54,13 +55,18 @@ PURGE_TIMEOUT_SECONDS = 300
 # Under the private root: serialises purges across parallel runs (see _purge).
 PURGE_LOCK = "purge.lock"
 SESSION_DIR = "session"
+# In session/: the rest of the project folder (anything but the session's own
+# transcript and folder), which the purge would otherwise lose.
+PROJECT_REST = "project"
 EXPORT_MANIFEST = "export-manifest.json"
 # The pathspec the harness hash is taken over (#8): the files export.py exports.
 HARNESS_PATHSPEC = export.HARNESS_PATHS
 # Fields of a runs/index.jsonl line, in order (#27).
-INDEX_FIELDS = ("run_id", "experiment", "arm", "case_id", "case_tree", "case_set_version",
+# Plus ``collection_ok``: true if collection (and writing record.json) had no errors.
+INDEX_FIELDS = ("run_id", "experiment", "arm", "run_number", "replaces_run_id",
+                "case_id", "case_tree", "case_set_version", "branch", "harness_commit",
                 "harness_hash", "runner_version", "requested_model", "requested_effort",
-                "claude_code_version", "disposition")
+                "claude_code_version", "exit_code", "timed_out", "disposition")
 
 
 class CollectError(Exception):
@@ -70,8 +76,13 @@ class CollectError(Exception):
 # -- record fields -------------------------------------------------------------------------
 
 def harness_hash(repo, commit, env=None):
-    """sha256 of ``git ls-tree -r <commit> -- .claude CLAUDE.md AGENTS.md`` (#8, #20)."""
-    res = subprocess.run(["git", "ls-tree", "-r", commit, "--"] + list(HARNESS_PATHSPEC),
+    """sha256 of ``git ls-tree -r <commit> -- .claude CLAUDE.md AGENTS.md`` (#8, #20).
+
+    Part of the reuse key (#42), so it must not depend on the user's git
+    config: ``core.quotePath`` (how a non-ASCII path is printed) is pinned to
+    git's default, and paths are printed from the repo root (the cwd)."""
+    res = subprocess.run(["git", "-c", "core.quotePath=true", "ls-tree", "-r", commit, "--"]
+                         + list(HARNESS_PATHSPEC),
                          cwd=str(repo), capture_output=True, stdin=subprocess.DEVNULL,
                          env=None if env is None else dict(env))
     if res.returncode != 0:
@@ -129,7 +140,10 @@ def core_fields(run_dir):
 
 
 def index_line(record):
-    return {k: record.get(k) for k in INDEX_FIELDS}
+    line = {k: record.get(k) for k in INDEX_FIELDS}
+    collection = record.get("collection")
+    line["collection_ok"] = isinstance(collection, dict) and not collection.get("errors")
+    return line
 
 
 def append_index(record, env=None):
@@ -193,34 +207,42 @@ def _write_manifest(result, run_dir):
 
 
 def _copy_session(exp, session_id, run_dir, env):
-    """Copy ``<session>.jsonl`` and ``<session>/`` into ``session/``. Returns
-    the copied files (relative to ``session/``) and what the project folder held."""
+    """Copy the run's whole project folder into ``session/``, as the purge
+    deletes all of it: ``<session>.jsonl`` -> ``session/<session>.jsonl``, the
+    session folder's contents (``subagents/``, ...) -> ``session/``, and
+    anything else (a set-aside transcript, ``memory/``) ->
+    ``session/project/``, as it was. Returns the copied files (relative to
+    ``session/``) and what the project folder held."""
     project = paths.claude_project_dir(exp, env)
     dest = run_dir / SESSION_DIR
     dest.mkdir(exist_ok=True)
     entries = sorted(os.listdir(str(project))) if project.is_dir() else []
-    copied = []
     main = project / (session_id + ".jsonl")
-    if _copy_regular(main, dest / main.name) == "copied":
-        copied.append(main.name)
+    _copy_regular(main, dest / main.name)
     folder = project / session_id
     if folder.is_dir() and not folder.is_symlink():
         for name in sorted(os.listdir(str(folder))):
-            src = folder / name
-            if src.is_symlink():
-                continue
-            if src.is_dir():
-                shutil.copytree(str(src), str(dest / name), symlinks=True)
-            elif src.is_file():
-                shutil.copy2(str(src), str(dest / name))
-            else:
-                continue
-        for root, _dirs, files in os.walk(str(dest)):
-            for f in files:
-                rel = os.path.relpath(os.path.join(root, f), str(dest))
-                if rel not in copied:
-                    copied.append(rel)
+            _copy_entry(folder / name, dest / name)
+    rest = [name for name in entries if name not in (main.name, session_id)]
+    if rest:
+        (dest / PROJECT_REST).mkdir()
+        for name in rest:
+            _copy_entry(project / name, dest / PROJECT_REST / name)
+    copied = []
+    for root, _dirs, files in os.walk(str(dest)):
+        for f in files:
+            copied.append(os.path.relpath(os.path.join(root, f), str(dest)))
     return {"project_dir": str(project), "project_entries": entries, "files": sorted(copied)}
+
+
+def _copy_entry(src, dst):
+    """Copy a file, folder or symlink (as a symlink, never followed)."""
+    if src.is_symlink():
+        os.symlink(os.readlink(str(src)), str(dst))
+    elif src.is_dir():
+        shutil.copytree(str(src), str(dst), symlinks=True)
+    elif src.is_file():
+        shutil.copy2(str(src), str(dst))
 
 
 def _purge(claude, exp, run_env, env):

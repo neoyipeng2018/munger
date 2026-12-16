@@ -423,9 +423,11 @@ silently):
    mode the agent set to `000` on either is made readable first);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
-   `<session>.jsonl` -> `session/<session>.jsonl` and the session folder
-   (`subagents/`, and `tool-results/` if any) -> `session/`, **before** the
-   purge;
+   `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
+   (`subagents/`, and `tool-results/` if any) -> `session/`, and anything
+   else in the project folder (a set-aside transcript, `memory/`) ->
+   `session/project/`, as it was (symlinks copied as symlinks), all
+   **before** the purge, which deletes the whole project folder;
 4. `claude purge <export> --yes` (`runline.purge_argv`), with the run's
    environment. `claude purge [path]` takes a **project** path, not a
    session: it deletes that project's transcripts and memory under
@@ -455,7 +457,12 @@ silently):
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
 written), `export-manifest.json`, `addition-log.jsonl` (if written),
-`session/` (`<session>.jsonl`, `subagents/`).
+`session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
+project folder held anything else).
+
+Anything that fails once the run directory exists (building the run line,
+writing `record.json`, an interrupt) still goes through collection, cleanup
+and the index line, and is recorded in `error`.
 
 **`record.json`** (`schema` 1; JSON, sorted keys):
 
@@ -469,7 +476,7 @@ written), `export-manifest.json`, `addition-log.jsonl` (if written),
 | `case_set_ref` | the case commit the export used (`ExportResult.case_commit`), a full SHA |
 | `case_set_version` | `caseset.set_version(commit=case commit)` |
 | `branch`, `harness_commit` | the public repo branch (`null` with `--commit`) and commit (reference only) |
-| `harness_hash` | sha256 of `git ls-tree -r <harness_commit> -- .claude CLAUDE.md AGENTS.md`'s output |
+| `harness_hash` | sha256 of `git ls-tree -r <harness_commit> -- .claude CLAUDE.md AGENTS.md`'s output, run from the repo root with `core.quotePath` pinned to git's default (`true`), so the user's git config cannot change it |
 | `exported_files` | `{path: sha256}` of every exported file (the manifest's `files`) |
 | `runner_version` | RUNNER_VERSION |
 | `requested_model`, `requested_effort` | `runline.MODEL`, `runline.EFFORT` |
@@ -492,10 +499,13 @@ or verdict; the scorer recomputes them from the transcript (a test checks
 every key).
 
 **`runs/index.jsonl`**: one line per run with `run_id`, `experiment`,
-`arm`, `case_id`, `case_tree`, `case_set_version`, `harness_hash`,
+`arm`, `run_number`, `replaces_run_id`, `case_id`, `case_tree`,
+`case_set_version`, `branch`, `harness_commit`, `harness_hash`,
 `runner_version`, `requested_model`, `requested_effort`,
-`claude_code_version`, `disposition` (the baseline-reuse key and enough to
-query on).
+`claude_code_version`, `exit_code`, `timed_out`, `disposition` (each as in
+`record.json`) and `collection_ok` (true if `collection.errors` is empty,
+a failed `record.json` write included): the baseline-reuse key and enough
+to query on.
 
 ## Case check (`rig check <case>`)
 
