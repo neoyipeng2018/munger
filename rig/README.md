@@ -67,7 +67,8 @@ spelling them; it adds the repo paths and the answer-key strings itself.
 `RUNNER_VERSION` is the sha256 over the rig files that decide how a run
 executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
 `rig/runline.py` (run-line constants), `rig/collect.py` (collection and
-the run record, #27), `rig/validity.py` (validity), and the
+the run record, #27), `rig/validity.py` (validity), `rig/lock.py` (the PREREG/FREEZE gate,
+#40), and the
 modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
 reader), `rig/keys.py` (answer-key loader, #22) and `rig/caseset.py` (case
 tree hash and case-set version, #23: the runner records both, and the key
@@ -128,7 +129,8 @@ stable-read, flag, confirmation runs, Fisher α, metrics, diagnostics).
 (`{EXPORT}`, `{PROMPT}`, ...) for the per-run values so the text doesn't
 depend on the environment. Unless `--case-set-version` is given, the
 case-set version (#23) is rendered with `rule.PENDING_MARK` (`PENDING`);
-`rig lock` (#40) should refuse a `PREREG.md` that still contains it.
+`rig lock` (#40) refuses a `PREREG.md` whose `case_set_version` or `## Run
+line` section is still pending (only those fields: free text may say it).
 `PREREG.md` opens with a `## Parameters` YAML-subset block (experiment,
 branch, baseline, metric, direction, cases, runs_per_case,
 case_set_version); later tickets read it with `experiment.parse_prereg`, not
@@ -492,7 +494,7 @@ and the index line, and is recorded in `error`.
 | `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `validity`, `disposition` | `null`: #29 |
 | `telemetry`, `activity` | `null`: #30 |
-| `lock_hashes` | `null`: the PREREG/FREEZE hashes in force, #40 |
+| `lock_hashes` | `{prereg_sha256, freeze_sha256}`: the hashes in force (#40, *Pre-registration locks*); each `null` when not in force, both for a run with no experiment |
 
 **No scores.** Nothing in the record or the index is a score, coverage
 or verdict; the scorer recomputes them from the transcript (a test checks
@@ -506,6 +508,45 @@ every key).
 `record.json`) and `collection_ok` (true if `collection.errors` is empty,
 a failed `record.json` write included): the baseline-reuse key and enough
 to query on.
+
+## Pre-registration locks (`rig lock prereg|freeze <exp>`)
+
+#40, `rig/lock.py` (a `RUNNER_FILES` module: the runner imports its gate).
+Run in the public repo (or with `--repo`). Each refusal exits 1 and writes
+nothing.
+
+- **Committed.** `experiments/<exp>/PREREG.md` (or `FREEZE.md`) must exist in
+  the working copy. Its **commit** is the last commit on the experiment's
+  branch (`refs/heads/<branch>`, the branch `rig init` names:
+  `coverage-read-before-stop` for 001, else `exp/NNN-<slug>`) that touched
+  it; the committed bytes must equal the working copy's.
+- **Pushed.** After `git fetch origin <branch>`, the commit must be an
+  ancestor of `origin/<branch>`, and the file at `origin/<branch>` must equal
+  the working copy (nothing pushed later changed it). No `origin`, or a
+  branch never pushed, is a refusal.
+- **Complete (PREREG).** `experiment.parse_prereg` must read `## Parameters`,
+  whose `experiment` and `branch` must be this experiment's, and neither
+  `case_set_version` nor the `## Run line` section may still hold
+  `rule.PENDING_MARK`. The rest of the file is not searched for it.
+- **Order (FREEZE).** FREEZE needs the PREREG lock first.
+- **Ledger.** `$MUNGER_PRIVATE/ledger.json` (`paths.ledger_file`):
+  `{"schema": 1, "experiments": {"<exp>": {"prereg": E, "freeze": E}}}`, with
+  `E = {file, commit, sha256, ts}` (`file` repo-relative, `sha256` of the
+  file's bytes, `ts` UTC `YYYY-MM-DDTHH:MM:SSZ`). Updated under an `flock` on
+  `paths.ledger_lock_file` and written atomically (temp file in the same
+  folder, then `os.replace`). A ledger that doesn't parse is a refusal, never
+  overwritten. Re-locking identical content is a no-op (the first entry
+  stays; the output says `already_locked: true`); different content is
+  refused: a lock can't change.
+- **Run gate** (`lock.run_lock_hashes`, called by `runner.run` before the
+  export). `experiment=None` (`rig run`, shakedown, selftest) is not gated
+  and stamps both hashes `null`. Otherwise `arm` must be `baseline` or
+  `treatment`. A lock is in force when the ledger holds it, and then the
+  sha256 of the file in the public repo's **working copy** must equal it. A
+  baseline needs PREREG in force; a treatment needs PREREG and FREEZE. The
+  hashes in force go into `record.json`'s `lock_hashes` (a baseline run
+  after the FREEZE lock stamps FREEZE too). A refusal is a `RunError`:
+  nothing invoked, no run directory, no export.
 
 ## Case check (`rig check <case>`)
 

@@ -199,9 +199,11 @@ class Layout(RecordBase):
         for field in ("started_at", "ended_at", "collected_at"):
             self.assertRegex(rec[field], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
         self.assertGreaterEqual(rec["wall_seconds"], 0)
-        for field in ("validity", "disposition", "telemetry", "activity", "lock_hashes"):
+        for field in ("validity", "disposition", "telemetry", "activity"):
             self.assertIn(field, rec)
             self.assertIsNone(rec[field])
+        # A plain run has no PREREG/FREEZE in force (#40; gated runs: test_lock.py).
+        self.assertEqual(rec["lock_hashes"], {"prereg_sha256": None, "freeze_sha256": None})
 
     def test_claude_code_version_and_verbatim_init_come_from_the_transcript(self):
         first = (self.run_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()[0]
@@ -548,17 +550,16 @@ class UnwritableRecordIsStillIndexed(RecordBase):
 
 
 class InProcessExperimentFields(RecordBase):
-    def test_experiment_arm_and_run_number_are_recorded(self):
+    def test_an_experiment_run_without_a_lock_is_refused(self):
+        # Experiment runs need the PREREG lock (#40). That experiment, arm and
+        # run_number are recorded is tested with a real lock in test_lock.py.
         from rig import runner
         support.install_fake_claude(self.env, self.record, fixture="read_all")
-        res = runner.run("C01", "main", repo=str(self.repo), env=self.env,
-                         experiment="001-read-before-stop", arm="baseline", run_number=2)
-        self.assertEqual(res.errors, [])
-        rec = load(res.run_dir / "record.json")
-        self.assertEqual((rec["experiment"], rec["arm"], rec["run_number"]),
-                         ("001-read-before-stop", "baseline", 2))
-        line = self.index()[-1]
-        self.assertEqual((line["experiment"], line["arm"]), ("001-read-before-stop", "baseline"))
+        with self.assertRaises(runner.RunError):
+            runner.run("C01", "main", repo=str(self.repo), env=self.env,
+                       experiment="001-read-before-stop", arm="baseline", run_number=2)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.index(), [])
 
 
 class FakePurgeProtocol(unittest.TestCase):
