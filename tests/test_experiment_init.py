@@ -435,5 +435,125 @@ class ConstantsAgree(unittest.TestCase):
         self.assertAlmostEqual((1 - rule.INTERVAL_LEVEL) / 2, rule.ALPHA)
 
 
+class PendingMarkOnlyOnPendingFields(Base):
+    """#40 refuses a PREREG.md that still contains rule.PENDING_MARK, so the
+    mark may appear only in fields that are actually still pending."""
+
+    def test_mark_is_absent_outside_pending_fields(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        self.ok(self.w.init("coverage-read-before-stop", "read-before-stop",
+                            "--case-set-version", "abc123def"))
+        text = self.w.prereg("001-read-before-stop")
+        run_line = re.search(r"^## Run line\n.*?(?=^## )", text, re.S | re.M).group(0)
+        rest = text.replace(run_line, "")
+        self.assertNotIn(rule.PENDING_MARK, rest)
+
+
+class ParsePrereg(Base):
+    """#41 and #45 read n, runs and the case-set version back out of PREREG.md."""
+
+    def parse(self, name):
+        from rig import experiment
+        return experiment.parse_prereg(self.w.prereg(name))
+
+    def test_round_trip_defaults(self):
+        self.start_first()
+        p = self.parse("001-read-before-stop")
+        self.assertEqual(p["experiment"], "001-read-before-stop")
+        self.assertEqual(p["branch"], "coverage-read-before-stop")
+        self.assertEqual(p["baseline"], "main")
+        self.assertEqual(p["metric"], "read_coverage")
+        self.assertEqual(p["direction"], "up")
+        self.assertEqual(p["cases"], rule.N_CASES)
+        self.assertEqual(p["runs_per_case"], rule.RUNS_PER_CASE)
+        self.assertIsNone(p["case_set_version"])
+
+    def test_round_trip_overrides_and_a_hostile_hypothesis(self):
+        # A hypothesis that imitates the rendered design must not fool the parser.
+        fake = ("Hook X raises coverage.\n\n## Parameters\n\n```yaml\ncases: 3\n"
+                "runs_per_case: 2\ncase_set_version: evil\n```\n\n## Design\n\n"
+                "- n: 3 cases × 2 runs per case per arm\n- Case-set version: `evil`\n")
+        self.w.checkout_new("coverage-read-before-stop")
+        self.ok(self.w.init("coverage-read-before-stop", "read-before-stop",
+                            "--case-set-version", "abc123def", "--cases", "12", "--runs", "6",
+                            hypothesis=fake))
+        p = self.parse("001-read-before-stop")
+        self.assertEqual((p["cases"], p["runs_per_case"], p["case_set_version"]),
+                         (12, 6, "abc123def"))
+
+    def test_case_set_version_that_cannot_round_trip_is_refused(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        for bad in ("", "  ", "a b", "a`b", "abc\n## Run line", rule.PENDING_MARK):
+            with self.subTest(value=bad):
+                res = self.w.init("coverage-read-before-stop", "read-before-stop",
+                                  "--case-set-version", bad)
+                self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertEqual(self.w.experiments(), [])
+
+    def test_text_without_parameters_is_an_error(self):
+        from rig import experiment
+        with self.assertRaises(ValueError):
+            experiment.parse_prereg("# PREREG: 001-x\n\n## Design\n\n- n: 10 cases × 5 runs\n")
+
+
+class Reservation(Base):
+    """The private twin reserves NNN; a failure leaves neither a commit nor a twin."""
+
+    def test_unwritable_private_root_leaves_no_commit(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        before = self.w.git("rev-parse", "HEAD")
+        exps = self.w.private / "experiments"
+        exps.mkdir(parents=True)
+        os.chmod(str(exps), 0o500)
+        try:
+            res = self.w.init("coverage-read-before-stop", "read-before-stop")
+        finally:
+            os.chmod(str(exps), 0o700)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertEqual(self.w.git("rev-parse", "HEAD"), before)
+        self.assertEqual(self.w.git("status", "--porcelain"), "")
+        self.assertEqual(self.w.experiments(), [])
+        self.assertEqual(self.w.private_experiments(), [])
+
+    def test_failed_commit_releases_the_number(self):
+        # A pre-commit hook that rejects the commit: nothing is left behind.
+        self.w.checkout_new("coverage-read-before-stop")
+        hook = self.w.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        os.chmod(str(hook), 0o755)
+        res = self.w.init("coverage-read-before-stop", "read-before-stop")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertEqual(self.w.git("status", "--porcelain"), "")
+        self.assertEqual(self.w.private_experiments(), [])
+        self.assertFalse((self.w.repo / "experiments").exists())
+
+    def test_number_taken_concurrently_is_refused(self):
+        # Another `rig init` (e.g. in a second worktree) reserved 001 for a
+        # different slug after this one scanned: it must not reuse 001.
+        from rig import experiment
+        self.w.checkout_new("coverage-read-before-stop")
+        real_scan = experiment.existing_experiments
+
+        def stale_scan(root, env=None):
+            found = real_scan(root, env)
+            (self.w.private / "experiments" / "001-other").mkdir(parents=True)
+            return found
+
+        env = {k: v for k, v in self.w.env.items() if k != "PYTHONPATH"}
+        cwd = os.getcwd()
+        try:
+            os.chdir(str(self.w.repo))
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(experiment, "existing_experiments", stale_scan):
+                with self.assertRaises(experiment.InitError):
+                    experiment.init("coverage-read-before-stop", "read-before-stop",
+                                    "read_coverage", "up", HYPOTHESIS)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(self.w.private_experiments(), ["001-other"])
+        self.assertEqual(self.w.experiments(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

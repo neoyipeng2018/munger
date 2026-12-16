@@ -10,8 +10,13 @@
 2. checks the branch rule: ``001-read-before-stop`` runs on
    ``coverage-read-before-stop`` (and that branch serves no other
    experiment); every other experiment runs on ``exp/NNN-<slug>``;
-3. renders ``experiments/NNN-<slug>/PREREG.md``, commits only that file on
-   the branch, and creates the private twin.
+3. reserves the number by creating the private twin, then renders
+   ``experiments/NNN-<slug>/PREREG.md`` and commits only that file on the
+   branch. A failure undoes both.
+
+``PREREG.md`` opens with a ``## Parameters`` block (YAML subset) holding the
+design; ``parse_prereg`` reads it back for ``rig run-arm`` (#41) and the
+reporter (#45).
 
 Every rule value in PREREG.md comes from ``rig/rule.py`` or ``rig/stats.py``.
 Fields a later ticket owns carry ``rule.PENDING_MARK``: the run line (#26)
@@ -22,12 +27,13 @@ Locking (#40) and pushing are not done here.
 import argparse
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import sys
 
-from rig import paths, rule, stats
+from rig import paths, rule, stats, yaml_subset
 
 PREREG = "PREREG.md"
 
@@ -39,6 +45,11 @@ BASELINE_BRANCH = "main"
 SLUG_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 NAME_RE = re.compile(r"^(\d{3})-(.+)$")
 MAX_SLUG = 48
+# A case-set version must survive a round trip through PREREG.md.
+CASE_SET_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+PARAMETERS = "Parameters"
+PARAMETER_KEYS = ("experiment", "branch", "baseline", "metric", "direction", "cases",
+                  "runs_per_case", "case_set_version")
 
 
 class InitError(Exception):
@@ -118,6 +129,11 @@ def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
     csv = ("`%s`" % case_set_version if case_set_version else
            "%s (#23): the `rig set-version` hash of `cases/SET` (IDs and their tree "
            "hashes); fill in before `rig lock`." % pending)
+    parameters = yaml_subset.dumps({
+        "experiment": name, "branch": branch, "baseline": BASELINE_BRANCH,
+        "metric": metric, "direction": direction, "cases": cases, "runs_per_case": runs,
+        "case_set_version": case_set_version or pending,
+    }).rstrip("\n")
     lift = _points(stats.TARGET_LIFT)
     floor = _points(rule.LIFT_FLOOR)
     diagnostics = "\n".join("- %s." % d for d in rule.DIAGNOSTICS)
@@ -125,11 +141,19 @@ def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
     return """\
 # PREREG: {name}
 
-Pre-registration for experiment `{name}`, written by `rig init` before any baseline run. Rule values are rendered from the rig's constants (`rig/rule.py`, `rig/stats.py`), never typed by hand. Fields marked {pending} are filled in by the ticket named next to them; everything is fixed once this file is locked (`rig lock`, #40) and pushed.
+Pre-registration for experiment `{name}`, written by `rig init` before any baseline run. Rule values are rendered from the rig's constants (`rig/rule.py`, `rig/stats.py`), never typed by hand. Fields still pending are marked as such and name the ticket that fills them in; everything is fixed once this file is locked (`rig lock`, #40) and pushed.
 
 - Experiment: `{name}`
 - Branch: `{branch}` (the treatment arm)
 - Baseline: `{baseline}`
+
+## {parameters_title}
+
+The design below in machine-readable form (YAML subset, read by `rig.experiment.parse_prereg`).
+
+```yaml
+{parameters}
+```
 
 ## Hypothesis
 
@@ -199,6 +223,7 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
 - No extension runs. A promising null comes back as a new experiment with a larger n fixed in advance.
 """.format(
         name=name, branch=branch, baseline=BASELINE_BRANCH, pending=pending,
+        parameters_title=PARAMETERS, parameters=parameters,
         hypothesis=hypothesis.strip(), metric=metric, direction=direction,
         floor=floor, diagnostics=diagnostics, cases=cases, runs=runs, csv=csv,
         outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES),
@@ -209,6 +234,36 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
         delta="%.2f" % stats.TARGET_LIFT, omega="%.2f" % stats.ASSUMED_OMEGA,
         min_cases=stats.MIN_CASES, level=_pct(rule.INTERVAL_LEVEL),
     )
+
+
+_PARAMETERS_BLOCK = re.compile(
+    r"^## %s\n.*?^```yaml\n(.*?)^```$" % PARAMETERS, re.S | re.M)
+
+
+def parse_prereg(text):
+    """The ``## Parameters`` block of a PREREG.md, as a dict.
+
+    Keys are ``PARAMETER_KEYS``; ``cases`` and ``runs_per_case`` are ints and a
+    pending ``case_set_version`` is None. The block precedes the hypothesis,
+    so free text can't imitate it. Raises ValueError if it is missing or
+    malformed.
+    """
+    m = _PARAMETERS_BLOCK.search(text)
+    if not m:
+        raise ValueError("PREREG.md has no ## %s block" % PARAMETERS)
+    data = yaml_subset.loads(m.group(1), source="PREREG.md ## %s" % PARAMETERS)
+    if not isinstance(data, dict) or tuple(sorted(data)) != tuple(sorted(PARAMETER_KEYS)):
+        raise ValueError("PREREG.md ## %s must hold exactly: %s"
+                         % (PARAMETERS, ", ".join(PARAMETER_KEYS)))
+    for key in ("cases", "runs_per_case"):
+        if not isinstance(data[key], int) or isinstance(data[key], bool) or data[key] < 1:
+            raise ValueError("PREREG.md %s must be a positive integer" % key)
+    for key in PARAMETER_KEYS:
+        if key not in ("cases", "runs_per_case") and not isinstance(data[key], str):
+            raise ValueError("PREREG.md %s must be a string" % key)
+    if data["case_set_version"] == rule.PENDING_MARK:
+        data["case_set_version"] = None
+    return data
 
 
 # -- init ------------------------------------------------------------------------
@@ -236,23 +291,46 @@ def init(branch, slug, metric, direction, hypothesis, cases=None, runs=None,
     if on != branch:
         raise InitError("check out %s first (the repo is on %s)" % (branch, on or "a detached HEAD"))
 
-    folder = paths.public_experiments_dir(root) / name
+    exps = paths.public_experiments_dir(root)
+    folder = exps / name
     private = paths.private_experiment_dir(name, env)
     text = render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
                          case_set_version)
     rel = "%s/%s/%s" % (paths.EXPERIMENTS, name, PREREG)
-    folder.mkdir(parents=True)
+
+    # The private root is shared by every branch and worktree: the twin
+    # reserves the number before anything is committed.
     try:
+        private.mkdir(parents=True)
+    except FileExistsError:
+        raise InitError("experiment %s already exists in %s" % (name, private.parent))
+    except OSError as e:
+        raise InitError("cannot create the private twin %s: %s" % (private, e))
+    made_exps = not exps.exists()
+    try:
+        taken = sorted(n for n, k in existing_experiments(root, env).items()
+                       if k == number and n != name)
+        if taken:
+            raise InitError("number %03d was taken by %s meanwhile; run rig init again"
+                            % (number, ", ".join(taken)))
+        folder.mkdir(parents=True)
         (folder / PREREG).write_text(text, encoding="utf-8")
         _git(root, "add", "--", rel)
         _git(root, "commit", "-q", "-m", "%s: PREREG skeleton (rig init)" % rel.rsplit("/", 1)[0],
              "--", rel)
-    except Exception:
+    except BaseException as e:
         subprocess.run(["git", "reset", "-q", "--", rel], cwd=str(root), capture_output=True)
         shutil.rmtree(str(folder), ignore_errors=True)
+        # Only empty directories this call created; never anyone else's work.
+        for d in ([exps] if made_exps else []) + [private]:
+            try:
+                os.rmdir(str(d))
+            except OSError:
+                pass
+        if isinstance(e, OSError):
+            raise InitError("cannot write %s: %s" % (rel, e))
         raise
     commit = _git(root, "rev-parse", "HEAD")
-    private.mkdir(parents=True, exist_ok=True)
     return {
         "experiment": name,
         "branch": branch,
@@ -282,6 +360,13 @@ def _hypothesis(value):
     return value
 
 
+def _case_set_version(value):
+    if not CASE_SET_VERSION_RE.match(value) or value == rule.PENDING_MARK:
+        raise argparse.ArgumentTypeError(
+            "case-set version must be letters, digits, '.', '_', ':' or '-': %r" % value)
+    return value
+
+
 def configure(parser):
     parser.add_argument("--branch", required=True, help="the experiment branch (checked out)")
     parser.add_argument("--slug", required=True, type=slug_arg, help="short name, e.g. read-before-stop")
@@ -295,7 +380,7 @@ def configure(parser):
     # The power re-check needs at least two runs per case.
     parser.add_argument("--runs", type=_positive(2, "--runs"), default=None,
                         help="runs per case per arm (default %d)" % rule.RUNS_PER_CASE)
-    parser.add_argument("--case-set-version", default=None,
+    parser.add_argument("--case-set-version", default=None, type=_case_set_version,
                         help="case-set version (rig set-version); left %s if omitted" % rule.PENDING_MARK)
 
 

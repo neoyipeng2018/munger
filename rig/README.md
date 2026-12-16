@@ -82,6 +82,10 @@ stable-read, flag, confirmation runs, Fisher α, metrics, diagnostics).
 later ticket owns are rendered with `rule.PENDING_MARK` (`PENDING`): the run
 line (#26) and, unless `--case-set-version` is given, the case-set version
 (#23). `rig lock` (#40) should refuse a `PREREG.md` that still contains it.
+`PREREG.md` opens with a `## Parameters` YAML-subset block (experiment,
+branch, baseline, metric, direction, cases, runs_per_case,
+case_set_version); later tickets read it with `experiment.parse_prereg`, not
+from the prose.
 
 ## YAML subset
 
