@@ -11,8 +11,10 @@ import json
 import os
 import re
 import subprocess
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import support
 from test_run import RunBase, expected_disallowed, expected_settings
@@ -318,6 +320,31 @@ class AnswerHandling(RecordBase):
         self.assertEqual((run_dir / "answer.md").read_text(encoding="utf-8"), ANSWER)
         self.assertFalse(os.path.lexists(rec["export"]))
 
+    def test_an_unsearchable_out_folder_still_yields_the_answer(self):
+        # `chmod 0 out` must not cost the run its answer (it is deleted with the export).
+        run_dir, rec = self.full_run(chmod={"out": 0})
+        self.assertEqual((run_dir / "answer.md").read_text(encoding="utf-8"), ANSWER)
+        self.assertEqual(rec["collection"]["answer"], "copied")
+        self.assertEqual(rec["collection"]["errors"], [])
+        self.assertFalse(os.path.lexists(rec["export"]))
+
+    def test_a_symlinked_out_folder_is_not_followed(self):
+        # out -> a folder holding someone else's answer.md (e.g. a parallel run's,
+        # which the agent cannot read): never copied, never chmodded.
+        other = self.tmp / "other-out"
+        other.mkdir()
+        foreign = other / "answer.md"
+        foreign.write_text("another run's answer\n", encoding="utf-8")
+        os.chmod(str(foreign), 0)
+        self.addCleanup(os.chmod, str(foreign), 0o600)
+        # The export folder is read-only; the agent owns it, so it can chmod it first.
+        run_dir, rec = self.full_run(chmod={".": 0o755}, symlink={"out": str(other)})
+        self.assertFalse(os.path.lexists(str(run_dir / "answer.md")))
+        self.assertEqual(rec["collection"]["answer"], "not a regular file")
+        self.assertEqual(os.stat(str(foreign)).st_mode & 0o777, 0)
+        self.assertTrue(foreign.exists())
+        self.assertFalse(os.path.lexists(rec["export"]))
+
 
 @unittest.skipUnless(HAS_FLAGS, "file flags (chflags) are macOS/BSD only")
 class LockedAnswer(RecordBase):
@@ -335,6 +362,12 @@ class LockedAnswer(RecordBase):
                                               "out": UF_IMMUTABLE})
         self.assertFalse(os.path.lexists(rec["export"]))
         self.assertEqual(rec["collection"]["errors"], [])
+
+    def test_immutable_unsearchable_out_folder_still_yields_the_answer(self):
+        run_dir, rec = self.full_run(chmod={"out": 0}, chflags={"out": UF_IMMUTABLE})
+        self.assertEqual((run_dir / "answer.md").read_text(encoding="utf-8"), ANSWER)
+        self.assertEqual(rec["collection"]["errors"], [])
+        self.assertFalse(os.path.lexists(rec["export"]))
 
     def test_world_writable_answer(self):
         run_dir, rec = self.full_run(chmod={"out/answer.md": 0o666, "out": 0o777})
@@ -384,6 +417,83 @@ class TimedOutRunIsCollected(RecordBase):
         self.assertFalse(os.path.lexists(rec["export"]))
         self.assertEqual(len(self.purges()), 1)
         self.assertEqual(rec["claude_code_version"], "2.1.341")
+
+
+class ConcurrentPurgesAreSerialised(RecordBase):
+    """``claude purge`` rewrites the shared ``~/.claude.json`` and ``history.jsonl``
+    (read, filter, write back), so two at once could lose one's edits. Up to 3
+    runs go in parallel (#20); the rig takes a lock under the private root."""
+
+    def test_two_parallel_runs_never_purge_at_the_same_time(self):
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, purge_stall=1.5)
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(self.rig_run(timeout=120)))
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for res in results:
+            self.assertEqual(res.returncode, 0, res.stderr)
+        purges = sorted(self.purges(), key=lambda c: c["started"])
+        self.assertEqual(len(purges), 2)
+        self.assertGreaterEqual(purges[1]["started"], purges[0]["ended"], purges)
+        # The lock lives in the private root, not among the run directories.
+        runs = self.world.private / "runs"
+        self.assertEqual(sorted(p.name for p in runs.iterdir() if not RUN_ID.match(p.name)),
+                         ["index.jsonl"])
+
+
+class UncollectedAnswerKeepsTheExport(RecordBase):
+    def test_a_failed_answer_copy_keeps_the_export(self):
+        # The export holds the only copy of out/answer.md: deleting it after a
+        # failed copy (e.g. a full disk) would lose the answer for good.
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER)
+        with mock.patch.object(collect, "_copy_answer", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("answer:") for e in res.errors), res.errors)
+        self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
+        self.assertEqual((res.export.path / "out" / "answer.md").read_text(encoding="utf-8"), ANSWER)
+
+
+class UnwritableRecordIsStillIndexed(RecordBase):
+    """A run whose record.json cannot be written still has its run directory,
+    its index line, and its export cleaned up."""
+
+    def test_record_write_failure(self):
+        from rig import runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER)
+        with mock.patch.object(runner, "_write_record", side_effect=OSError(28, "No space left")):
+            with self.assertRaises(OSError):
+                runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        lines = self.index()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0]["run_id"], RUN_ID)
+        self.assertTrue((self.world.private / "runs" / lines[0]["run_id"]).is_dir())
+        self.assertEqual(os.listdir(str(self.world.export_root)), [])
+
+    def test_final_record_write_failure_is_reported(self):
+        from rig import runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER)
+        real = runner._write_record
+        calls = []
+
+        def flaky(run_dir, record):
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError(28, "No space left")
+            real(run_dir, record)
+
+        with mock.patch.object(runner, "_write_record", side_effect=flaky):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.assertTrue(any(e.startswith("record:") for e in res.errors), res.errors)
+        self.assertEqual([l["run_id"] for l in self.index()], [res.run_id])
 
 
 class InProcessExperimentFields(RecordBase):

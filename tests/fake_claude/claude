@@ -83,7 +83,9 @@ the rig deletes after collection).
     one it exits 1 if no state matches the path, and without ``--yes`` (or
     ``-y``) it refuses, since it would prompt. ``FAKE_CLAUDE_PURGE_EXIT``
     makes it exit with that code without deleting anything (a failed purge).
-    None of the run variables above apply to it.
+    ``FAKE_CLAUDE_PURGE_STALL`` makes it sleep that many seconds (a float)
+    first, so overlapping purges show in the record. None of the run
+    variables above apply to it.
 """
 
 import fcntl
@@ -208,7 +210,9 @@ def tamper(cwd):
         os.chflags(os.path.join(cwd, rel), int(flags))
     for rel, target in json_setting("FAKE_CLAUDE_SYMLINK").items():
         p = os.path.join(cwd, rel)
-        if os.path.lexists(p):
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        elif os.path.lexists(p):
             os.unlink(p)
         os.symlink(target, p)
 
@@ -220,6 +224,9 @@ def purge(record, argv):
         "cwd": os.getcwd(), "stdin": "", "stdin_is_dev_null": stdin_is_dev_null(),
         "pid": os.getpid(), "started": time.time(), "cwd_files": [],
     })
+    stall = os.environ.get("FAKE_CLAUDE_PURGE_STALL", "").strip()
+    if stall:
+        time.sleep(float(stall))
     forced = os.environ.get("FAKE_CLAUDE_PURGE_EXIT", "").strip()
     if forced:
         sys.stderr.write("fake claude purge: failing as asked\n")

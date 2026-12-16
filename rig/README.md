@@ -418,8 +418,9 @@ this order (each step is attempted even if an earlier one failed; a failure
 goes into `collection.errors`, and `rig run` exits 1 naming it, never
 silently):
 
-1. `out/answer.md` -> `answer.md`, only if it is a regular file (a symlink
-   is not followed; a mode the agent set to `000` is made readable first);
+1. `out/answer.md` -> `answer.md`, only if it is a regular file in a real
+   `out/` folder (a symlink, for `out/` or `answer.md`, is not followed; a
+   mode the agent set to `000` on either is made readable first);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
    `<session>.jsonl` -> `session/<session>.jsonl` and the session folder
@@ -437,15 +438,20 @@ silently):
    /cli-reference). The step fails if the project folder is still there
    afterwards, or the purge exited non-zero while there was one; a run
    that persisted nothing (exit 1, nothing to purge) is fine. The purge is
-   skipped (an error) if the session could not be copied;
+   skipped (an error) if the session could not be copied. Purges run one at
+   a time (`flock` on `purge.lock` in the private root): each rewrites the
+   shared `~/.claude.json` and `history.jsonl`, and runs go in parallel;
 5. `<export root>/<hex>.addition-log.jsonl` -> `addition-log.jsonl` (if
    any; `remove_export` deletes it, so this comes first);
 6. `export.remove_export`: clears **user file flags** first (`chflags uchg`
    or `uappnd` on `out/`, `out/answer.md`, anything in the export; no
    symlink followed), then modes, then deletes, and raises if anything is
-   left;
+   left. Skipped (an error) if the answer or the addition log could not be
+   copied: the export holds the only copy;
 7. `record.json` is completed from the transcript, and one line is appended
-   to `runs/index.jsonl` (locked append).
+   to `runs/index.jsonl` (locked append). The line is appended even if
+   `record.json` cannot be written (that is a `record:` error), so the run
+   directory is always findable.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
 written), `export-manifest.json`, `addition-log.jsonl` (if written),

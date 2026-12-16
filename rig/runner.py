@@ -328,13 +328,14 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "activity": None,
         "lock_hashes": None,
     }
-    _write_record(run_dir, record)
-
     timed_out = False
     start = time.monotonic()
     proc = None
     start_error = None
     try:
+        # Inside the try: if even this fails, the run is still collected,
+        # cleaned up and indexed below.
+        _write_record(run_dir, record)
         with open(str(paths.run_transcript_file(run_dir)), "wb") as out, \
                 open(str(paths.run_stderr_file(run_dir)), "wb") as err:
             try:
@@ -369,7 +370,12 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         record["collection"] = collect.collect(result, run_dir, session_id, claude, run_env, env)
         record.update(collect.core_fields(run_dir))
         record["collected_at"] = _utc()
-        _write_record(run_dir, record)
+        try:
+            _write_record(run_dir, record)
+        except Exception as exc:
+            record["collection"]["errors"].append("record: cannot write record.json: %s: %s"
+                                                  % (type(exc).__name__, exc))
+        # Always, so the run directory stays findable even without its record.
         collect.append_index(record, env)
     if start_error:
         raise RunError("%s (run directory %s)" % (start_error, run_dir))

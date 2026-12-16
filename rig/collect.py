@@ -13,7 +13,8 @@ cleans up, in this order:
    ``paths.claude_project_dir(export)``, copied **before** the purge;
 4. ``claude purge <export> --yes`` (:func:`rig.runline.purge_argv`): deletes
    the run's project (transcripts, its entry in Claude Code's global config, history
-   lines) so no later run sees it. Docs: code.claude.com/docs/en/claude-directory
+   lines) so no later run sees it; one purge at a time (a lock file under the
+   private root), as each rewrites the shared global config. Docs: code.claude.com/docs/en/claude-directory
    ("Clear local data") and /cli-reference: ``claude purge [path]`` deletes one
    project's local state, ``-y``/``--yes`` skips the confirmation, and it exits
    1 if no state matches the path. There is no per-session purge; each run has
@@ -21,9 +22,10 @@ cleans up, in this order:
 5. ``<export root>/<hex>.addition-log.jsonl`` -> ``addition-log.jsonl``
    (``export.remove_export`` deletes it, so this comes first);
 6. ``export.remove_export``, which clears user file flags (e.g. an immutable
-   ``out/answer.md``) before deleting.
+   ``out/answer.md``) before deleting. Skipped (an error) if the answer or the
+   addition log could not be copied, as the export holds the only copy.
 
-Every step is attempted even if an earlier one failed. A failure is never
+Every other step is attempted even if an earlier one failed. A failure is never
 silent: it is listed in ``record.json``'s ``collection.errors`` and the
 runner exits 1 naming it.
 
@@ -49,6 +51,8 @@ import subprocess
 from rig import export, paths, runline
 
 PURGE_TIMEOUT_SECONDS = 300
+# Under the private root: serialises purges across parallel runs (see _purge).
+PURGE_LOCK = "purge.lock"
 SESSION_DIR = "session"
 EXPORT_MANIFEST = "export-manifest.json"
 # The pathspec the harness hash is taken over (#8): the files export.py exports.
@@ -164,7 +168,22 @@ def _copy_regular(src, dst):
 
 
 def _copy_answer(exp, run_dir):
-    return _copy_regular(exp / export.OUT / "answer.md", paths.run_answer_file(run_dir))
+    out = exp / export.OUT
+    try:
+        st = os.lstat(str(out))
+    except FileNotFoundError:
+        return "absent"
+    if not stat.S_ISDIR(st.st_mode):
+        # The agent swapped out/ for a symlink (or a file): never follow it,
+        # e.g. to a parallel run's out/ that the agent itself cannot read.
+        return "not a regular file"
+    if not st.st_mode & stat.S_IXUSR:
+        # The agent may `chmod 0 out` (perhaps then make it immutable); the
+        # answer inside is still ours to collect.
+        export.clear_user_flags(str(out))
+        os.chmod(str(out), stat.S_IMODE(st.st_mode) | stat.S_IXUSR,
+                 **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
+    return _copy_regular(out / "answer.md", paths.run_answer_file(run_dir))
 
 
 def _write_manifest(result, run_dir):
@@ -211,8 +230,13 @@ def _purge(claude, exp, run_env, env):
     argv = runline.purge_argv(str(exp), claude=claude)
     info = {"argv": argv, "exit_code": None, "output": ""}
     try:
-        res = subprocess.run(argv, cwd="/", env=run_env, stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True, timeout=PURGE_TIMEOUT_SECONDS)
+        # One purge at a time: each rewrites Claude Code's shared global config and
+        # history.jsonl (read, filter, write back), and up to 3 runs go in
+        # parallel (#20), so two at once could undo one another's edits.
+        with open(str(paths.private_root(env) / PURGE_LOCK), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            res = subprocess.run(argv, cwd="/", env=run_env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=PURGE_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return info, "claude purge failed to run: %s" % exc
     info["exit_code"] = res.returncode
@@ -259,7 +283,10 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
     else:
         out["errors"].append("purge: skipped, the session was not copied")
     out["addition_log"] = step("addition_log", lambda: _copy_addition_log(exp, run_dir))
-    if out["addition_log"] is None:
+    if out["answer"] is None:
+        # The export holds the only copy of out/answer.md.
+        out["errors"].append("export_removed: skipped, the answer was not copied")
+    elif out["addition_log"] is None:
         out["errors"].append("export_removed: skipped, the addition log was not copied")
     else:
         step("export_removed", lambda: export.remove_export(result, env))
