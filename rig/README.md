@@ -125,6 +125,26 @@ branch, baseline, metric, direction, cases, runs_per_case,
 case_set_version); later tickets read it with `experiment.parse_prereg`, not
 from the prose.
 
+## Case check (`rig check <case>`)
+
+`rig/check.py` (#24) flags every rule of story 64 plus symlinks and file
+modes; the rule names and heuristics are in its docstring. It prints a human
+summary, or with `--json` a list of `{rule, file, line, detail}`, and exits 1
+if there is any violation.
+
+- **Source.** By default it reads the working copy of `MUNGER_CASES`: authors
+  run it before committing. `--ref` reads everything at `MUNGER_CASES_REF`
+  (what an export carries). `TASK.md` is compared with a fresh render from
+  `rig/cases.py`.
+- **Allowlist.** Reviewed exceptions live in the case folder at
+  `cases/<case>/allow.tsv` (not exported, but part of the case tree hash).
+  One per line: `<rule>\t<file or *>\t<regex on the offending line>`; `#`
+  starts a comment. Only `date_after_as_of`, `banned_word` and
+  `share_count` can be allowlisted.
+- **Sensors.** A report's sensor is its last non-blank line, or the line the
+  answer key names if `keys/<case>.yaml` exists. Uniqueness is checked
+  across every case under `cases/`; patterns only within the case.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,

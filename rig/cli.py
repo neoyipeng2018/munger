@@ -13,14 +13,14 @@ import argparse
 import json
 import sys
 
-from rig import cases, caseset, experiment, paths, version
+from rig import cases, caseset, check, experiment, paths, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
-# Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py).
+# Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
+# check (#24, rig/check.py).
 STUBS = (
-    ("check", "run the case check script on a case", "#24"),
     ("key", "validate answer keys (key check <case>)", "#22"),
     ("export", "build a per-run export for a case at a commit", "#25"),
     ("run", "run one case on a branch with the run line", "#26"),
@@ -93,6 +93,9 @@ def build_parser():
                    help="write nothing; exit 1 if TASK.md (at MUNGER_CASES_REF or in the "
                         "working copy) differs from a fresh render")
     p.set_defaults(func=cmd_render)
+    p = sub.add_parser("check", help="run the case check script on a case (every rule of story 64)")
+    check.configure(p)
+    p.set_defaults(func=check.run)
     p = sub.add_parser("set-version", help="print the case-set version for cases/SET at MUNGER_CASES_REF")
     p.set_defaults(func=cmd_set_version)
     p = sub.add_parser("init", help="start an experiment and write its PREREG skeleton")

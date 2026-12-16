@@ -1,0 +1,339 @@
+"""Case check script (#24): ``rig check <case>`` flags every rule in story 64.
+
+Each fixture starts from a clean synthetic case built at test time (three
+padded reports, ~27k words in all) and seeds exactly one violation, then
+asserts that ``rig check --json`` reports exactly that violation. The clean
+case itself passes. Everything is synthetic: filler text, fake company,
+fake sensors from ``support.SyntheticCase``.
+"""
+
+import json
+import os
+import subprocess
+import unittest
+
+import support
+
+EXIT_FAILURE = 1
+FIELDS = {"rule", "file", "line", "detail"}
+
+# Header lines 1-8 of every clean report; filler starts on line 9.
+HEADER = ("# {company}: {genre}\n\nSEK million unless stated.\n\n"
+          "| Year | Revenue |\n|---|---|\n| 2011 | {revenue} |\n\n")
+HEADER_LINES = 8
+CLEAN_WORDS = 9000  # per report: 3 reports -> ~27k words, inside 25k-35k
+
+
+def filler(words, word="lorem"):
+    """``words`` filler words, 100 to a line, ending in a newline."""
+    lines = []
+    while words > 0:
+        n = min(100, words)
+        lines.append(" ".join([word] * n))
+        words -= n
+    return "\n".join(lines) + "\n"
+
+
+def report_text(case, index, words=CLEAN_WORDS, word="lorem"):
+    """A clean report body: header, ``words`` filler words, blank line, sensor."""
+    name, _, sensor = case.reports[index]
+    genre = name[3:-3].replace("_", " ")
+    head = HEADER.format(company=case.company, genre=genre, revenue=100 + index)
+    return head + filler(words, word) + "\n" + sensor + "\n"
+
+
+def clean_case(case_id):
+    case = support.SyntheticCase(case_id)
+    case.reports = [(name, report_text(case, i), sensor)
+                    for i, (name, _, sensor) in enumerate(case.reports)]
+    return case
+
+
+def git(world, *args):
+    return subprocess.run(["git"] + list(args), cwd=str(world.cases_repo), env=world.env,
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+class CheckTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = support.TempDir()
+        self.tmp = self._tmp.__enter__()
+        # C02 is the stock synthetic case: it is only there as the rest of the case set.
+        self.world = support.make_world(self.tmp, [clean_case("C01"), support.SyntheticCase("C02")])
+        self.case = self.world.cases["C01"]
+
+    def tearDown(self):
+        self._tmp.__exit__(None, None, None)
+
+    # -- helpers -------------------------------------------------------------
+
+    def path(self, rel):
+        return self.world.cases_repo / rel
+
+    def doc(self, index, case_id="C01"):
+        return "cases/%s/documents/%s" % (case_id, self.world.cases[case_id].reports[index][0])
+
+    def read(self, rel):
+        return self.path(rel).read_text(encoding="utf-8")
+
+    def write(self, rel, text):
+        p = self.path(rel)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def insert_line(self, rel, text, at=4):
+        """Insert ``text`` so that it becomes line ``at`` of ``rel``."""
+        lines = self.read(rel).split("\n")
+        lines.insert(at - 1, text)
+        self.write(rel, "\n".join(lines))
+
+    def sensor_line(self, index):
+        return self.read(self.doc(index)).rstrip("\n").count("\n") + 1
+
+    def set_case_yaml(self, **changes):
+        case = dict(self.case.case_yaml, **changes)
+        self.write("cases/C01/case.yaml", support.dumps(case))
+        self.write("cases/C01/TASK.md", support.render_task(support.TASK_TEMPLATE, case))
+
+    def check(self, *extra, case_id="C01"):
+        res = self.world.rig("check", case_id, "--json", *extra)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn(res.returncode, (0, EXIT_FAILURE), res.stderr)
+        violations = json.loads(res.stdout)
+        for v in violations:
+            self.assertEqual(set(v), FIELDS)
+        self.assertEqual(res.returncode, 1 if violations else 0)
+        return violations
+
+    def assertViolations(self, expected, *extra):
+        got = self.check(*extra)
+        self.assertEqual([(v["rule"], v["file"], v["line"]) for v in got], expected,
+                         json.dumps(got, indent=1))
+        return got
+
+
+# -- the clean fixture -------------------------------------------------------------
+
+class Clean(CheckTest):
+    def test_clean_case_passes(self):
+        self.assertEqual(self.check(), [])
+
+    def test_clean_case_passes_at_the_ref(self):
+        self.assertEqual(self.check("--ref"), [])
+
+    def test_human_summary_of_a_clean_case(self):
+        res = self.world.rig("check", "C01")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("C01", res.stdout)
+        self.assertIn("no violations", res.stdout)
+        for name, _, _ in self.case.reports:
+            self.assertIn(name, res.stdout)  # the size table
+
+    def test_an_uncommitted_new_case_is_checked_in_the_working_copy(self):
+        new = clean_case("C03")
+        for rel, text in new.files().items():
+            self.write(rel, text)
+        self.assertEqual(self.check(case_id="C03"), [])
+        res = self.world.rig("check", "C03", "--ref")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertIn("C03", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+
+    def test_unknown_case_is_an_error(self):
+        res = self.world.rig("check", "Z99")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertIn("Z99", res.stderr)
+        self.assertEqual(res.stdout, "")
+
+    def test_bad_case_id_is_refused(self):
+        for bad in ("../C01", "C01/documents", "..", "-x1"):
+            with self.subTest(case_id=bad):
+                res = self.world.rig("check", "--", bad)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertNotIn("Traceback", res.stderr)
+
+
+# -- one fixture per rule ----------------------------------------------------------
+
+class Rules(CheckTest):
+    def test_date_after_as_of(self):
+        # as_of is 14 May 2012.
+        self.insert_line(self.doc(1), "The next meeting is on 3 June 2013.")
+        got = self.assertViolations([("date_after_as_of", self.doc(1), 4)])
+        self.assertIn("3 June 2013", got[0]["detail"])
+
+    def test_month_after_as_of(self):
+        self.insert_line(self.doc(0), "Trading in June 2012 was firm.")
+        self.assertViolations([("date_after_as_of", self.doc(0), 4)])
+
+    def test_bare_year_after_as_of(self):
+        # A fiscal year ending in 2013 can be named in May 2012; 2014 cannot.
+        self.insert_line(self.doc(0), "The plan runs to 2014.")
+        self.assertViolations([("date_after_as_of", self.doc(0), 4)])
+
+    def test_earlier_dates_and_next_fiscal_year_pass(self):
+        self.insert_line(self.doc(0), "On 2 May 2012 the board met; in April 2012 it set the 2013 budget.")
+        self.assertEqual(self.check(), [])
+
+    def test_banned_word(self):
+        self.insert_line(self.doc(2), "Some say the moat is wide.")
+        got = self.assertViolations([("banned_word", self.doc(2), 4)])
+        self.assertIn("moat", got[0]["detail"])
+
+    def test_banned_word_in_a_case_yaml_value_that_renders_into_task_md(self):
+        self.set_case_yaml(company="Moat Holdings C01")
+        self.assertViolations([("banned_word", "cases/C01/case.yaml", 1)])
+
+    def test_sensor_not_unique_within_the_case(self):
+        self.insert_line(self.doc(1), self.case.reports[0][2])
+        got = self.assertViolations([("sensor_not_unique", self.doc(1), 4)])
+        self.assertIn(self.doc(0), got[0]["detail"])
+
+    def test_sensor_not_unique_across_the_case_set(self):
+        self.insert_line(self.doc(0, "C02"), self.case.reports[2][2], at=3)
+        got = self.assertViolations([("sensor_not_unique", self.doc(0, "C02"), 3)])
+        self.assertIn(self.doc(2), got[0]["detail"])
+
+    def test_sensor_pattern(self):
+        # Shares its leading word with report 01's sensor ("Ends. Issued for ...").
+        self.write(self.doc(2), self.read(self.doc(2)).replace(
+            self.case.reports[2][2], "Ends. Filed at Testtown TT3 (C01)"))
+        got = self.assertViolations([("sensor_pattern", self.doc(2), self.sensor_line(2))])
+        self.assertIn(self.doc(0), got[0]["detail"])
+
+    def test_sensor_vocabulary(self):
+        self.write(self.doc(2), self.read(self.doc(2)).replace(
+            self.case.reports[2][2], "Registered office: 3 Example Road, Testtown TT3 (C01) cash desk"))
+        self.assertViolations([("sensor_vocabulary", self.doc(2), self.sensor_line(2))])
+
+    def test_content_after_sensor(self):
+        # The answer key says the sensor is the old last line; a line now follows it.
+        line = self.sensor_line(1)
+        self.write(self.doc(1), self.read(self.doc(1)) + "Lorem ipsum dolor.\n")
+        self.assertViolations([("content_after_sensor", self.doc(1), line + 1)])
+
+    def test_blank_lines_after_sensor(self):
+        line = self.sensor_line(1)
+        self.write(self.doc(1), self.read(self.doc(1)) + "\n\n")
+        self.assertViolations([("content_after_sensor", self.doc(1), line + 1)])
+
+    def test_report_over_10k_words(self):
+        self.write(self.doc(1), report_text(self.case, 1, words=10100, word="a"))
+        got = self.assertViolations([("report_size", self.doc(1), None)])
+        self.assertIn("words", got[0]["detail"])
+
+    def test_report_over_55k_characters(self):
+        self.write(self.doc(1), report_text(self.case, 1, words=8000, word="abcdefgh"))
+        got = self.assertViolations([("report_size", self.doc(1), None)])
+        self.assertIn("characters", got[0]["detail"])
+
+    def test_dossier_outside_25k_to_35k_words(self):
+        self.write(self.doc(2), report_text(self.case, 2, words=5000))
+        got = self.assertViolations([("dossier_size", "cases/C01/documents", None)])
+        self.assertIn("25,000", got[0]["detail"])
+
+    def test_task_md_differs_from_a_fresh_render(self):
+        task = "cases/C01/TASK.md"
+        self.write(task, self.read(task).replace("Treat ", "Please treat ", 1))
+        self.assertViolations([("task_render", task, 3)])
+
+    def test_share_count(self):
+        self.insert_line(self.doc(0), "There were 3,900,000 ordinary shares in issue.")
+        got = self.assertViolations([("share_count", self.doc(0), 4)])
+        self.assertIn("4,000,000", got[0]["detail"])
+
+    def test_share_count_in_millions(self):
+        self.insert_line(self.doc(0), "There were 3.9 million shares in issue.")
+        self.assertViolations([("share_count", self.doc(0), 4)])
+
+    def test_non_markdown_file_in_documents(self):
+        self.write("cases/C01/documents/10_figures.csv", "year,revenue\n2011,101\n")
+        self.assertViolations([("non_markdown", "cases/C01/documents/10_figures.csv", None)])
+
+    def test_as_of_outside_2004_to_2019(self):
+        self.set_case_yaml(as_of="2021-05-14")
+        got = self.assertViolations([("as_of_range", "cases/C01/case.yaml", 2)])
+        self.assertIn("2021-05-14", got[0]["detail"])
+
+    def test_symlink(self):
+        os.symlink(self.case.reports[0][0], str(self.path("cases/C01/documents/04_extra.md")))
+        self.assertViolations([("symlink", "cases/C01/documents/04_extra.md", None)])
+
+    def test_file_mode(self):
+        os.chmod(str(self.path(self.doc(1))), 0o755)
+        got = self.assertViolations([("file_mode", self.doc(1), None)])
+        self.assertIn("100644", got[0]["detail"])
+
+
+# -- the allowlist ------------------------------------------------------------------
+
+ALLOW = "cases/C01/allow.tsv"
+
+
+class Allowlist(CheckTest):
+    def test_reviewed_exception_suppresses_the_violation(self):
+        self.insert_line(self.doc(1), "The next meeting is on 3 June 2013.")
+        self.write(ALLOW, "# rule\tfile\tregex on the offending line\n"
+                          "date_after_as_of\t%s\tnext meeting\n" % self.case.reports[1][0])
+        self.assertEqual(self.check(), [])
+
+    def test_star_matches_every_file(self):
+        self.insert_line(self.doc(0), "There were 3,900,000 ordinary shares in issue.")
+        self.write(ALLOW, "share_count\t*\t3,900,000\n")
+        self.assertEqual(self.check(), [])
+
+    def test_exception_is_scoped_to_its_file_rule_and_regex(self):
+        self.insert_line(self.doc(1), "The next meeting is on 3 June 2013.")
+        for line in ("date_after_as_of\t%s\tnext meeting\n" % self.case.reports[0][0],
+                     "banned_word\t*\tnext meeting\n",
+                     "date_after_as_of\t*\tannual dinner\n"):
+            with self.subTest(line=line):
+                self.write(ALLOW, line)
+                self.assertViolations([("date_after_as_of", self.doc(1), 4)])
+
+    def test_malformed_allowlist_is_an_error(self):
+        for text in ("date_after_as_of\t*\n", "no_such_rule\t*\tx\n", "symlink\t*\tx\n",
+                     "banned_word\t*\t(unclosed\n"):
+            with self.subTest(text=text):
+                self.write(ALLOW, text)
+                res = self.world.rig("check", "C01", "--json")
+                self.assertEqual(res.returncode, EXIT_FAILURE)
+                self.assertIn("allow.tsv", res.stderr)
+                self.assertIn("line 1", res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+
+
+# -- output and sources -------------------------------------------------------------
+
+class Output(CheckTest):
+    def test_human_summary_lists_each_violation(self):
+        self.insert_line(self.doc(2), "Some say the moat is wide.")
+        res = self.world.rig("check", "C01")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertIn("1 violation", res.stdout)
+        self.assertIn("[banned_word] %s:4" % self.doc(2), res.stdout)
+
+    def test_several_violations_are_all_reported(self):
+        self.insert_line(self.doc(2), "Some say the moat is wide.")
+        os.chmod(str(self.path(self.doc(0))), 0o755)
+        self.assertEqual(sorted(v["rule"] for v in self.check()), ["banned_word", "file_mode"])
+
+    def test_ref_reads_the_committed_case_and_ignores_the_working_copy(self):
+        self.insert_line(self.doc(2), "Some say the moat is wide.")
+        git(self.world, "add", "-A")
+        git(self.world, "commit", "-q", "-m", "seed a violation")
+        self.write(self.doc(2), self.case.reports[2][1])  # fixed, not committed
+        self.assertEqual(self.check(), [])
+        self.assertViolations([("banned_word", self.doc(2), 4)], "--ref")
+
+    def test_ref_sees_symlinks_and_modes_as_committed(self):
+        os.symlink(self.case.reports[0][0], str(self.path("cases/C01/documents/04_extra.md")))
+        os.chmod(str(self.path(self.doc(1))), 0o755)
+        git(self.world, "add", "-A")
+        git(self.world, "commit", "-q", "-m", "seed violations")
+        self.assertEqual(sorted((v["rule"], v["file"]) for v in self.check("--ref")),
+                         [("file_mode", self.doc(1)), ("symlink", "cases/C01/documents/04_extra.md")])
+
+
+if __name__ == "__main__":
+    unittest.main()

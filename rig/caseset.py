@@ -10,6 +10,8 @@ git at one commit; the working copy is ignored.
 * :func:`set_ids` are the case IDs in ``cases/SET``, in file order.
 * :func:`set_version` is the sha256 of the sorted lines ``<id> <tree>\\n``,
   one per ID in ``cases/SET``.
+* :func:`read_at`, :func:`read_bytes_at` and :func:`tree_entries` read files
+  and their modes at a commit (``rig check --ref``, #24).
 
 Each takes ``commit=``: a full commit SHA, normally from :func:`resolve_ref`.
 Without it, each call resolves ``MUNGER_CASES_REF`` afresh, so a ref that
@@ -102,12 +104,38 @@ def _case_trees(commit, env):
     return trees
 
 
+def read_bytes_at(commit, path, env=None):
+    """The bytes of ``path`` (a path in the case repo) at ``commit``, or None if absent."""
+    rel = paths.cases_repo_path(path, env)
+    try:
+        return _git(["cat-file", "blob", "%s:%s" % (commit, rel)], env)
+    except CaseError:
+        return None
+
+
+def tree_entries(commit, path, env=None):
+    """Every non-tree entry under the directory ``path`` at ``commit``, recursively.
+
+    A list of ``(mode, kind, repo_path)``: ``mode`` as git stores it
+    (``100644``, ``100755``, ``120000`` for a symlink, ``160000`` for a
+    submodule), ``kind`` ``blob`` or ``commit``, and the POSIX path in the
+    case repo. Empty if ``path`` is absent at ``commit``.
+    """
+    rel = paths.cases_repo_path(path, env)
+    out = _git(["ls-tree", "-r", "-z", "--full-tree", commit, "--", rel + "/"], env).decode("utf-8")
+    entries = []
+    for entry in filter(None, out.split("\0")):
+        meta, repo_path = entry.split("\t", 1)
+        mode, kind, _sha = meta.split()
+        entries.append((mode, kind, repo_path))
+    return entries
+
+
 def read_at(commit, path, env=None):
     """The text of ``path`` (a path in the case repo) at ``commit``, or None if absent."""
     rel = paths.cases_repo_path(path, env)
-    try:
-        data = _git(["cat-file", "blob", "%s:%s" % (commit, rel)], env)
-    except CaseError:
+    data = read_bytes_at(commit, path, env)
+    if data is None:
         return None
     try:
         return data.decode("utf-8")
