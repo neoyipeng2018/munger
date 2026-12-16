@@ -122,7 +122,11 @@ def tree_entries(commit, path, env=None):
     case repo. Empty if ``path`` is absent at ``commit``.
     """
     rel = paths.cases_repo_path(path, env)
-    out = _git(["ls-tree", "-r", "-z", "--full-tree", commit, "--", rel + "/"], env).decode("utf-8")
+    raw = _git(["ls-tree", "-r", "-z", "--full-tree", commit, "--", rel + "/"], env)
+    try:
+        out = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CaseError("a path under %s at %s is not valid UTF-8 (%s)" % (rel, commit, exc))
     entries = []
     for entry in filter(None, out.split("\0")):
         meta, repo_path = entry.split("\t", 1)

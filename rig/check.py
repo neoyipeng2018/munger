@@ -9,17 +9,17 @@ Rules (the ``rule`` of each violation):
 
 =====================  ==================================================================
 ``date_after_as_of``   a date after the as-of date in a report (allowlistable)
-``banned_word``        fiction, scoring or lens vocabulary in a report, or in the
-                       ``company``/``currency`` values of ``case.yaml`` that render
-                       into ``TASK.md`` (allowlistable)
+``banned_word``        fiction, scoring or lens vocabulary in a report or its file
+                       name, or in the ``company``/``currency`` values of ``case.yaml``
+                       that render into ``TASK.md`` (allowlistable)
 ``sensor_not_unique``  a sensor appears anywhere but its own last line: in another
                        line of the case, in ``TASK.md`` or in another case; or another
                        case's sensor appears in this case
 ``sensor_pattern``     two sensors of the case share a leading word, a keyword, a
                        punctuation template or a digit-group shape
 ``sensor_vocabulary``  a sensor uses financial vocabulary or non-ASCII characters
-``content_after_sensor`` anything after the sensor: blank lines, or lines after the
-                       sensor the answer key names
+``content_after_sensor`` anything after the sensor: trailing whitespace on its line,
+                       blank lines, or lines after the sensor the answer key names
 ``report_size``        a report over 10,000 words or 55,000 characters
 ``dossier_size``       the reports together outside 25,000-35,000 words
 ``task_render``        ``TASK.md`` differs from a fresh render (``rig/cases.py``)
@@ -38,7 +38,7 @@ run the check before committing, so a new case need not be committed yet.
 ``rig/caseset.py``): what an export will carry. Either way the other cases
 (for sensor uniqueness) and ``cases/TASK_TEMPLATE.md`` come from the same
 source. A file's mode in the working copy is taken as git would record it
-(``100755`` if any execute bit is set, else ``100644``).
+(``100755`` if the owner execute bit is set, else ``100644``).
 
 **Sensors.** A report's sensor is its last non-blank line. If the answer key
 ``keys/<case>.yaml`` exists and names a sensor for the report that occurs in
@@ -55,7 +55,8 @@ separated: ``<rule>\\t<file or *>\\t<regex>``; blank lines and lines starting
 with ``#`` are ignored. ``<rule>`` is ``date_after_as_of``, ``banned_word``
 or ``share_count``; ``<file>`` is the report's file name (or its path in the
 case repo) or ``*``; the regex is searched in the offending line. A
-malformed line is an error.
+malformed line, or a regex that matches every line (empty, ``.*``), is an
+error.
 
 Output: a human summary, or with ``--json`` a JSON list of violations, each
 ``{"rule", "file", "line", "detail"}`` (``file`` is the path in the case repo,
@@ -108,12 +109,25 @@ SENSOR_KEYWORDS = ["ref", "no.", "no", "code", "id", "job", "frn", "number", "re
                    "registered", "printed", "published", "issued", "approved", "copies"]
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December")
-_MONTHS_RE = "|".join(MONTHS)
+# Full names first, then the abbreviations (Jan, Sept., ...); a month is known by its first 3 letters.
+_MONTHS_RE = "(?:%s|%s)\\.?" % ("|".join(MONTHS), "|".join(
+    ["Sept"] + [m[:3] for m in MONTHS if len(m) > 3]))
 DATE_RE = re.compile(r"\b([0-9]{1,2})\s+(%s)\s+([0-9]{4})\b" % _MONTHS_RE)
+MDY_RE = re.compile(r"\b(%s)\s+([0-9]{1,2}),?\s+([0-9]{4})\b" % _MONTHS_RE)  # June 3, 2013
+ISO_RE = re.compile(r"(?<![0-9])([0-9]{4})-([0-9]{2})-([0-9]{2})(?![0-9])")
 MONTH_YEAR_RE = re.compile(r"\b(%s)\s+([0-9]{4})\b" % _MONTHS_RE)
+PERIOD_RE = re.compile(r"\b([QH])([1-4])\s+([0-9]{4})\b")  # Q3 2015, H2 2015 (calendar)
+FY_RANGE_RE = re.compile(r"(?<![0-9.,£])((?:19|20)[0-9]{2})[/-]([0-9]{2})(?![0-9/-])")  # 2016/17
+FY_SHORT_RE = re.compile(r"\bFY\s?([0-9]{2})(?![0-9])")  # FY16
 YEAR_RE = re.compile(r"(?<![0-9.,£])(19[5-9][0-9]|20[0-4][0-9])(?![0-9%])")
-SHARES_RE = re.compile(r"([0-9]{1,3}(?:,[0-9]{3}){2,})\s+(?:ordinary\s+)?shares")
-MILLION_SHARES_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s+million\s+(?:ordinary\s+)?shares")
+# A share count: a number, optionally in millions or billions, then "(ordinary) shares".
+SHARES_RE = re.compile(r"(?<![0-9.,])([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*"
+                       r"(million|mn|m|billion|bn)?\s+(?:ordinary\s+)?shares\b", re.I)
+_SHARE_UNITS = {"million": 10 ** 6, "mn": 10 ** 6, "m": 10 ** 6, "billion": 10 ** 9, "bn": 10 ** 9}
+
+
+def _month(name):
+    return [m[:3] for m in MONTHS].index(name[:3]) + 1
 
 _BANNED_RES = [re.compile(b, re.I) for b in BANNED]
 _TASK_BANNED_RES = [re.compile(b, re.I) for b in TASK_BANNED]
@@ -138,8 +152,11 @@ class WorkingCopy:
     def entries(self, directory):
         """``[(mode, repo_path)]`` for every non-directory under ``directory``.
 
-        A symlink (to a file or a directory) is listed, not followed.
+        A symlink (to a file or a directory) is listed, not followed, and so
+        is ``directory`` itself if it is one.
         """
+        if os.path.islink(str(directory)):
+            return [(SYMLINK_MODE, paths.cases_repo_path(directory, self.env))]
         out = []
         for root, dirs, files in os.walk(str(directory)):
             for name in sorted(dirs):
@@ -152,7 +169,7 @@ class WorkingCopy:
                 if stat.S_ISLNK(st.st_mode):
                     mode = SYMLINK_MODE
                 elif stat.S_ISREG(st.st_mode):
-                    mode = "100755" if st.st_mode & 0o111 else FILE_MODE
+                    mode = "100755" if st.st_mode & stat.S_IXUSR else FILE_MODE
                 else:
                     mode = "special"
                 out.append((mode, paths.cases_repo_path(full, self.env)))
@@ -236,9 +253,13 @@ def _parse_allow(text, where):
             raise CaseError("%s line %d: rule %r cannot be allowlisted (allowed: %s)"
                             % (where, no, rule, ", ".join(ALLOWABLE)))
         try:
-            allow.append((rule, name, re.compile(rx)))
+            compiled = re.compile(rx)
         except re.error as exc:
             raise CaseError("%s line %d: bad regex %r (%s)" % (where, no, rx, exc))
+        if compiled.search(""):
+            raise CaseError("%s line %d: regex %r matches every line; name the offending text"
+                            % (where, no, rx))
+        allow.append((rule, name, compiled))
     return allow
 
 
@@ -347,6 +368,11 @@ class _Checker:
                     self.add("non_markdown", rel, None, "not a Markdown (.md) file")
                 else:
                     reports.append(rel)
+                    for rx in _BANNED_RES:
+                        m = rx.search(inner.replace("_", " "))
+                        if m and not self.allowed("banned_word", rel, inner):
+                            self.add("banned_word", rel, None, "file name: /%s/ matches %r"
+                                     % (rx.pattern, m.group(0)))
         return sorted(reports)
 
     # case.yaml: as-of range, banned words in values that render into TASK.md
@@ -415,13 +441,7 @@ class _Checker:
                 if not self.allowed("date_after_as_of", rel, line):
                     self.add("date_after_as_of", rel, no, "%r is after as_of %s" % (found, as_of))
             for m in SHARES_RE.finditer(line):
-                if int(m.group(1).replace(",", "")) != shares \
-                        and not self.allowed("share_count", rel, line):
-                    self.add("share_count", rel, no, "%r != shares_in_issue %s"
-                             % (m.group(0), "{:,}".format(shares)))
-            for m in MILLION_SHARES_RE.finditer(line):
-                if abs(float(m.group(1)) * 1e6 - shares) > 0.006e6 \
-                        and not self.allowed("share_count", rel, line):
+                if _share_count_differs(m, shares) and not self.allowed("share_count", rel, line):
                     self.add("share_count", rel, no, "%r != shares_in_issue %s"
                              % (m.group(0), "{:,}".format(shares)))
 
@@ -429,19 +449,37 @@ class _Checker:
     def _dates_after(line, as_of, year_limit):
         found = []
         spans = []
-        for m in DATE_RE.finditer(line):
-            spans.append(m.span())
-            try:
-                d = datetime.date(int(m.group(3)), MONTHS.index(m.group(2)) + 1, int(m.group(1)))
-            except ValueError:
+
+        def dates(rx, ymd):
+            for m in rx.finditer(line):
+                if any(a <= m.start() < b for a, b in spans):
+                    continue
+                try:
+                    d = datetime.date(*ymd(m))
+                except ValueError:  # not a real date ("31 June"): left to the coarser patterns
+                    continue
+                spans.append(m.span())
+                if d > as_of:
+                    found.append(m.group(0))
+
+        dates(ISO_RE, lambda m: (int(m.group(1)), int(m.group(2)), int(m.group(3))))
+        dates(DATE_RE, lambda m: (int(m.group(3)), _month(m.group(2)), int(m.group(1))))
+        dates(MDY_RE, lambda m: (int(m.group(3)), _month(m.group(1)), int(m.group(2))))
+        dates(MONTH_YEAR_RE, lambda m: (int(m.group(2)), _month(m.group(1)), 1))
+        # A quarter or half starts on its first month; H3 and H4 are not dates.
+        dates(PERIOD_RE, lambda m: (int(m.group(3)),
+                                    (int(m.group(2)) - 1) * (3 if m.group(1) == "Q" else 6) + 1, 1))
+        for m in FY_RANGE_RE.finditer(line):  # a fiscal year named by both its years: 2016/17
+            start = int(m.group(1))
+            if any(a <= m.start() < b for a, b in spans) or int(m.group(2)) != (start + 1) % 100:
                 continue
-            if d > as_of:
+            spans.append(m.span())
+            if start + 1 > year_limit:
                 found.append(m.group(0))
-        for m in MONTH_YEAR_RE.finditer(line):
-            if any(a <= m.start() < b for a, b in spans):
-                continue
+        for m in FY_SHORT_RE.finditer(line):
+            yy = int(m.group(1))
             spans.append(m.span())
-            if datetime.date(int(m.group(2)), MONTHS.index(m.group(1)) + 1, 1) > as_of:
+            if (1900 if yy >= 50 else 2000) + yy > year_limit:
                 found.append(m.group(0))
         for m in YEAR_RE.finditer(line):
             if any(a <= m.start() < b for a, b in spans):
@@ -468,15 +506,20 @@ class _Checker:
             if not nonblank:
                 continue
             end = nonblank[-1]
-            wanted = key.get(rel.rsplit("/", 1)[-1])
-            at = [i for i, l in enumerate(lines) if wanted is not None and l == wanted]
+            wanted = key.get(rel.rsplit("/", 1)[-1], "").strip()
+            at = [i for i, l in enumerate(lines) if wanted and l.strip() == wanted]
             if at and at[-1] != end:
                 sensors[rel] = (at[-1] + 1, wanted)
                 self.add("content_after_sensor", rel, at[-1] + 2,
                          "%d non-blank line(s) after the sensor the answer key names"
                          % sum(1 for i in nonblank if i > at[-1]))
                 continue
-            sensors[rel] = (end + 1, lines[end])
+            # Uniqueness is judged on the sensor without surrounding whitespace.
+            sensors[rel] = (end + 1, lines[end].strip())
+            tail = lines[end][len(lines[end].rstrip()):]
+            if tail:
+                self.add("content_after_sensor", rel, end + 1,
+                         "trailing whitespace after the sensor: %r" % tail)
             if end < len(lines) - 1:
                 self.add("content_after_sensor", rel, end + 2,
                          "%d blank line(s) after the sensor; it must be the last line"
@@ -518,7 +561,7 @@ class _Checker:
                 nonblank = [l for l in lines if l.strip()]
                 if not nonblank:
                     continue
-                s = nonblank[-1]
+                s = nonblank[-1].strip()
                 for rel, own in corpus:
                     for i, line in enumerate(own, 1):
                         if s in line:
@@ -558,6 +601,23 @@ class _Checker:
                 if why:
                     self.add("sensor_pattern", fb, nb, "shares a pattern with the sensor of %s: %s"
                              % (fa, "; ".join(why)))
+
+
+def _share_count_differs(m, shares):
+    """Whether the :data:`SHARES_RE` match ``m`` names a count other than ``shares``.
+
+    A count in millions or billions must match to two decimal places of its
+    unit (the prototype's tolerance). A bare count under a million is not
+    taken as a share count ("100 shares per lot").
+    """
+    number = m.group(1).replace(",", "")
+    unit = m.group(2)
+    if unit is None:
+        if "." in number or int(number) < 10 ** 6:
+            return False
+        return int(number) != shares
+    scale = _SHARE_UNITS[unit.lower()]
+    return abs(float(number) * scale - shares) > 0.006 * scale
 
 
 def _keywords(sensor):

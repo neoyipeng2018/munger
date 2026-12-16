@@ -265,6 +265,101 @@ class Rules(CheckTest):
         self.assertIn("100644", got[0]["detail"])
 
 
+# -- review of #72: missed and false findings -----------------------------------------
+
+class Review(CheckTest):
+    def test_dates_after_as_of_in_other_formats(self):
+        # as_of is 14 May 2012: each of these names a later period.
+        for text in ("Results for Q3 2012 are due.", "The H2 2012 outlook is firm.",
+                     "The 2013/14 budget is agreed.", "The 2013-14 budget is agreed.",
+                     "The FY14 plan is agreed.", "The meeting is on June 3, 2013.",
+                     "The meeting is on 2012-06-03.", "In Jun 2013 the plant opens.",
+                     "In Sept. 2013 the plant opens.", "On 31 June 2013 the plant opens."):
+            with self.subTest(text=text):
+                self.insert_line(self.doc(0), text)
+                self.assertViolations([("date_after_as_of", self.doc(0), 4)])
+                self.write(self.doc(0), self.case.reports[0][1])
+
+    def test_earlier_periods_in_other_formats_pass(self):
+        self.insert_line(self.doc(0), "Q2 2012, H1 2012, 2011/12, 2012/13, FY13, 2012-05-14, "
+                                      "May 2, 2012, Apr 2012 and the 2012-13 budget.")
+        self.assertEqual(self.check(), [])
+
+    def test_share_counts_in_other_formats(self):
+        # shares_in_issue is 4,000,000.
+        for text in ("There were 4,100,000 Ordinary Shares in issue.",
+                     "There were 4.1m shares in issue.", "There were 4100000 shares in issue.",
+                     "There were 0.41bn shares in issue.", "There were 0.41 billion shares in issue."):
+            with self.subTest(text=text):
+                self.insert_line(self.doc(0), text)
+                self.assertViolations([("share_count", self.doc(0), 4)])
+                self.write(self.doc(0), self.case.reports[0][1])
+
+    def test_matching_share_counts_in_other_formats_pass(self):
+        self.insert_line(self.doc(0), "4,000,000 Ordinary Shares, 4m shares, 4.0 mn shares, "
+                                      "4000000 shares, 0.004bn shares; 100 shares per lot.")
+        self.assertEqual(self.check(), [])
+
+    def test_a_thousands_separated_million_count_is_read_whole(self):
+        # "1,200 million" is 1.2bn, not 200 million.
+        self.set_case_yaml(shares_in_issue=200000000)
+        self.insert_line(self.doc(0), "There were 1,200 million shares in issue.")
+        self.assertViolations([("share_count", self.doc(0), 4)])
+
+    def test_allowlist_regex_that_matches_every_line_is_an_error(self):
+        self.insert_line(self.doc(1), "The next meeting is on 3 June 2013.")
+        for rx in ("", ".*", "x?"):
+            with self.subTest(regex=rx):
+                self.write(ALLOW, "date_after_as_of\t*\t%s\n" % rx)
+                res = self.world.rig("check", "C01", "--json")
+                self.assertEqual(res.returncode, EXIT_FAILURE)
+                self.assertIn("allow.tsv", res.stderr)
+                self.assertIn("line 1", res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+
+    def test_trailing_whitespace_after_the_sensor(self):
+        line = self.sensor_line(1)
+        self.write(self.doc(1), self.read(self.doc(1)).rstrip("\n") + "  \n")
+        self.assertViolations([("content_after_sensor", self.doc(1), line)])
+
+    def test_sensor_with_trailing_whitespace_is_still_checked_for_uniqueness(self):
+        self.write(self.doc(1), self.read(self.doc(1)).rstrip("\n") + "  \n")
+        self.insert_line(self.doc(2), self.case.reports[1][2])
+        got = self.check()
+        self.assertIn(("sensor_not_unique", self.doc(2), 4),
+                      [(v["rule"], v["file"], v["line"]) for v in got])
+
+    def test_banned_word_in_a_report_file_name(self):
+        old = self.path(self.doc(0))
+        os.rename(str(old), str(old.parent / "01_moat_review.md"))
+        self.assertViolations([("banned_word", "cases/C01/documents/01_moat_review.md", None)])
+
+    def test_mode_is_read_as_git_records_it(self):
+        # git records 100755 only when the owner execute bit is set.
+        os.chmod(str(self.path(self.doc(1))), 0o654)
+        self.assertEqual(self.check(), [])
+
+    def test_a_symlinked_case_directory_is_a_symlink(self):
+        os.rename(str(self.path("cases/C01")), str(self.path("cases/C01-real")))
+        os.symlink("C01-real", str(self.path("cases/C01")))
+        rules = [(v["rule"], v["file"]) for v in self.check()]
+        self.assertIn(("symlink", "cases/C01"), rules)
+
+    def test_a_non_utf8_path_at_the_ref_is_an_error_not_a_traceback(self):
+        # macOS refuses such a name in the working copy; another platform can commit one.
+        env = self.world.env
+        repo = str(self.world.cases_repo)
+        sha = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, env=env, input=b"x\n",
+                             capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "update-index", "--add", "-z", "--index-info"], cwd=repo, env=env,
+                       input=b"100644 " + sha + b"\tcases/C02/documents/\xff.md\0", check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "odd name"], cwd=repo, env=env, check=True)
+        res = self.world.rig("check", "C01", "--ref")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("UTF-8", res.stderr)
+
+
 # -- the allowlist ------------------------------------------------------------------
 
 ALLOW = "cases/C01/allow.tsv"

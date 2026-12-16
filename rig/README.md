@@ -140,7 +140,8 @@ if there is any violation.
   `cases/<case>/allow.tsv` (not exported, but part of the case tree hash).
   One per line: `<rule>\t<file or *>\t<regex on the offending line>`; `#`
   starts a comment. Only `date_after_as_of`, `banned_word` and
-  `share_count` can be allowlisted.
+  `share_count` can be allowlisted. A regex that matches every line (empty, `.*`)
+  is an error.
 - **Sensors.** A report's sensor is its last non-blank line, or the line the
   answer key names if `keys/<case>.yaml` exists. Uniqueness is checked
   across every case under `cases/`; patterns only within the case.
