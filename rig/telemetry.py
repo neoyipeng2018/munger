@@ -172,12 +172,14 @@ def hook_action(response):
         return refusal
     if response.get("outcome") not in (None, "success") or code not in (None, 0):
         return "error"
-    out = response.get("output")
+    # stdout, where Claude Code reads the JSON from; ``output`` (stdout and
+    # stderr together) only if there is no stdout field.
+    out = response.get("stdout")
     if not isinstance(out, str):
-        out = response.get("stdout") if isinstance(response.get("stdout"), str) else ""
+        out = response.get("output") if isinstance(response.get("output"), str) else ""
     try:
         data = json.loads(out) if out.strip() else None
-    except ValueError:
+    except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
         return "context" if out.strip() and event in PLAIN_STDOUT_CONTEXT else "allow"
@@ -457,7 +459,7 @@ def _read_jsonl(path):
                 continue
             try:
                 obj = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
+            except (UnicodeDecodeError, ValueError, RecursionError):
                 obj = None
             if isinstance(obj, dict):
                 good.append((n, obj))
@@ -517,4 +519,7 @@ def _parse_ts(text):
     if zone and zone != "Z":
         sign = 1 if zone[0] == "+" else -1
         offset = sign * timedelta(hours=int(zone[1:3]), minutes=int(zone[4:6]))
-    return (base - offset).replace(tzinfo=timezone.utc) + timedelta(seconds=frac)
+    try:
+        return (base - offset).replace(tzinfo=timezone.utc) + timedelta(seconds=frac)
+    except OverflowError:
+        return None

@@ -332,6 +332,43 @@ class Variants(TelemetryBase):
         self.assertEqual(act, [])
 
 
+class Robustness(TelemetryBase):
+    """Review fixes (#82): a hook's stderr, and lines that make the parser raise."""
+
+    def test_a_stop_block_is_read_from_stdout_even_when_the_hook_also_wrote_stderr(self):
+        # ``output`` is the hook's whole output (stdout and stderr); Claude Code
+        # parses the JSON decision from stdout alone.
+        def edit(events):
+            for e in events:
+                if e.get("subtype") == "hook_response" and e.get("hook_id") == "hook-0002":
+                    e["stderr"] = "DeprecationWarning: placeholder\n"
+                    e["output"] = e["stdout"] + e["stderr"]
+        _tel, act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual((act[4]["event"], act[4]["action"]), ("Stop", "block"))
+
+    def test_a_deeply_nested_addition_log_line_is_a_warning_not_a_lost_record(self):
+        log = "[" * 100000 + "\n" + '{"event": "Stop", "action": "allow", "items": []}\n'
+        tel, act = self.telemetry_run(addition_log=log)
+        self.assertIn("addition log line 1 is not a JSON object", tel["warnings"])
+        self.assertEqual([a["action"] for a in act if a["source"] == "addition_log"], ["allow"])
+
+    def test_deeply_nested_hook_output_never_breaks_the_record(self):
+        def edit(events):
+            for e in events:
+                if e.get("subtype") == "hook_response" and e.get("hook_id") == "hook-0003":
+                    e["stdout"] = e["output"] = "[" * 100000
+        _tel, act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual((act[5]["event"], act[5]["action"]), ("Stop", "allow"))
+
+    def test_an_out_of_range_timestamp_never_breaks_the_record(self):
+        def edit(events):
+            events.insert(1, {"type": "system", "subtype": "placeholder",
+                              "written_at": "0001-01-01T00:00:00+01:00"})
+        tel, act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual(tel["turns"], 12)
+        self.assertEqual(act, STREAM_ACTIVITY)
+
+
 class AdditionAgnostic(unittest.TestCase):
     def test_the_parser_names_no_addition_and_no_case_content(self):
         src = (support.REPO_ROOT / "rig" / "telemetry.py").read_text(encoding="utf-8")
