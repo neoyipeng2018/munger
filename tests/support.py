@@ -100,6 +100,10 @@ def base_env(home):
     }
     env.update({
         "HOME": str(home),
+        # No test may reach the real Claude Code: the only `claude` on this PATH
+        # is the fake, which exits 98 unless a test installed it
+        # (install_fake_claude sets FAKE_CLAUDE_RECORD).
+        "PATH": fake_claude_path(),
         "PYTHONDONTWRITEBYTECODE": "1",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
@@ -115,6 +119,7 @@ def base_env(home):
 
 def run_rig(args, env, cwd=None, timeout=60):
     """Run ``python3 -m rig <args>``; returns CompletedProcess (text)."""
+    assert_claude_is_fake(env)
     return subprocess.run(
         [sys.executable, "-m", "rig"] + list(args),
         cwd=str(cwd or REPO_ROOT), env=env, capture_output=True, text=True,
@@ -124,6 +129,7 @@ def run_rig(args, env, cwd=None, timeout=60):
 
 def run_report(args, env, cwd=None, timeout=60):
     """Run ``scripts/experiment_report.py <args>``."""
+    assert_claude_is_fake(env)
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "experiment_report.py")] + list(args),
         cwd=str(cwd or REPO_ROOT), env=env, capture_output=True, text=True,
@@ -318,6 +324,8 @@ class World:
             paths.CASES_REF: "main",
             paths.EXPORT_ROOT: str(self.export_root),
             paths.CLAUDE_HOME: str(self.claude_home),
+            # Claude Code's managed-settings folder, which `rig selftest` checks (#34).
+            paths.CLAUDE_MANAGED: str(tmp / "managed"),
         })
         for name in paths.PATH_VARS:
             assert_not_real(self.env[name])
@@ -360,16 +368,44 @@ def fake_claude_path():
     return os.pathsep.join(dirs)
 
 
-def install_fake_claude(env, record, **settings):
+def assert_claude_is_fake(env):
+    """Raise unless the ``claude`` that ``env``'s ``PATH`` resolves to (as the
+    runner resolves it) is the fake, or there is none. :func:`run_rig` and
+    :func:`run_report` call it before spawning anything."""
+    found = shutil.which("claude", path=env.get("PATH", os.defpath))
+    if found is not None and os.path.realpath(found) != os.path.realpath(str(FAKE_CLAUDE)):
+        raise AssertionError("a test would reach a real claude: %s" % found)
+
+
+# The test process itself only ever sees the fake: anything that falls back to
+# os.environ (``runner.run(env=None)``, ``rig selftest``'s Context, a test that
+# copies os.environ) gets this PATH, never the user's.
+os.environ["PATH"] = fake_claude_path()
+assert_claude_is_fake(os.environ)
+
+
+SELFTEST_BYPASS = "RIG_SELFTEST_BYPASS"
+
+
+def install_fake_claude(env, record, selftest_bypass=True, **settings):
     """Point ``env`` at the fake claude; returns ``env`` (changed in place).
 
     ``PATH`` becomes :func:`fake_claude_path`; ``FAKE_CLAUDE_RECORD`` is
     ``record``; each keyword sets ``FAKE_CLAUDE_<KEY>`` (``fixture="read_all"``,
     ``answer="..."``, ``session="read_all"``, ``exit=3``, ``stall="forever"``,
     ``stderr="..."``). ``None`` removes it.
+
+    ``selftest_bypass`` (default true) sets ``RIG_SELFTEST_BYPASS=1``: the fake
+    has no ``rig selftest`` pass, so without it the runner's gate (#34) would
+    refuse every run; such runs are recorded ``selftest_bypassed: true``.
+    ``False`` removes it (the gate's own tests).
     """
     env["PATH"] = fake_claude_path()
     env["FAKE_CLAUDE_RECORD"] = str(record)
+    if selftest_bypass:
+        env[SELFTEST_BYPASS] = "1"
+    else:
+        env.pop(SELFTEST_BYPASS, None)
     for key, value in settings.items():
         name = "FAKE_CLAUDE_" + key.upper()
         if value is None:
@@ -392,8 +428,12 @@ def fake_claude_calls(record):
 
 def fake_claude_version_checks(record):
     """The ``claude --version`` invocations the fake recorded (#29's pre-run
-    version check), shaped like :func:`fake_claude_calls`'."""
+    version check, whose output also keys #34's self-test gate), shaped like
+    :func:`fake_claude_calls`'."""
     return [c for c in _fake_claude_invocations(record) if c.get("subcommand") == "version"]
+
+
+fake_claude_versions = fake_claude_version_checks  # #34's name for them
 
 
 def fake_claude_purges(record):

@@ -41,6 +41,16 @@ Import it first in every test module (it puts the repo root on `sys.path`).
   `make_case_repo` / `make_private` directly.
 - `base_env(home)`, `run_rig(args, env)`, `run_report(args, env)`,
   `TempDir()`, `assert_not_real(path)`, `read_jsonl(path, export=None)`.
+  `base_env`'s `PATH` is `fake_claude_path()`, so no test can reach the real
+  Claude Code: without `install_fake_claude` the only `claude` on it exits
+  98. `make_world` also points `MUNGER_CLAUDE_MANAGED_DIR` (Claude Code's
+  managed-settings folder, which `rig selftest` checks) into the temp dir.
+- **The self-test gate** (#34). `runner.run` refuses without a `rig
+  selftest` pass, which the fake never has, so `install_fake_claude` sets
+  the test-only bypass `RIG_SELFTEST_BYPASS=1` (every run test goes through
+  it, and its record says `selftest_bypassed: true`);
+  `install_fake_claude(..., selftest_bypass=False)` leaves it out, for the
+  gate's own tests (`test_selftest.py`).
 
 ## `fixtures/cases/` and `fixtures/render/`
 
@@ -133,8 +143,11 @@ Protocol (environment variables the rig passes through):
 | `FAKE_CLAUDE_SEQUENCE` | Per-call settings (#30): a JSON list of objects. The Nth run call (counting the run start lines already in the record; purge and version calls don't count) first applies element N, keyed like `install_fake_claude`'s keywords (`{"exit": 1, "fixture": null}`: `null` removes a setting, an object or list is JSON-encoded); calls past the end keep the settings as they are. `install_fake_claude(env, rec, fixture="read_all", ..., sequence=[{"exit": 1, "fixture": None}])` makes the first run infra-failed and the next clean. |
 | `FAKE_CLAUDE_PURGE_EXIT` | Makes `claude purge` exit with this code and delete nothing (a failed purge). |
 | `FAKE_CLAUDE_PURGE_STALL` | Makes `claude purge` sleep this many seconds (a float) first, so overlapping purges would show in the record (#27 serialises them). |
-| `FAKE_CLAUDE_VERSION` | What `claude --version` prints (default `2.1.341 (Claude Code)`, `runline.CLAUDE_CODE_VERSION` as the real one prints it). |
+| `FAKE_CLAUDE_PURGE_KEEP_HISTORY` | Makes `claude purge --yes` delete the project folder but leave its global-config entry and history lines (the silent partial purge #34's items 13 and 14 catch). |
+| `FAKE_CLAUDE_VERSION` | What `claude --version` prints (default `2.1.341 (Claude Code)`, `runline.CLAUDE_CODE_VERSION` as the real one prints it; agent mode's init reports its first word). |
 | `FAKE_CLAUDE_VERSION_EXIT` | Makes `claude --version` exit with this code and print nothing. |
+| `FAKE_CLAUDE_AGENT` | Agent mode, for `rig selftest` (#34): a JSON plan for `fake_claude/agent.py`, which parses the probe steps out of the prompt and plays each out as stream-json (see its docstring): `run` really does it (no sandbox here, so a run escape really escapes), `sandbox` and `deny` simulate a sandbox or permission-layer refusal, `detach` starts a background command in its own session, `skip` never makes the call. The fake also writes the session file, a `projects` entry in `$HOME/.claude.json` and a `history.jsonl` line, as Claude Code does. The other run variables don't apply. |
+| `FAKE_CLAUDE_SHARED_TMP` | Agent mode: replaces `/tmp/claude` in commands, so the self-test's temp-folder probes never write to the real `/tmp`. |
 
 Every run's start line also has `cwd_files`, the sorted relative paths
 under the cwd at start: the export as the agent first saw it (collection
@@ -154,7 +167,16 @@ without `--yes`/`-y` it exits 2 (the real one would prompt); it refuses
 (exit 98) to touch the real user's home. None of the run variables apply to
 it. `support.fake_claude_calls(record)` leaves purge calls out (so a run is
 still one call); `support.fake_claude_purges(record)` returns them, in the
-same shape (`argv` starts with `"purge"`).
+same shape (`argv` starts with `"purge"`). Its state is the project folder,
+the `projects` entry in `$HOME/.claude.json` and the project's
+`history.jsonl` lines; `--yes` deletes all three. `claude purge <path>
+--dry-run` prints the plan (naming the project folder) and deletes nothing:
+exit 0 if there is state, 1 if none (#34's items 13 and 14).
+
+**`claude --version`** (#34's gate) prints `FAKE_CLAUDE_VERSION` and
+records a start line with `"subcommand": "version"`;
+`support.fake_claude_versions(record)` returns those calls and
+`fake_claude_calls` leaves them out.
 
 **`claude --version`** (#29). The runner's pre-run version check. The fake
 records a start line with `"subcommand": "version"` and prints

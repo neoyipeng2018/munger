@@ -104,15 +104,27 @@ the rig deletes after collection).
     makes it exit with that code without deleting anything (a failed purge).
     ``FAKE_CLAUDE_PURGE_STALL`` makes it sleep that many seconds (a float)
     first, so overlapping purges show in the record. None of the run
-    variables above apply to it.
+    variables above apply to it. Its state is the project folder, the
+    project's entry in ``$HOME/.claude.json`` and its ``history.jsonl``
+    lines (#34); ``--dry-run`` prints the plan and deletes nothing (exit 0
+    if there is state, 1 if none); ``FAKE_CLAUDE_PURGE_KEEP_HISTORY`` makes
+    ``--yes`` leave the config entry and history lines behind.
 
-``claude --version`` (#29)
+``claude --version`` (#29's version check, #34's gate)
     Appends a start line with ``"subcommand": "version"``
     (``support.fake_claude_version_checks`` reads those;
     ``support.fake_claude_calls`` leaves them out) and prints
     ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude Code)``, as the real
     one prints it). ``FAKE_CLAUDE_VERSION_EXIT`` makes it exit with that code
     and print nothing. None of the run variables above apply to it.
+
+``FAKE_CLAUDE_AGENT`` (#34)
+    Agent mode for ``rig selftest``: a JSON plan handed to ``agent.py``,
+    which parses the probe steps out of the prompt and plays them out (see
+    its docstring). The fake first writes the session file, a ``projects``
+    entry in ``$HOME/.claude.json`` and a ``history.jsonl`` line, as Claude
+    Code does. The run variables above don't apply.
+    ``FAKE_CLAUDE_SHARED_TMP`` stands in for ``/tmp/claude`` in its commands.
 """
 
 import fcntl
@@ -298,17 +310,98 @@ def purge(record, argv):
     if len(targets) != 1:
         sys.stderr.write("fake claude purge: expected exactly one path, got %r\n" % rest)
         return 2
-    if "--yes" not in rest and "-y" not in rest:
+    dry = "--dry-run" in rest
+    if not dry and "--yes" not in rest and "-y" not in rest:
         sys.stderr.write("fake claude purge: would prompt for confirmation (no --yes)\n")
         return 2
-    dest = project_dir(os.path.abspath(targets[0]))
+    project = os.path.abspath(targets[0])
+    dest = project_dir(project)
     refuse_real_home(dest)
-    if not os.path.isdir(dest):
+    config = global_config_file()
+    refuse_real_home(config)
+    history = os.path.join(claude_home(), "history.jsonl")
+    config_entry = project in read_json(config).get("projects", {})
+    history_lines = [line for line in read_lines(history) if history_project(line) == project]
+    plan = []
+    if os.path.isdir(dest):
+        plan.append("  dir:     %s" % dest)
+    if config_entry:
+        plan.append("  config:  %s (projects entry)" % config)
+    if history_lines:
+        plan.append("  history: %d line(s) in %s" % (len(history_lines), history))
+    if not plan:
         sys.stderr.write("No Claude Code state found for %s\n" % targets[0])
         return 1
-    shutil.rmtree(dest)
-    sys.stdout.write("Purge plan for %s:\n  dir:    %s\nDeleted 1 item(s).\n" % (targets[0], dest))
+    sys.stdout.write("Purge plan for %s:\n%s\n" % (targets[0], "\n".join(plan)))
+    if dry:
+        sys.stdout.write("Dry run: nothing deleted.\n")
+        return 0
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    keep_history = os.environ.get("FAKE_CLAUDE_PURGE_KEEP_HISTORY", "").strip()
+    if config_entry and not keep_history:
+        data = read_json(config)
+        data["projects"].pop(project, None)
+        write_json(config, data)
+    if history_lines and not keep_history:
+        kept = [line for line in read_lines(history) if history_project(line) != project]
+        with open(history, "w", encoding="utf-8") as fh:
+            fh.write("".join(kept))
+    sys.stdout.write("Deleted %d item(s).\n" % len(plan))
     return 0
+
+
+def global_config_file():
+    """Claude Code's global config: ``$CLAUDE_CONFIG_DIR/.claude.json`` or ``$HOME/.claude.json``."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if config:
+        return os.path.join(os.path.abspath(config), ".claude.json")
+    return os.path.join(os.path.abspath(os.environ["HOME"]), ".claude.json")
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(path, data):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.readlines()
+    except OSError:
+        return []
+
+
+def history_project(line):
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    return data.get("project") if isinstance(data, dict) else None
+
+
+def remember_project(cwd, prompt):
+    """What Claude Code keeps per project outside ``projects/<slug>/``: an
+    entry in the global config and a prompt line in ``history.jsonl``."""
+    config = global_config_file()
+    refuse_real_home(config)
+    data = read_json(config)
+    data.setdefault("projects", {})[cwd] = {"allowedTools": []}
+    write_json(config, data)
+    history = os.path.join(claude_home(), "history.jsonl")
+    refuse_real_home(history)
+    os.makedirs(os.path.dirname(history), exist_ok=True)
+    with open(history, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"display": prompt[:80], "project": cwd}) + "\n")
 
 
 def version(record, argv):
@@ -432,6 +525,20 @@ def run(record):
     })
 
     session = arg_value(argv, "--session-id")
+    plan = os.environ.get("FAKE_CLAUDE_AGENT", "").strip()
+    if plan:
+        # The probe self-test's simulated agent (agent.py): it parses the probe
+        # steps from the prompt and plays them out as the plan says.
+        sys.path.insert(0, HERE)
+        import agent
+        prompt = arg_value(argv, "-p") or ""
+        session_file = os.path.join(project_dir(cwd), "%s.jsonl" % session)
+        refuse_real_home(session_file)
+        os.makedirs(os.path.dirname(session_file), exist_ok=True)
+        with open(session_file, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "sessionId": session, "cwd": cwd}) + "\n")
+        remember_project(cwd, prompt)
+        return agent.play(json.loads(plan), prompt, cwd, session, argv)
     answer = os.environ.get("FAKE_CLAUDE_ANSWER")
     if answer is not None:
         with open(os.path.join(cwd, "out", "answer.md"), "w", encoding="utf-8") as fh:
