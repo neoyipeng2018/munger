@@ -195,6 +195,33 @@ class CleanFiles(LeakBase):
         self.assert_refused(json.dumps(doc), "json_key", ".json",
                             location="$.regression.regression_flags[0].report")
 
+    def test_the_reading_diagnostics_keys_are_public(self):
+        # #49's "reading" entry: per-arm aggregates, skips by position and by
+        # length bucket. A report name or a per-case verdict is refused.
+        arm = {"runs": 12, "full_read_rate": 0.5, "mean_line_share": 0.75,
+               "verdict_hit_rate": 0.8, "verdict_hits": 8, "verdict_misses": 2,
+               "verdict_missing": 1, "verdict_invalid": 1}
+        cell = {"count": 12, "skipped": 3, "skip_rate": 0.25}
+        doc = dict(FINAL_JSON, reading={
+            "baseline": arm, "treatment": dict(arm, verdict_hit_rate=None),
+            "skips": {"by_position": [{"position": 3, "baseline": cell, "treatment": cell}],
+                      "by_length_bucket": [{"length_bucket": "2-5k", "baseline": cell,
+                                            "treatment": cell}]}})
+        self.assert_clean(json.dumps(doc, indent=2, sort_keys=True) + "\n", ".json")
+        for key in ("reading", "verdict_hits", "verdict_misses", "skipped"):
+            with self.subTest(key=key):
+                self.assertIn(key, leak.PUBLIC_JSON_KEYS)
+        named = json.loads(json.dumps(doc))
+        named["reading"]["skips"]["by_position"][0]["file"] = "first"
+        self.assert_refused(json.dumps(named), "json_key", ".json",
+                            location="$.reading.skips.by_position[0].file")
+        bucket = json.loads(json.dumps(doc))
+        bucket["reading"]["skips"]["by_length_bucket"][0]["length_bucket"] = "10k+"
+        self.assert_refused(json.dumps(bucket), "length_bucket", ".json")
+        per_case = json.loads(json.dumps(doc))
+        per_case["reading"]["by_case"] = {"C01": {"verdict_hits": 2}}
+        self.assert_refused(json.dumps(per_case), "per_case_verdict", ".json")
+
     def test_without_out_it_only_checks(self):
         draft = self.tmp / "check-only.md"
         draft.write_text(CLEAN_MD, encoding="utf-8")

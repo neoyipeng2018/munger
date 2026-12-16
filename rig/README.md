@@ -1485,6 +1485,22 @@ written, public or private); 2 usage. Details in the module docstring.
   run ID, read/total, reports read and unread; exact lift and differences;
   slot resets with reasons; the scored runs) and `PRIVATE.md`'s `final`
   section.
+- **Reading and verdicts** (#49, `rig/reading.py`; stories 24-26;
+  diagnostics, no vote). Main-test runs only. Per arm: `full_read_rate` and
+  `mean_line_share` (`rig/fullread.py`, lines attributed per tool call;
+  each run's value averaged over the case's runs, then over cases),
+  `verdict_hit_rate` (hits / (hits + misses) pooled over runs, the verdict
+  re-read from `answer.md`; `null` with no valid verdict) with
+  `verdict_hits`, `verdict_misses`, `verdict_missing`, `verdict_invalid`.
+  Skips (sensor in no tool result) over report-runs, per arm (`count`,
+  `skipped`, `skip_rate`), by position and by length bucket (`<2k`,
+  `2-5k`, `5-10k` words, `len(text.split())` at the key's `case_tree`; a
+  report over 10,000 words, or a case over 10 reports, makes `final`
+  refuse). Public: RESULT.md section `reading`, `results.public.json`
+  `reading` {`baseline`, `treatment`, `skips` {`by_position`,
+  `by_length_bucket`}}. Private: `results.json`'s `final.reading` adds per
+  run its verdict and hit and per report its file, words, bucket, read,
+  line share and full read.
 - **Hooks for #48-#50.** `final.compute` returns everything read
   (`records` of every scored run, `per_case`, `scored`, `resets`, `keys`);
   a new RESULT.md section is a `(name, renderer)` pair in

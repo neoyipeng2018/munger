@@ -145,6 +145,8 @@ PUBLIC_JSON_KEYS = frozenset({
     "full_read_rate", "mean_line_share", "verdict_hit_rate", "verdict_missing",
     "verdict_invalid", "skips", "by_position", "by_length_bucket", "position",
     "length_bucket", "count", "reads", "read_rate", "skip_rate",
+    # the final report's reading and verdict diagnostics (#49; rig/reading.py)
+    "reading", "verdict_hits", "verdict_misses", "skipped",
     # cost and addition activity (#50): per arm, by opaque case ID and report
     # position; never an activity message, an item's text or a report name
     "cost_activity", "cost", "per_run", "run_number", "cost_usd", "turns", "input_tokens",
