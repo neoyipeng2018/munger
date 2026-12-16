@@ -35,7 +35,7 @@ What counts as a tool result (checked against real Claude Code 2.1.341
   ``tool_use_result.file.truncatedByTokenCap`` says so), does not contain
   the sensor and so does not count. Printing just the last line
   (``tail -n 1``, or a grep hitting the sensor line) does count; the
-  full-read diagnostic (#32) is what tells skimming from reading.
+  full-read diagnostic (#33) is what tells skimming from reading.
 
 Public API (for the reporter, shakedown #36, diagnostics #32/#33):
 
@@ -92,7 +92,7 @@ def load_transcript(path):
             continue
         try:
             event = json.loads(line)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ScoreError("%s:%d: not valid JSON (%s)" % (path, no, exc))
         if not isinstance(event, dict):
             raise ScoreError("%s:%d: not a JSON object" % (path, no))
@@ -131,10 +131,12 @@ def tool_results(events):
             if not isinstance(block, dict):
                 continue
             if kind == "assistant" and block.get("type") == "tool_use":
-                names[block.get("id")] = block.get("name")
+                if isinstance(block.get("id"), str):
+                    names[block["id"]] = block.get("name")
             elif kind == "user" and block.get("type") == "tool_result":
                 tid = block.get("tool_use_id")
-                out.append(ToolResult(tid, names.get(tid), event.get("parent_tool_use_id"),
+                name = names.get(tid) if isinstance(tid, str) else None
+                out.append(ToolResult(tid, name, event.get("parent_tool_use_id"),
                                       bool(block.get("is_error")), _result_text(block.get("content"))))
     return out
 

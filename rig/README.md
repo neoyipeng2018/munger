@@ -229,7 +229,7 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   holds the full stdout, but the scorer reads only what the tool result
   shows, so such a `cat` does not count. #52 decides whether that should
   change; a test pins it. `tail -n 1` or a grep hitting the sensor line does
-  count (the full-read diagnostic, #32, is what catches skimming).
+  count (the full-read diagnostic, #33, is what catches skimming).
 - **In-process API** (reporter, shakedown #36, diagnostics #32/#33):
   `score_run(run_dir, case_id=None, env=None)`,
   `score_transcript(events, key)`, `load_transcript(path)`,

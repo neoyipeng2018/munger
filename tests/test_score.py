@@ -191,6 +191,28 @@ class RunDirectory(ScoreWorld):
         (run_dir / "record.json").write_text(json.dumps({"schema": 1}), encoding="utf-8")
         self.assertIn("case_id", self.fails(run_dir))
 
+    def test_valid_json_with_odd_tool_use_ids_scores_instead_of_crashing(self):
+        # Ids are strings in real stream-json; a list or object id is malformed
+        # but valid JSON. It must not crash the scorer with a traceback.
+        sensor = self.world.cases["C01"].sensors[REPORTS[0]]
+        events = [
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": ["toolu_x"], "name": "Read", "input": {}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": {"id": "toolu_x"}, "content": "11\t" + sensor}]}},
+        ]
+        text = "".join(json.dumps(e) + "\n" for e in events)
+        out = self.score_cli(self.make_run(transcript_text=text))
+        self.assertEqual(out["reports_read"], [REPORTS[0]])
+
+    def test_too_deeply_nested_line_fails_naming_the_line(self):
+        good = (support.STREAM_JSON / "read_all.jsonl").read_text(encoding="utf-8")
+        text = good + "[" * 100000 + "]" * 100000 + "\n"
+        line = len(good.splitlines()) + 1
+        stderr = self.fails(self.make_run(transcript_text=text))
+        self.assertIn(":%d" % line, stderr)
+        self.assertNotIn("Traceback", stderr)
+
     def test_needs_a_run_directory(self):
         self.assertEqual(self.world.rig("score").returncode, 2)
 
