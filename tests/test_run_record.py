@@ -41,12 +41,13 @@ RECORD_FIELDS = {
     "timeout_seconds", "started_at", "ended_at", "wall_seconds", "exit_code", "timed_out",
     "stall_seconds", "stalled", "error", "collection", "collected_at",
     "validity", "disposition", "telemetry", "activity", "lock_hashes",
+    "selftest_bypassed", "selftest_probe", "selftest_pass",  # the self-test gate, #34
 }
 INDEX_FIELDS = {"run_id", "experiment", "arm", "run_number", "replaces_run_id",
                 "case_id", "case_tree", "case_set_version", "branch", "harness_commit",
                 "harness_hash", "runner_version", "requested_model", "requested_effort",
                 "claude_code_version", "exit_code", "timed_out", "disposition",
-                "collection_ok"}
+                "selftest_bypassed", "selftest_probe", "collection_ok"}
 SCOREISH = re.compile(r"score|coverage|verdict|reports_read|full_read|line_share", re.I)
 
 
@@ -179,6 +180,10 @@ class Layout(RecordBase):
     def test_record_core_values(self):
         rec, export = self.rec, str(self.export)
         self.assertEqual(rec["schema"], 1)
+        # Every run in these tests goes through the test-only gate bypass (#34).
+        self.assertTrue(rec["selftest_bypassed"])
+        self.assertFalse(rec["selftest_probe"])
+        self.assertIsNone(rec["selftest_pass"])
         self.assertIsNone(rec["experiment"])
         self.assertIsNone(rec["arm"])
         self.assertIsNone(rec["run_number"])

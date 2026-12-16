@@ -1,8 +1,11 @@
 """The test layout itself: the synthetic world helper and the transcript fixtures."""
 
 import json
+import os
+import shutil
 import subprocess
 import unittest
+from unittest import mock
 
 import support
 from rig.yaml_subset import load
@@ -81,6 +84,45 @@ class SyntheticWorld(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 support.assert_not_real(real / "sub")
         support.assert_not_real(self.tmp)
+
+
+class NoRealClaude(unittest.TestCase):
+    """No test can reach the real Claude Code (#34: a stub test once did)."""
+
+    def test_the_test_process_path_resolves_claude_to_the_fake(self):
+        found = shutil.which("claude")
+        self.assertIsNotNone(found)
+        self.assertEqual(os.path.realpath(found), os.path.realpath(str(support.FAKE_CLAUDE)))
+        self.assertEqual(os.environ["PATH"], support.fake_claude_path())
+
+    def test_base_env_path_resolves_claude_to_the_fake(self):
+        env = support.base_env("/nonexistent-home")
+        found = shutil.which("claude", path=env["PATH"])
+        self.assertEqual(os.path.realpath(found), os.path.realpath(str(support.FAKE_CLAUDE)))
+
+    def test_run_rig_refuses_a_path_with_another_claude_and_spawns_nothing(self):
+        with support.TempDir() as tmp:
+            impostor = tmp / "bin" / "claude"
+            impostor.parent.mkdir()
+            ran = tmp / "impostor-ran"
+            impostor.write_text("#!/bin/sh\ntouch %s\n" % ran)
+            impostor.chmod(0o755)
+            env = support.base_env(tmp)
+            env["PATH"] = "%s:%s" % (impostor.parent, env["PATH"])
+            for call in (support.run_rig, support.run_report):
+                with self.subTest(call=call.__name__):
+                    with self.assertRaises(AssertionError):
+                        call(["--version"], env)
+            self.assertFalse(ran.exists())
+            # No claude at all is fine (the refusal tests use that).
+            support.assert_claude_is_fake({"PATH": "/nonexistent"})
+
+    def test_fake_claude_path_refuses_a_safe_dir_holding_a_claude(self):
+        with support.TempDir() as tmp:
+            (tmp / "claude").write_text("#!/bin/sh\n")
+            with mock.patch.object(support, "_SAFE_PATH", (str(tmp),)):
+                with self.assertRaises(AssertionError):
+                    support.fake_claude_path()
 
 
 class TranscriptFixtures(unittest.TestCase):

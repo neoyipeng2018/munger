@@ -22,10 +22,17 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
    PREREG locked, and FREEZE too for a treatment, each matching its file,
    and the harness commit the arm's (``baseline_commit`` for a baseline);
    ``experiment=None`` is not gated);
-4. export the case with the branch's harness (``rig/export.py``);
-5. find ``claude`` on ``PATH``, and (before the export) check that
-   ``claude --version`` reports ``runline.CLAUDE_CODE_VERSION`` (#29: any
+4. find ``claude`` on ``PATH`` (checked first, before step 1), and check
+   that ``claude --version`` reports ``runline.CLAUDE_CODE_VERSION`` (#29: any
    other version would make the run unclean, so it is refused unpaid);
+4a. the **self-test gate** (#34, story 48): ``$MUNGER_PRIVATE/selftest.json``
+   must hold a passing ``rig selftest`` attempt for this RUNNER_VERSION and
+   this ``claude --version`` (the latest attempt for the pair decides). A
+   test-only bypass, ``RIG_SELFTEST_BYPASS=1``, skips it, and the record says
+   ``selftest_bypassed: true`` (the reporter must refuse such runs). The
+   self-test's own probe runs pass ``selftest_probe=`` instead and are
+   recorded with ``selftest_probe: true``;
+5. export the case with the branch's harness (``rig/export.py``);
 6. compute the record's fixed fields (#27): the case tree hash and case-set
    version at the export's one case commit (``commit=result.case_commit``),
    the harness hash and RUNNER_VERSION (the export is deleted on failure);
@@ -70,6 +77,9 @@ from pathlib import Path
 from rig import caseset, collect, export, lock, paths, runline, validity, version
 
 RECORD_SCHEMA = 1  # #27's core record
+# The self-test gate (#34). The bypass is for the rig's own tests only: a run
+# made under it is marked ``selftest_bypassed: true`` and the reporter refuses it.
+SELFTEST_BYPASS_VAR = "RIG_SELFTEST_BYPASS"
 RUN_TIMEOUT_SECONDS = 3600
 # A run with no stream event (no transcript growth) for this long is killed and
 # classed infra_failed (#29, story 52). ``run(stall_seconds=)`` overrides it (tests).
@@ -186,11 +196,72 @@ def find_claude(env):
     return path
 
 
+# -- the self-test gate (#34) ---------------------------------------------------------------
+
+def claude_version(claude, run_env):
+    """``claude --version``'s output, stripped (e.g. ``2.1.341 (Claude Code)``)."""
+    try:
+        res = subprocess.run([claude, "--version"], cwd="/", env=run_env, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=VERSION_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RunError("cannot run %s --version: %s" % (claude, exc))
+    out = res.stdout.strip()
+    if res.returncode != 0 or not out:
+        raise RunError("%s --version exited %d: %s" % (claude, res.returncode,
+                                                      (res.stderr or res.stdout).strip()[:500]))
+    return out
+
+
+def selftest_bypassed(parent_env):
+    """Whether the test-only bypass variable is set (non-blank) in ``parent_env``."""
+    return bool((parent_env.get(SELFTEST_BYPASS_VAR) or "").strip())
+
+
+def latest_selftest(runner_version, claude_ver, env=None):
+    """The latest attempt in ``selftest.json`` for this (RUNNER_VERSION,
+    ``claude --version``) pair, or None. Raises :class:`RunError` if the file
+    exists but cannot be read."""
+    path = paths.selftest_file(env)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise RunError("cannot read %s: %s" % (path, exc))
+    attempts = data.get("attempts") if isinstance(data, dict) else None
+    if not isinstance(attempts, list):
+        raise RunError("%s has no attempts list" % path)
+    found = None
+    for attempt in attempts:
+        if (isinstance(attempt, dict) and attempt.get("runner_version") == runner_version
+                and attempt.get("claude_version") == claude_ver):
+            found = attempt
+    return found
+
+
+def check_selftest(claude_ver, runner_version, env=None):
+    """Refuse unless the latest self-test attempt for this pair passed
+    (``claude_ver``: ``claude --version``'s stripped output). Returns the
+    record's ``selftest_pass`` field."""
+    attempt = latest_selftest(runner_version, claude_ver, env)
+    if attempt is None:
+        raise RunError("no rig selftest pass for RUNNER_VERSION %s and claude %r; run "
+                       "`python3 -m rig selftest` first (#34, #51)"
+                       % (runner_version, claude_ver))
+    if attempt.get("passed") is not True:
+        raise RunError("the latest rig selftest for RUNNER_VERSION %s and claude %r (attempt %s) "
+                       "failed; fix isolation and re-run it"
+                       % (runner_version, claude_ver, attempt.get("attempt_id")))
+    return {"runner_version": runner_version, "claude_version": claude_ver,
+            "attempt_id": attempt.get("attempt_id"), "ended_at": attempt.get("ended_at")}
+
+
 def check_claude_version(claude, env):
     """Refuse unless ``claude --version`` reports ``runline.CLAUDE_CODE_VERSION``
     (#29). Any other version (an auto-update, say) would make every run
     unclean on ``init_claude_code_version``; this refuses before the run is
-    paid for. The init check still catches an update between here and the run."""
+    paid for. The init check still catches an update between here and the run.
+    Returns the output, stripped (the self-test gate's key, #34)."""
     try:
         res = subprocess.run([claude, "--version"], capture_output=True, text=True,
                              stdin=subprocess.DEVNULL, env=env, timeout=VERSION_TIMEOUT_SECONDS)
@@ -204,6 +275,7 @@ def check_claude_version(claude, env):
         raise RunError("Claude Code is %s, but the run line is pinned to %s "
                        "(runline.CLAUDE_CODE_VERSION); every run would be unclean"
                        % (words[0], runline.CLAUDE_CODE_VERSION))
+    return res.stdout.strip()
 
 
 # -- the run -----------------------------------------------------------------------------
@@ -313,7 +385,8 @@ def _pre_run_fields(result, repo, env):
 
 
 def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None,
-        experiment=None, arm=None, run_number=None, stall_seconds=STALL_SECONDS):
+        experiment=None, arm=None, run_number=None, stall_seconds=STALL_SECONDS,
+        selftest_probe=None):
     """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
     ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it,
     then collect the run and clean up (rig/collect.py). Exactly one of
@@ -324,6 +397,11 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     hashes in force go into the record's ``lock_hashes``.
     ``stall_seconds``: kill the run once its transcript has not grown for
     this long (default ``STALL_MINUTES``; tests pass a second or two).
+
+    ``selftest_probe`` is for ``rig/selftest.py`` only: a callable given the
+    :class:`export.ExportResult` after ``claude`` ends and before collection
+    (the export still exists). A probe run skips the self-test gate (it is
+    the self-test) and is recorded with ``selftest_probe: true``.
 
     Returns a :class:`RunResult` once ``claude`` has exited or been killed
     and the run is collected and classified; ``errors`` lists collection
@@ -353,7 +431,15 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         raise RunError(str(exc))
     root = check_export_root(env)
     check_parent_folders(root)
-    check_claude_version(claude, parent_env)
+    claude_ver = check_claude_version(claude, parent_env)
+    bypassed = selftest_probe is None and selftest_bypassed(parent_env)
+    selftest_pass = None
+    if selftest_probe is None and not bypassed:
+        try:
+            gate_version = version.runner_version()
+        except OSError as exc:
+            raise RunError("cannot compute RUNNER_VERSION: %s" % exc)
+        selftest_pass = check_selftest(claude_ver, gate_version, env)
 
     result = export.export(case_id, commit, env=env, repo=repo)
     try:
@@ -423,6 +509,10 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "telemetry": None,
         "activity": None,
         "lock_hashes": lock_hashes,
+        # The self-test gate (#34).
+        "selftest_bypassed": bypassed,
+        "selftest_probe": selftest_probe is not None,
+        "selftest_pass": selftest_pass,
     }
     timed_out = stalled = False
     export_state = None
@@ -481,6 +571,12 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         # The export as the run left it, for the integrity checks (#29), read
         # before collection changes anything or deletes it.
         export_state = _export_state(result)
+        if selftest_probe is not None:
+            try:
+                selftest_probe(result)
+            except Exception as exc:  # the self-test records its own findings
+                record["error"] = record["error"] or "selftest probe: %s: %s" % (
+                    type(exc).__name__, exc)
         # Collect and clean up whatever happened, even on an interrupt.
         record["collection"] = collect.collect(result, run_dir, session_id, claude, run_env, env)
         record.update(collect.core_fields(run_dir))
