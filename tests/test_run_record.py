@@ -31,7 +31,7 @@ HAS_FLAGS = hasattr(os, "chflags") and hasattr(os.stat_result, "st_flags")
 # record.json's fields (#27): the core record, plus the placeholders later
 # tickets fill. Spelled out here, not imported, so a change must change the test.
 RECORD_FIELDS = {
-    "schema", "run_id", "experiment", "arm", "run_number", "replaces_run_id",
+    "schema", "run_id", "experiment", "arm", "run_number", "replaces_run_id", "replaces_reason",
     "case_id", "case_tree", "case_set_ref", "case_set_version",
     "branch", "harness_commit", "harness_hash", "exported_files", "runner_version",
     "requested_model", "requested_effort", "served_models", "claude_code_version",
@@ -42,7 +42,7 @@ RECORD_FIELDS = {
     "stall_seconds", "stalled", "error", "collection", "collected_at",
     "validity", "disposition", "telemetry", "activity", "lock_hashes",
 }
-INDEX_FIELDS = {"run_id", "experiment", "arm", "run_number", "replaces_run_id",
+INDEX_FIELDS = {"run_id", "experiment", "arm", "run_number", "replaces_run_id", "replaces_reason",
                 "case_id", "case_tree", "case_set_version", "branch", "harness_commit",
                 "harness_hash", "runner_version", "requested_model", "requested_effort",
                 "claude_code_version", "exit_code", "timed_out", "disposition",
@@ -183,6 +183,7 @@ class Layout(RecordBase):
         self.assertIsNone(rec["arm"])
         self.assertIsNone(rec["run_number"])
         self.assertIsNone(rec["replaces_run_id"])
+        self.assertIsNone(rec["replaces_reason"])
         self.assertEqual(rec["case_id"], "C01")
         self.assertEqual(rec["case_tree"], self.world.trees["C01"])
         # The case-set ref is the one resolved case commit the export used.

@@ -85,6 +85,15 @@ Every start line also holds ``cwd_files``: the sorted relative paths of
 every file and folder under the cwd when the fake started (the export, which
 the rig deletes after collection).
 
+``FAKE_CLAUDE_SEQUENCE``
+    JSON list of objects, one per run call (#30): the Nth run invocation
+    (counting the run start lines already in the record; ``purge`` and
+    ``--version`` calls don't count) first applies element N's overrides,
+    keyed as ``support.install_fake_claude``'s keywords (``{"exit": 1,
+    "fixture": null}``: ``null`` removes a setting, an object or list is
+    JSON-encoded). Calls past the end of the list keep the settings as they
+    are. Applied before the start line is written, so its ``env`` shows them.
+
 ``claude purge <path> [--yes]`` (#27)
     Emulates Claude Code's purge of one project: it appends a start line
     with ``"subcommand": "purge"`` (``support.fake_claude_purges`` reads
@@ -325,6 +334,48 @@ def append(record, data):
         fh.flush()
 
 
+def start_run(record, start_line):
+    """Append a run's start line, first applying its ``FAKE_CLAUDE_SEQUENCE``
+    overrides: the Nth run call (counting the run start lines already in the
+    record, under the record's lock) takes element N of the list, if any."""
+    with open(record, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        n = 0
+        for line in fh.read().splitlines():
+            if line.strip():
+                data = json.loads(line)
+                n += data.get("event") == "start" and "subcommand" not in data
+        apply_sequence(n)
+        fh.seek(0, os.SEEK_END)
+        fh.write(json.dumps(start_line(), sort_keys=True) + "\n")
+        fh.flush()
+
+
+def apply_sequence(n):
+    value = os.environ.get("FAKE_CLAUDE_SEQUENCE", "").strip()
+    if not value:
+        return
+    try:
+        steps = json.loads(value)
+    except ValueError:
+        die("FAKE_CLAUDE_SEQUENCE is not JSON")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+        die("FAKE_CLAUDE_SEQUENCE must be a JSON list of objects")
+    if n >= len(steps):
+        return
+    for key, val in steps[n].items():
+        name = "FAKE_CLAUDE_" + key.upper()
+        if name in ("FAKE_CLAUDE_RECORD", "FAKE_CLAUDE_SEQUENCE"):
+            die("FAKE_CLAUDE_SEQUENCE cannot set %s" % name)
+        if val is None:
+            os.environ.pop(name, None)
+        elif isinstance(val, (dict, list)):
+            os.environ[name] = json.dumps(val)
+        else:
+            os.environ[name] = str(val)
+
+
 def record_end(record, code):
     append(record, {"event": "end", "pid": os.getpid(), "ended": time.time(), "exit_code": code})
 
@@ -374,7 +425,7 @@ def run(record):
         return version(record, argv)
     cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
-    append(record, {
+    start_run(record, lambda: {
         "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
         "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
         "cwd_files": cwd_files(cwd),
