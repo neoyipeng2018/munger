@@ -49,7 +49,7 @@ import shutil
 import stat
 import subprocess
 
-from rig import export, paths, runline
+from rig import export, paths, runline, telemetry
 
 PURGE_TIMEOUT_SECONDS = 300
 # Under the private root: serialises purges across parallel runs (see _purge).
@@ -112,7 +112,8 @@ def read_transcript(path):
                 continue
             try:
                 event = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                # RecursionError: a line nested too deep to parse; never lose the record.
                 bad += 1
                 continue
             if not isinstance(event, dict):
@@ -129,14 +130,18 @@ def read_transcript(path):
 
 
 def core_fields(run_dir):
-    """The fields read from the run's transcript."""
+    """The fields read from the run's transcript (and, for ``telemetry`` and
+    ``activity``, its session copy and addition log: rig/telemetry.py, #28)."""
     init, models, bad = read_transcript(paths.run_transcript_file(run_dir))
     version = init.get("claude_code_version") if isinstance(init, dict) else None
+    tel, activity = telemetry.parse(run_dir)
     return {
         "system_init": init,
         "claude_code_version": version if isinstance(version, str) else None,
         "served_models": models,
         "transcript_unparsed_lines": bad,
+        "telemetry": tel,
+        "activity": activity,
     }
 
 

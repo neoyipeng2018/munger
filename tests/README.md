@@ -87,6 +87,22 @@ scorer (`test_score.py`):
   preview without the sensor; `tool_use_result` has the full stdout), 02's
   last line via `tail -n 1` (only 02 counts).
 
+Stream-json only, for telemetry and activity (`test_telemetry.py`, #28),
+shaped like real 2.1.341 output with `--include-hook-events` (assistant
+events of one API message share `message.id` and its usage; `timestamp` /
+`written_at` on every event):
+
+- `telemetry`: a SessionStart hook adding context, a `Skill` call, a denied
+  `Read` (only in `tool_result_meta` and the results' `permission_denials`)
+  and a denied `Bash` (also a `system/permission_denied` event), an `Agent`
+  subagent on `claude-haiku-5-5` with its own denied `Bash`, a `Task`
+  subagent (each with its `system/task_started` event), a blocking Stop hook, a first `result`, more work, an allowing
+  Stop hook and a second, cumulative `result`. Its session scenario is
+  `session-jsonl/telemetry/` (assistant entries carry `effort`: `medium`
+  in the main session, `low` in the subagent's);
+- `hook_actions`: hook firings covering every `action`, and one hook
+  started and never answered.
+
 ## The fake `claude` (`fake_claude/claude`)
 
 Every test that runs the rig's run line uses this executable instead of

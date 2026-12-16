@@ -424,8 +424,8 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "error": None,
         "collection": None,
         "collected_at": None,
-        # Filled by later tickets: #29 (validity, disposition), #30 (telemetry,
-        # activity).
+        # Filled later: #29 (validity, disposition); telemetry and activity by
+        # collect.core_fields after collection (#28).
         "validity": None,
         "disposition": None,
         "telemetry": None,
