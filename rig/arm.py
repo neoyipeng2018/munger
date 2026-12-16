@@ -44,7 +44,15 @@ private ``slot-resets.jsonl`` (``paths.slot_resets_file``). Retired runs stay
 on disk and in the index but belong to no slot (:func:`retired_run_ids`), so
 the next ``run-arm`` starts the slot on a fresh chain. A slot with a valid
 run, or fewer attempts, can't be reset; the case is never dropped and n never
-changes.
+changes. A given-up **confirmation slot** (#46: run number ``runs_per_case +
+1`` to ``runs_per_case + rule.CONFIRM_RUNS`` of one of the arm's cases, with
+attempts; rig/confirm.py) is reset the same way.
+
+**The treatment gate's stable-read lock** (#46). Before a treatment arm runs
+anything, ``stableread.lock_added`` locks the stable-read list of the cases
+the power re-check added (from their own baseline runs, by the freeze's
+rule) in the private ``stable-read-added.json``, or checks the one already
+locked; it refuses to lock one once a treatment run exists.
 
 **Reuse** (#42, rig/reuse.py). Before scheduling, a baseline slot with no
 index line of its own is filled by an earlier run when that run's last index
@@ -203,17 +211,31 @@ def _chain(lines, what):
     return chain
 
 
-def _slot_lines(latest, name, arm, runs_per_case, retired=frozenset()):
-    """``{Slot: [index line]}`` for the arm's runs (run numbers 1..runs_per_case),
-    leaving out ``retired`` runs (the chains of slots a person reset)."""
+def _slot_lines(latest, name, arm, runs_per_case, retired=frozenset(), numbers=None):
+    """``{Slot: [index line]}`` for the arm's runs (run numbers 1..runs_per_case,
+    or those in ``numbers``), leaving out ``retired`` runs (the chains of
+    slots a person reset)."""
+    if numbers is None:
+        numbers = range(1, runs_per_case + 1)
     out = collections.defaultdict(list)
     for line in latest.values():
         if (line.get("experiment") == name and line.get("arm") == arm
                 and not line.get("selftest_probe") and line["run_id"] not in retired
                 and isinstance(line.get("run_number"), int)
-                and 1 <= line["run_number"] <= runs_per_case):
+                and line["run_number"] in numbers):
             out[Slot(line.get("case_id"), line["run_number"])].append(line)
     return out
+
+
+def slot_chains(latest, name, arm, slots, env=None):
+    """``{Slot: [run_id, ...]}``: the chain of attempts of each of ``arm``'s
+    ``slots`` (any run numbers: #46's confirmation slots are above
+    ``runs_per_case``), oldest first, leaving out retired runs. ArmError if a
+    slot's index lines are not one chain."""
+    slots = [Slot(*s) for s in slots]
+    lines = _slot_lines(latest, name, arm, 0, retired_run_ids(name, arm, env),
+                        numbers=set(s.run_number for s in slots))
+    return {s: _chain(lines.get(s, []), "%s %s" % (arm, _label(s))) for s in slots}
 
 
 def _schedule(cases, runs_per_case):
@@ -385,6 +407,33 @@ def baseline_runs(name, repo=None, env=None):
     return {tuple(s): v for s, v in filled.items()}
 
 
+def treatment_runs(name, repo=None, env=None):
+    """``{(case_id, run_number): run_id}``: the valid run that ends each
+    treatment slot's chain (retired runs left out), at the frozen n.
+    ArmError if there is no FREEZE lock or a slot has no valid run. For the
+    reporters (#46, #47)."""
+    from rig import export
+    try:
+        repo = export.repo_root(repo, env)
+    except export.ExportError as exc:
+        raise ArmError(str(exc))
+    prereg, freeze, _ = _design(name, repo, env)
+    if freeze is None:
+        raise ArmError("experiment %s has no FREEZE lock (rig lock freeze %s)" % (name, name))
+    runs = prereg["runs_per_case"]
+    schedule = _schedule(_cases(prereg, freeze["cases"], env), runs)
+    try:
+        latest = index.latest(env)
+    except index.IndexFileError as exc:
+        raise ArmError(str(exc))
+    chains = _chains_of_arm(latest, name, "treatment", schedule, runs, env)
+    missing = [_label(s) for s in schedule if not chains[s] or chains[s][-1][1] != VALID]
+    if missing:
+        raise ArmError("the treatment arm of %s is incomplete: no valid treatment run for %s "
+                       "(rig run-arm %s treatment)" % (name, ", ".join(missing), name))
+    return {tuple(s): chains[s][-1][0] for s in schedule}
+
+
 def _baseline_filled(latest, name, schedule, runs, reused, env=None):
     """``({Slot: {"run_id", "source", "experiment"}}, [label of each slot
     with no valid run])``: the baseline's own valid runs, and reused ones."""
@@ -471,15 +520,30 @@ def reset_slot(name, arm, case_id, run_number, reason, repo=None, env=None):
     slot = Slot(case_id, run_number)
     with _arm_locked(name, "%s --reset-slot" % arm, env):
         p = plan(name, arm, repo, env, out=io.StringIO())
-        if slot not in p["chains"]:
-            raise ArmError("%s is not a slot of the %s arm (cases %s, runs 1-%d)"
-                           % (_label(slot), arm, ", ".join(p["cases"]), p["runs_per_case"]))
-        chain = p["chains"][slot]
-        if slot in p["done"] or len(chain) < rerun.MAX_ATTEMPTS:
+        if slot in p["chains"]:
+            chain = p["chains"][slot]
+            done = slot in p["done"]
+        else:
+            # A confirmation slot (#46): run numbers above runs_per_case, up to
+            # rule.CONFIRM_RUNS more, of one of the arm's cases, once attempted.
+            chain, done = [], False
+            if (case_id in p["cases"] and p["runs_per_case"] < run_number
+                    <= p["runs_per_case"] + rule.CONFIRM_RUNS):
+                try:
+                    latest = index.latest(env)
+                except index.IndexFileError as exc:
+                    raise ArmError(str(exc))
+                chain = slot_chains(latest, name, arm, [slot], env)[slot]
+                done = bool(chain) and latest[chain[-1]].get("disposition") == VALID
+            if not chain:
+                raise ArmError("%s is not a slot of the %s arm (cases %s, runs 1-%d) nor an "
+                               "attempted confirmation slot"
+                               % (_label(slot), arm, ", ".join(p["cases"]), p["runs_per_case"]))
+        if done or len(chain) < rerun.MAX_ATTEMPTS:
             raise ArmError("%s %s was not given up (%d attempt(s)%s): only a slot with no valid "
                            "run after %d attempts can be reset"
                            % (arm, _label(slot), len(chain),
-                              ", ending in a valid run" if slot in p["done"] else "",
+                              ", ending in a valid run" if done else "",
                               rerun.MAX_ATTEMPTS))
         entry = {"ts": _utc(), "experiment": name, "arm": arm, "case_id": case_id,
                  "run_number": run_number, "retired_run_ids": list(chain),
@@ -618,6 +682,14 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
                                       for rid in p["chains"][s]])
         if arm == "baseline":
             _record_reuse(p, env, out)
+        else:
+            # The added cases' stable-read list (#46), locked before any
+            # treatment run, so it can't be chosen after seeing treatment data.
+            from rig import stableread
+            try:
+                stableread.lock_added(name, p, repo, env)
+            except stableread.StableReadError as exc:
+                raise ArmError(str(exc))
         for s, entry in p["reused"].items():  # filled by an earlier experiment's run (#42)
             state[s].update(status=VALID, run_id=entry["run_id"], source="reused",
                             reused_from=_reused_from(entry))

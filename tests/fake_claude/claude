@@ -107,6 +107,13 @@ the rig deletes after collection).
     prompt matching no marker reads nothing; one matching several is an
     error (exit 98).
 
+    Per arm (#46): a marker's value may instead be ``{"baseline": [...],
+    "treatment": [...]}``, each a list as above, counted separately: the run
+    is the Nth run call of that marker *and arm*. The arm is ``treatment``
+    when the export (the cwd) holds the file ``FAKE_CLAUDE_TREATMENT_FILE``
+    names (a harness file only the experiment branch has), else
+    ``baseline``; such a value needs that variable (exit 98 otherwise).
+
 ``claude purge <path> [--yes]`` (#27)
     Emulates Claude Code's purge of one project: it appends a start line
     with ``"subcommand": "purge"`` (``support.fake_claude_purges`` reads
@@ -503,27 +510,50 @@ def apply_sequence(n):
             os.environ[name] = str(val)
 
 
-def reads_marker(prompt):
-    """The ``FAKE_CLAUDE_READS`` marker the prompt holds, and its spec (or Nones)."""
+def _position_lists(value):
+    return isinstance(value, list) and value and all(isinstance(r, list) for r in value)
+
+
+def _reads_spec_ok(value):
+    if isinstance(value, dict):
+        return (bool(value) and set(value) <= {"baseline", "treatment"}
+                and all(_position_lists(v) for v in value.values()))
+    return _position_lists(value)
+
+
+def reads_marker(prompt, cwd):
+    """The ``FAKE_CLAUDE_READS`` marker the prompt holds, its list of position
+    lists, and the arm it is counted under (``None`` unless the marker's value
+    is per arm); Nones if there is no marker."""
     value = os.environ.get("FAKE_CLAUDE_READS", "").strip()
     if not value:
-        return None, None
+        return None, None, None
     try:
         spec = json.loads(value)
     except ValueError:
         die("FAKE_CLAUDE_READS is not JSON")
-    if not isinstance(spec, dict) or not all(
-            isinstance(v, list) and v and all(isinstance(r, list) for r in v)
-            for v in spec.values()):
-        die("FAKE_CLAUDE_READS must map markers to non-empty lists of position lists")
+    if not isinstance(spec, dict) or not all(_reads_spec_ok(v) for v in spec.values()):
+        die("FAKE_CLAUDE_READS must map markers to non-empty lists of position lists, or to "
+            "{\"baseline\": ..., \"treatment\": ...} of them")
     found = [m for m in sorted(spec) if m in (prompt or "")]
     if len(found) > 1:
         die("the prompt matches several FAKE_CLAUDE_READS markers: %s" % ", ".join(found))
-    return (found[0], spec[found[0]]) if found else (None, None)
+    if not found:
+        return None, None, None
+    reads = spec[found[0]]
+    if not isinstance(reads, dict):
+        return found[0], reads, None
+    treatment_file = os.environ.get("FAKE_CLAUDE_TREATMENT_FILE", "").strip()
+    if not treatment_file:
+        die("a per-arm FAKE_CLAUDE_READS needs FAKE_CLAUDE_TREATMENT_FILE")
+    arm = "treatment" if os.path.exists(os.path.join(cwd, treatment_file)) else "baseline"
+    if arm not in reads:
+        die("FAKE_CLAUDE_READS gives %s no %s reads" % (found[0], arm))
+    return found[0], reads[arm], arm
 
 
-def reads_index(record, marker):
-    """How many earlier run calls' prompts held ``marker``."""
+def reads_index(record, marker, arm=None):
+    """How many earlier run calls' prompts held ``marker`` (counted under ``arm``)."""
     n = 0
     with open(record, encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_SH)
@@ -532,7 +562,8 @@ def reads_index(record, marker):
         if not line.strip():
             continue
         data = json.loads(line)
-        if data.get("event") != "start" or data.get("reads_marker") != marker:
+        if (data.get("event") != "start" or data.get("reads_marker") != marker
+                or data.get("reads_arm") != arm):
             continue
         if data.get("pid") == os.getpid():
             return n
@@ -618,11 +649,11 @@ def run(record):
         return version(record, argv)
     cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
-    marker, reads = reads_marker(arg_value(argv, "-p"))
+    marker, reads, reads_arm = reads_marker(arg_value(argv, "-p"), cwd)
     start_run(record, lambda: {
         "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
         "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
-        "cwd_files": cwd_files(cwd), "reads_marker": marker,
+        "cwd_files": cwd_files(cwd), "reads_marker": marker, "reads_arm": reads_arm,
     })
 
     session = arg_value(argv, "--session-id")
@@ -661,7 +692,7 @@ def run(record):
         with open(fixture_path(fixture, "stream-json", ".jsonl"), encoding="utf-8") as fh:
             text = fh.read()
         if marker is not None:
-            n = reads_index(record, marker)
+            n = reads_index(record, marker, reads_arm)
             first, rest = text.split("\n", 1)
             text = first + "\n" + read_events(cwd, reads[min(n, len(reads) - 1)]) + rest
         replay(substitute(text, cwd, session))
