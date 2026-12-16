@@ -9,8 +9,10 @@ is collected; the result goes into ``record.json`` (``validity``,
 * ``valid``: every check passed. Flags, scored as they stand (story 17):
   ``max_turns`` (a ``result`` event with subtype ``error_max_turns``),
   ``no_verdict`` (``answer.md``'s verdict is ``missing`` or ``invalid``,
-  rig/verdict.py) and ``addition_error`` (an ``activity`` entry, or an
-  ``addition-log.jsonl`` line, with ``action: error``).
+  rig/verdict.py) and ``addition_error`` (a hook ``activity`` entry, an
+  ``activity`` entry from the addition log, or an ``addition-log.jsonl``
+  line, with ``action: error``; a failed Skill or Task call by the agent
+  itself, which happens on ``main`` too, is not one).
 * ``unclean``: an isolation or integrity check failed. Re-run, and look.
 * ``infra_failed``: the run didn't complete as a run. Re-run.
 
@@ -95,6 +97,7 @@ FLAG_MAX_TURNS = "max_turns"
 FLAG_NO_VERDICT = "no_verdict"
 FLAG_ADDITION_ERROR = "addition_error"
 
+ACTIVITY_ADDITION_LOG = "addition_log"  # an activity entry's source (#28)
 MAX_TURNS_SUBTYPE = "error_max_turns"
 SYNTHETIC_MODEL = "<synthetic>"
 # API, auth and rate-limit failures as Claude Code prints them on stderr.
@@ -469,10 +472,15 @@ def _flags(record, run_dir, events):
         flags.append(FLAG_MAX_TURNS)
     if verdict.read_verdict(paths.run_answer_file(run_dir)) in (verdict.MISSING, verdict.INVALID):
         flags.append(FLAG_NO_VERDICT)
+    # Only an addition's own failure: a hook's (the harness's hooks are the
+    # only ones a run has) or a line the addition logged. A Skill or Task call
+    # by the agent that failed is the base agent's, and happens on main too.
     activity = record.get("activity")
-    entries = list(activity) if isinstance(activity, list) else []
+    entries = [a for a in (activity if isinstance(activity, list) else [])
+               if isinstance(a, dict) and (a.get("source") == ACTIVITY_ADDITION_LOG
+                                           or a.get("mechanism") == "hook")]
     entries += _jsonl_objects(paths.run_addition_log_file(run_dir))
-    if any(isinstance(a, dict) and a.get("action") == "error" for a in entries):
+    if any(a.get("action") == "error" for a in entries):
         flags.append(FLAG_ADDITION_ERROR)
     return flags
 

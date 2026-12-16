@@ -196,6 +196,45 @@ class Flags(ValidityBase):
         rec, _ = self.run_rule(addition_log=log)
         self.assert_disposition(rec, "valid", flags=["addition_error"])
 
+    def run_with_activity(self, activity):
+        """A baseline-style run (no addition, no addition log) whose record's
+        ``activity`` (#28's telemetry) is ``activity``."""
+        from rig import collect, runner
+        support.install_fake_claude(self.env, self.record, fixture=self.fixture(),
+                                    session="read_all", answer=ANSWER)
+        real = collect.core_fields
+
+        def with_activity(run_dir):
+            return dict(real(run_dir), activity=activity)
+
+        with mock.patch.object(collect, "core_fields", side_effect=with_activity):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        return load(res.run_dir / "record.json")
+
+    @staticmethod
+    def entry(mechanism, source, action="error"):
+        return {"ts": None, "mechanism": mechanism, "event": "Skill", "action": action,
+                "items": [], "turn_index": 1, "source": source}
+
+    def test_base_agent_tool_failures_are_not_addition_errors(self):
+        # A Skill or Task call by the agent itself that failed or never got an
+        # answer can happen on main, with no addition at all.
+        rec = self.run_with_activity([self.entry("skill", "stream"),
+                                      self.entry("subagent", "stream")])
+        self.assert_disposition(rec, "valid")
+
+    def test_a_hook_that_did_not_answer_is_not_an_addition_error(self):
+        rec = self.run_with_activity([self.entry("hook", "stream", action="no_response")])
+        self.assert_disposition(rec, "valid")
+
+    def test_a_hook_error_in_the_stream_is_an_addition_error(self):
+        rec = self.run_with_activity([self.entry("hook", "stream")])
+        self.assert_disposition(rec, "valid", flags=["addition_error"])
+
+    def test_an_addition_log_error_in_activity_is_an_addition_error(self):
+        rec = self.run_with_activity([self.entry("skill", "addition_log")])
+        self.assert_disposition(rec, "valid", flags=["addition_error"])
+
     def test_other_addition_actions_are_not_errors(self):
         log = '{"mechanism": "hook", "event": "Stop", "action": "block"}\nnot json\n'
         rec, _ = self.run_rule(addition_log=log)

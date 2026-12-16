@@ -547,8 +547,10 @@ status.
 - **`valid`**: every check passed. Flags, scored as they stand (story 17):
   `max_turns`, `no_verdict` (`answer.md`'s verdict is missing or invalid, by
   `rig/verdict.py`, which is therefore a `RUNNER_FILES` module) and
-  `addition_error` (an `activity` entry, or an `addition-log.jsonl` line,
-  with `action: error`).
+  `addition_error` (a hook `activity` entry, an `activity` entry from the
+  addition log, or an `addition-log.jsonl` line, with `action: error`; a
+  failed Skill or Task call by the agent itself, which happens on `main`
+  too, is not one).
 - **`infra_failed`** (re-run): `init_event`, `result_event` (none in the
   transcript), `transcript_parse` (a malformed or truncated line, or bytes
   that aren't UTF-8: `rig score` would fail on it), `api_error` (an error
