@@ -25,17 +25,19 @@ Import it first in every test module (it puts the repo root on `sys.path`).
   - `cases_repo`: a git repo with `cases/<id>/{case.yaml, TASK.md,
     documents/NN_<genre>.md}`, `cases/TASK_TEMPLATE.md` and `cases/SET`,
     committed on `main`;
-  - `private`: a synthetic `MUNGER_PRIVATE` with `keys/<id>.yaml` (#22's
-    shape: `case_id`, `case_tree`, `reports`, `defensible_verdicts`,
-    `hiding_report`, `secret_strings`), `keys/<id>.md`, `runs/`,
-    `experiments/`;
+  - `private`: a synthetic `MUNGER_PRIVATE` with `keys/<id>.yaml` (written
+    with `rig.keys.dumps_key`, the key format's one writer: `case_id`,
+    `case_tree`, `reports`, `defensible_verdicts`, `hiding_report`, and
+    `secret_strings` unless empty), `keys/<id>.md`, `runs/`, `experiments/`;
   - `export_root`, `claude_home`;
   - `env`: the environment to run the rig with (all `MUNGER_*` roots and
     `HOME` point into the temp dir; git and user config are isolated);
   - `world.rig(...)` / `world.report(...)` to run the entry points.
 - `SyntheticCase(case_id, n_reports=3, hiding_index=2)` is a fake case. Its
   sensors are genre-flavoured closing lines that contain `:`, `'`, `&` and
-  `#`, and are unique per case. Pass a list of them to `make_world`, or use
+  `#`, and are unique per case; `sensors=[...]` replaces them (e.g. with
+  NBSP or trailing spaces) and `secret_strings=[...]` replaces the default
+  one (`[]` for none). Pass a list of cases to `make_world`, or use
   `make_case_repo` / `make_private` directly.
 - `base_env(home)`, `run_rig(args, env)`, `run_report(args, env)`,
   `TempDir()`, `assert_not_real(path)`, `read_jsonl(path, export=None)`.

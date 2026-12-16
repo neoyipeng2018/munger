@@ -184,6 +184,11 @@ def case_dir(case_id, env=None):
     return cases_dir(env) / case_id
 
 
+def documents_dir(case_id, env=None):
+    """``cases/<case_id>/documents/``: the case's reports."""
+    return case_dir(case_id, env) / "documents"
+
+
 def case_yaml_file(case_id, env=None):
     return case_dir(case_id, env) / "case.yaml"
 

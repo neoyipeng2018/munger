@@ -13,15 +13,14 @@ import argparse
 import json
 import sys
 
-from rig import cases, caseset, check, experiment, paths, version
+from rig import cases, caseset, check, experiment, keys, paths, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
-# check (#24, rig/check.py).
+# check (#24, rig/check.py); key (#22, rig/keys.py).
 STUBS = (
-    ("key", "validate answer keys (key check <case>)", "#22"),
     ("export", "build a per-run export for a case at a commit", "#25"),
     ("run", "run one case on a branch with the run line", "#26"),
     ("score", "score runs from their transcripts", "#31"),
@@ -74,6 +73,17 @@ def cmd_set_version(args):
     return 0
 
 
+def cmd_key_check(args):
+    """Validate keys/<case>.yaml against the case at MUNGER_CASES_REF; list every violation."""
+    violations = keys.check_key(args.case)
+    for violation in violations:
+        print("rig key check: %s: %s" % (args.case, violation), file=sys.stderr)
+    if violations:
+        return 1
+    print("%s: answer key OK" % args.case)
+    return 0
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -98,6 +108,13 @@ def build_parser():
     p.set_defaults(func=check.run)
     p = sub.add_parser("set-version", help="print the case-set version for cases/SET at MUNGER_CASES_REF")
     p.set_defaults(func=cmd_set_version)
+    p = sub.add_parser("key", help="validate answer keys (key check <case>)")
+    key_sub = p.add_subparsers(dest="key_command", metavar="<action>")
+    key_sub.required = True
+    k = key_sub.add_parser("check", help="validate keys/<case>.yaml against the case at MUNGER_CASES_REF; "
+                                         "exit 1 with the list of violations")
+    k.add_argument("case", help="case ID (keys/<case>.yaml, cases/<case>/)")
+    k.set_defaults(func=cmd_key_check)
     p = sub.add_parser("init", help="start an experiment and write its PREREG skeleton")
     experiment.configure(p)
     p.set_defaults(func=experiment.run)
