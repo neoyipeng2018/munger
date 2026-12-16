@@ -214,9 +214,19 @@ def run_stderr_file(run_dir):
 
 
 def run_addition_log_file(run_dir):
-    """``addition-log.jsonl`` in a run directory: ``$RIG_ADDITION_LOG``, which an
-    addition (a hook) may append to. Outside the export, under the private root."""
+    """``addition-log.jsonl`` in a run directory: where collection (#27) copies
+    the run's addition log (:func:`export_addition_log_file`) to."""
     return Path(run_dir) / "addition-log.jsonl"
+
+
+def export_addition_log_file(export):
+    """``<export root>/<hex>.addition-log.jsonl``: ``$RIG_ADDITION_LOG``, which an
+    addition (a hook) may append to while the run is live. Beside the export,
+    not in it, and not under the private root: the variable is visible to the
+    agent's Bash and to hooks, so it must not name the private root. The
+    sandbox denies reads of the export root and writes outside the export, and
+    the file tools are blocked outside the export (rig/runline.py)."""
+    return Path(str(export) + ".addition-log.jsonl")
 
 
 def claude_project_slug(cwd):

@@ -4,8 +4,10 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
 
 1. resolve ``<branch>`` to a commit: it must be a local branch
    (``refs/heads/<branch>``) of the public repo;
-2. **export-root check**: ``MUNGER_EXPORT_ROOT`` (created ``0755`` if missing)
-   must be a real folder, not a symlink, with no symlink on its path, owned
+2. **export-root check**: ``MUNGER_EXPORT_ROOT`` must not be under a folder
+   #18 denies (``/Users``: the file tools could not read the dossier, since
+   no rule re-opens a deny); then (created ``0755`` if missing) it must be a
+   real folder, not a symlink, with no symlink on its path, owned
    by the current user and not writable by group or others. Otherwise
    another user could plant files beside the exports or swap one;
 3. **parent-folder check**: no folder from the export root up to ``/`` holds
@@ -83,6 +85,11 @@ def branch_commit(repo, branch, env=None):
 def check_export_root(env=None):
     """Create the export root if missing; refuse a symlinked, foreign or shared one."""
     root = paths.export_root(env)
+    for denied in runline.denied_roots():
+        if str(root) == denied or str(root).startswith(denied.rstrip("/") + "/"):
+            raise RunError("the export root %s is under %s, which the run line denies to the "
+                           "file tools and the sandbox; point %s elsewhere (default %s)"
+                           % (root, denied, paths.EXPORT_ROOT, paths.DEFAULTS[paths.EXPORT_ROOT]))
     if not os.path.lexists(str(root)):
         try:
             os.makedirs(str(root), 0o755)
@@ -204,7 +211,7 @@ def run(case_id, branch, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS):
     task = (result.path / export.TASK).read_text(encoding="utf-8")
     prompt = runline.prompt(task, exp)
     argv = runline.argv(prompt, exp, str(root), session_id)
-    addition_log = paths.run_addition_log_file(run_dir)
+    addition_log = paths.export_addition_log_file(exp)
     run_env = runline.environment(parent_env, addition_log)
     record = {
         "schema": RECORD_SCHEMA,

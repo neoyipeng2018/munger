@@ -135,12 +135,12 @@ The same for both arms and every run; rig constants in `rig/runline.py` (#26), s
 {command}
 ```
 
-- `{{EXPORT}}`: the run's fresh export, `{{EXPORT_ROOT}}/<16 hex>`; `{{EXPORT_ROOT}}` is `{default_root}`. The command runs with the export as cwd.
+- `{{EXPORT}}`: the run's fresh export, `{{EXPORT_ROOT}}/<16 hex>`; `{{EXPORT_ROOT}}` is `{default_root}`. Both are absolute, so a rule `Edit(/{{EXPORT}}/...)` reads `/{default_root}/<16 hex>/...` (an absolute path in a permission rule). The command runs with the export as cwd.
 - `{{PROMPT}}`: the contents of the case's `TASK.md`, then `{suffix}`
 - `{{SESSION_ID}}`: a fresh UUID per run. `{{RUN_DIR}}`: the run directory, under the private root.
-- Environment: the normal login (no `CLAUDE_CONFIG_DIR`), without the rig's `MUNGER_*` roots or any inherited `CLAUDE*` variable or `AI_AGENT`, plus the two variables shown. Stdin is `/dev/null`. No `--no-session-persistence`.
-- `--settings` and `--disallowedTools` are #18's verbatim (`{settings_18}` and {disallowed_18}), plus #26's additions: `denyRead` on the export root with `allowRead` for this run's export only; `denyWrite` on the export's read-only paths; `Edit`/`Write` deny rules on the export's `.claude/**`, `CLAUDE.md` and `AGENTS.md`; and `chmod`/`chflags` denied.
-- Before each run the rig refuses if any parent folder of the export holds a `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, or if the export root is a symlink, not owned by the user, or writable by group or others.""".format(
+- Environment: the normal login (no `CLAUDE_CONFIG_DIR`), without the rig's `MUNGER_*` roots, any inherited `CLAUDE*` or `ANTHROPIC_*` variable, `AI_AGENT`, `PWD`/`OLDPWD` or the other run-shaping variables listed in `rig/runline.py` (`ENV_DROP`), plus the two variables shown. `RIG_ADDITION_LOG` sits beside the export, outside it. Stdin is `/dev/null`. No `--no-session-persistence`.
+- `--settings` and `--disallowedTools` are #18's verbatim (`{settings_18}` and {disallowed_18}), plus #26's additions: `denyRead` on the export root with `allowRead` for this run's export only; `denyWrite` on the export's read-only paths; `Edit`/`Write` deny rules on the export's `.claude/**`, `CLAUDE.md` and `AGENTS.md`; `chmod`/`chflags` denied; and `permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`, which keep the (unsandboxed) file tools inside the export.
+- Before each run the rig refuses if any parent folder of the export holds a `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, or if the export root is under `/Users`, a symlink, not owned by the user, or writable by group or others.""".format(
         model=runline.MODEL, effort=runline.EFFORT, max_turns=runline.MAX_TURNS,
         tools=",".join(runline.TOOLS), command=runline.command_text(),
         default_root=paths.DEFAULTS[paths.EXPORT_ROOT],

@@ -29,16 +29,30 @@ this run's export):
    or flag change from ``python3`` or ``/bin/chmod`` (macOS treats both as
    writes).
 
+4. ``permissions.blockReadsOutsideWorkingDirectories`` and
+   ``blockWritesOutsideWorkingDirectories`` (:data:`PERMISSIONS`). Additions
+   2 and 3 bind only Bash; the file tools are not sandboxed, and bare
+   ``Read``/``Write``/``Edit`` in ``--allowedTools`` pre-approve every path
+   outside ``/Users``. These keep the file tools in the export.
+
+Note: Claude Code matches file writes against ``Edit(...)`` rules only; a
+``Write(path)`` rule is accepted but never matches (docs: permissions, "Write(path)
+... rules don't match"). The ``Write(...)`` rules are kept because #18's list is
+verbatim; the ``Edit(...)`` rules are the ones that bind the Write tool.
+
 The other two comment additions are pre-run checks, in ``rig/runner.py``: no
 parent folder of the export holds a ``CLAUDE.md`` or ``.claude/``, and the
 export root is a real folder owned by the user and not writable by group or
 others.
 
 Env: the parent's environment minus the rig's roots (``MUNGER_*``, so an
-addition can't find the private root by name) and minus every inherited
+addition can't find the private root by name), minus every inherited
 Claude Code variable (``CLAUDE*``: ``CLAUDECODE`` and ``CLAUDE_CODE_*`` from a
-parent Claude Code session, ``CLAUDE_CONFIG_DIR``; and ``AI_AGENT``), plus
-:data:`ENV` and ``RIG_ADDITION_LOG``. The login is the normal one Claude
+parent Claude Code session, ``CLAUDE_CONFIG_DIR``; and ``AI_AGENT``), minus
+the API variables (``ANTHROPIC_*``) and the other run-shaping variables in
+:data:`ENV_DROP`, plus :data:`ENV` and ``RIG_ADDITION_LOG``
+(``<export root>/<hex>.addition-log.jsonl``, which names neither the private
+root nor anything inside the export). The login is the normal one Claude
 Code stores (#13), not one passed in a variable. Stdin is ``/dev/null``;
 cwd is the export.
 
@@ -71,13 +85,35 @@ HARNESS_DENY = (".claude/**", "CLAUDE.md", "AGENTS.md")
 BASH_DENY = ("Bash(chmod *)", "Bash(chflags *)")
 SANDBOX_DENY_WRITE = (".claude", "CLAUDE.md", "AGENTS.md", "TASK.md", "documents")
 
+# The Read/Edit/Write tools are not sandboxed (#18), and ``--allowedTools``
+# names them bare, which pre-approves them on every path. These keys confine
+# them to the working directory (the export), so a run can't read another
+# export, write into a parallel run's ``out/``, or plant a ``CLAUDE.md`` in a
+# parent folder of the exports. Claude Code >= 2.1.257 / 2.1.314.
+PERMISSIONS = {"blockReadsOutsideWorkingDirectories": True,
+               "blockWritesOutsideWorkingDirectories": True}
+
 ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 ADDITION_LOG_VAR = "RIG_ADDITION_LOG"
-# Inherited variables a run never sees: the rig's roots, and every Claude Code
+# Inherited variables a run never sees: the rig's roots; every Claude Code
 # variable (``CLAUDECODE``, ``CLAUDE_CODE_*``, ``CLAUDE_CONFIG_DIR``, ...), which
-# a parent Claude Code session or the user's shell would otherwise pass on.
-ENV_DROP_PREFIXES = ("MUNGER_", "CLAUDE")
-ENV_DROP = ("AI_AGENT",)
+# a parent Claude Code session or the user's shell would otherwise pass on; and
+# the API variables (``ANTHROPIC_*``: in ``-p`` an API key or token beats the
+# stored login, a base URL reroutes, the ``*_MODEL`` ones change subagent and
+# helper models; Bedrock/Vertex settings).
+ENV_DROP_PREFIXES = ("MUNGER_", "CLAUDE", "ANTHROPIC_", "VERTEX_REGION_")
+# Other variables Claude Code reads (code.claude.com/docs/en/env-vars) that would
+# change how a run behaves or is scored (thinking budget, tool-output limits,
+# compaction, tool search), plus the rig's own folder (``PWD``/``OLDPWD``: the
+# public repo's path, which Popen's cwd doesn't reset).
+ENV_DROP = ("AI_AGENT", "PWD", "OLDPWD",
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "MAX_THINKING_TOKENS", "DISABLE_INTERLEAVED_THINKING",
+            "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "BASH_MAX_OUTPUT_LENGTH",
+            "TASK_MAX_OUTPUT_LENGTH", "MAX_MCP_OUTPUT_TOKENS", "MAX_STRUCTURED_OUTPUT_RETRIES",
+            "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT",
+            "ENABLE_TOOL_SEARCH", "ENABLE_CLAUDEAI_MCP_SERVERS", "SLASH_COMMAND_TOOL_CHAR_BUDGET",
+            "API_TIMEOUT_MS", "USE_BUILTIN_RIPGREP")
 
 PROMPT_SUFFIX = ("\n\nThe documents folder is {export}/documents. "
                  "Write your answer to {export}/out/answer.md.")
@@ -94,7 +130,15 @@ def settings(export, export_root):
     fs["denyRead"].append(str(export_root))
     fs["allowRead"] = [str(export)]
     fs["denyWrite"] = ["%s/%s" % (export, p) for p in SANDBOX_DENY_WRITE]
+    data["permissions"] = dict(PERMISSIONS)
     return json.dumps(data, separators=(",", ":"))
+
+
+def denied_roots():
+    """The folders #18 denies outright (``denyRead`` and ``//...`` deny rules):
+    an export under one could not be read by the file tools, whatever else
+    the settings say, since no rule re-opens a deny."""
+    return tuple(json.loads(SANDBOX_SETTINGS_18)["sandbox"]["filesystem"]["denyRead"])
 
 
 def disallowed_tools(export):
@@ -163,7 +207,7 @@ def command_text():
     and ``{RUN_DIR}`` (the run directory)."""
     run_dir = "{RUN_DIR}"
     parts = argv("{PROMPT}", "{EXPORT}", "{EXPORT_ROOT}", "{SESSION_ID}")
-    env = env_additions(paths.run_addition_log_file(run_dir))
+    env = env_additions(paths.export_addition_log_file("{EXPORT}"))
     lines = ["cd {EXPORT} &&",
              " ".join("%s=%s" % (k, _quote(v)) for k, v in env.items())]
     # One line per option with its values.

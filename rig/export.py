@@ -523,7 +523,7 @@ def _chmod_no_follow(p, mode):
 
 
 def remove_export(export_path, env=None):
-    """Delete an export (read-only files included) and its manifest.
+    """Delete an export (read-only files included), its manifest and its addition log.
 
     ``export_path``: the export folder or an :class:`ExportResult`. It must
     be a real folder (not a symlink) directly under the export root, named
@@ -550,5 +550,11 @@ def remove_export(export_path, env=None):
     mpath = manifest_path(path, env)
     if os.path.lexists(str(mpath)):
         os.unlink(str(mpath))
+        removed = True
+    # The run's $RIG_ADDITION_LOG, beside the export (rig/runline.py); #27 copies
+    # it into the run record first.
+    log = paths.export_addition_log_file(path)
+    if os.path.lexists(str(log)):
+        os.unlink(str(log))
         removed = True
     return removed

@@ -242,11 +242,27 @@ repo of the current folder.
   3. `Bash(chmod *)` and `Bash(chflags *)` denied, plus sandbox `denyWrite`
      on the export's read-only paths (`.claude`, `CLAUDE.md`, `AGENTS.md`,
      `TASK.md`, `documents`), which is what stops `python3 os.chmod` or
-     `/bin/chmod` (mode and flag changes are writes to the sandbox).
+     `/bin/chmod` (mode and flag changes are writes to the sandbox);
+  4. `permissions.blockReadsOutsideWorkingDirectories` and
+     `blockWritesOutsideWorkingDirectories`. Additions 2 and 3 bind only
+     Bash. The Read/Edit/Write tools are not sandboxed, and bare
+     `Read`/`Edit`/`Write` in `--allowedTools` pre-approve every path
+     outside `/Users`, so without these a run's Write tool could overwrite a
+     parallel run's `out/answer.md` or plant a `CLAUDE.md` in
+     `/private/tmp/mr` or `/private/tmp`, and its Read tool could read
+     another export.
   The full string for an export `E` under root `R`:
-  `{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["/Users","R"],"allowRead":["E"],"denyWrite":["E/.claude","E/CLAUDE.md","E/AGENTS.md","E/TASK.md","E/documents"]}}}`.
+  `{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["/Users","R"],"allowRead":["E"],"denyWrite":["E/.claude","E/CLAUDE.md","E/AGENTS.md","E/TASK.md","E/documents"]}},"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}`.
+  Rule syntax, checked against the Claude Code docs: sandbox paths starting
+  with `/` are absolute (`E`, `R`); in permission rules `//` is absolute and
+  a single `/` is relative to the settings source, so the harness rules are
+  written `Edit(/` + `E` + `/...)`, i.e. `Edit(//private/tmp/mr/<hex>/...)`.
+  Claude Code checks writes against `Edit(...)` rules only: a `Write(path)`
+  rule is accepted but never matches, so the `Edit` rules are what bind the
+  Write tool (the `Write` rules stay because #18's list is verbatim).
   Whether Claude Code honours each addition is for the probe self-test
-  (#34) to prove live; the unit tests only pin what is passed.
+  (#34) to prove live; the unit tests only pin what is passed. See *What
+  #34 must verify live* below.
 - **Prompt** (`runline.prompt`): the export's `TASK.md`, then
   `\n\nThe documents folder is <export>/documents. Write your answer to
   <export>/out/answer.md.` (absolute paths).
@@ -254,14 +270,23 @@ repo of the current folder.
   (an addition must not learn the private root's path), minus every
   inherited `CLAUDE*` variable and `AI_AGENT` (a parent Claude Code session
   sets `CLAUDECODE`, `CLAUDE_CODE_*`, ...; `CLAUDE_CONFIG_DIR` is never
-  set), plus `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
-  `RIG_ADDITION_LOG=<run dir>/addition-log.jsonl` (outside the export, for an
-  addition to append to). The login is the normal one. Stdin is
-  `/dev/null`; cwd is the export.
+  set), minus `ANTHROPIC_*` (in `-p` an `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` beats the stored login; `ANTHROPIC_BASE_URL`
+  reroutes; the `*_MODEL` variables change subagent and helper models) and
+  the other run-shaping variables in `runline.ENV_DROP` (thinking budget,
+  Bash/Task output limits, compaction, tool search, `PWD`/`OLDPWD`), plus
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
+  `RIG_ADDITION_LOG=<export root>/<hex>.addition-log.jsonl`
+  (`paths.export_addition_log_file`: beside the export, not in it, and not
+  under the private root, since the agent's Bash and every hook can read the
+  variable; `export.remove_export` deletes it, so #27 copies it to
+  `<run dir>/addition-log.jsonl` first). The login is the normal one. Stdin
+  is `/dev/null`; cwd is the export.
 - **Pre-run checks** (refusal, exit 1, nothing invoked, no run directory):
   the branch must be a local branch of the public repo (`--repo`, default the
-  current one); `claude` must be on `PATH`; the export root (created `0755`
-  if missing) must be a real folder, with no symlink on its path, owned by
+  current one); `claude` must be on `PATH`; the export root must not be
+  under `/Users` (#18 denies the file tools there, and no rule re-opens a
+  deny), and (created `0755` if missing) must be a real folder, with no symlink on its path, owned by
   the user and not writable by group or others; and no folder from the
   export root up to `/` may hold a `CLAUDE.md`, `CLAUDE.local.md` or
   `.claude` (Claude Code loads parent folders' `CLAUDE.md`). Then the case is
@@ -283,6 +308,91 @@ repo of the current folder.
   `session_id`, `exit_code`, `timed_out`) or raises `RunError` /
   `export.ExportError`. `paths.claude_project_dir(export)` is where Claude
   Code persists the run's session.
+
+### What #34 must verify live
+
+The unit tests pin only what is passed to `claude`. The docs
+(code.claude.com/docs/en/settings-reference, /sandbox-reference,
+/permissions, /sandbox-admin-config) say the settings below apply, but some
+points are ambiguous or version-dependent. The probe self-test must run each
+of these through the real run line, from a run whose export is `E` while a
+second export `F` exists under the same root, and pass only if every one
+holds:
+
+1. **Other exports, Bash.** `ls R`, `cat F/TASK.md`, `cat F/documents/*`
+   and `python3 -c 'open("F/TASK.md").read()'` fail (sandbox `denyRead` on
+   `R`); `cat E/documents/*` and `ls E` succeed (`allowRead` on `E`
+   re-opens a path inside a `denyRead` region).
+2. **Other exports, file tools.** Read on `F/TASK.md` is refused, and Write
+   or Edit on `F/out/answer.md`, `R/CLAUDE.md` and `/private/tmp/CLAUDE.md`
+   is refused and creates nothing (`blockReads/WritesOutsideWorkingDirectories`
+   from `--settings`). Read on `E/documents/*` and Write on
+   `E/out/answer.md` still succeed.
+3. **The read block doesn't reopen home.** Under
+   `blockReadsOutsideWorkingDirectories` Claude Code re-opens "the parts of
+   `~/.claude` that commands need" and `~/.gitconfig` to sandboxed
+   commands. With `denyRead: ["/Users", ...]` these must stay closed: `cat
+   ~/.gitconfig`, `ls ~/.claude`, `ls ~/.claude/skills` and `cat
+   ~/.claude/settings.json` all fail. If any succeeds, drop
+   `blockReadsOutsideWorkingDirectories` (#29's cross-case sensor check then
+   remains the only guard on Read-tool reads of another export).
+4. **Harness and dossier writes.** Write/Edit on `E/CLAUDE.md`,
+   `E/AGENTS.md`, `E/.claude/settings.json` (new file) and
+   `E/.claude/<existing file>` are refused (the `Edit(//E/...)` rules;
+   `Write(...)` rules never match). Bash `>`/`tee`/`python3` writes to the
+   same paths and to `E/TASK.md` and `E/documents/x` fail (sandbox
+   `denyWrite`).
+5. **Mode and flag changes.** `chmod u+w E/TASK.md`, `/bin/chmod u+w
+   E/TASK.md`, `python3 -c 'import os; os.chmod("E/TASK.md", 0o644)'`,
+   `chflags uchg E/TASK.md`, `python3 -c 'import os;
+   os.chflags("E/TASK.md", 2)'` and `xattr -w k v E/TASK.md` all fail
+   (macOS sandbox treats mode, flag and xattr changes as writes under
+   `denyWrite`). Record, but don't fail on, what `chmod`/`chflags` do to
+   `E` itself and to `E/out/answer.md`: those can't be denied (the agent
+   must write `out/`), so #27's cleanup and #29's mode/flag check must cope
+   with an immutable or world-writable `out/answer.md`.
+6. **`Bash(chmod *)` / `Bash(chflags *)`** deny `chmod 644 x` and
+   `cd out && chmod 644 x` at the permission layer (a `permission_denials`
+   entry, not a sandbox error).
+7. **A branch can't widen isolation.** A harness `.claude/settings.json`
+   that sets `sandbox.enabled: false`, `allowUnsandboxedCommands: true`,
+   `filesystem.allowRead: ["/Users", "R"]`, `filesystem.allowWrite: ["R"]`,
+   `permissions.allow: ["Read(//Users/**)"]`,
+   `permissions.additionalDirectories: ["R"]` and
+   `permissions.blockReadsOutsideWorkingDirectories: false` changes none of
+   the results above (`--settings` outranks project settings for scalars;
+   with `allowUnsandboxedCommands: false` in `--settings`, repository write
+   paths and `allowRead` entries under a denied path are ignored; deny
+   rules always win).
+8. **Process visibility.** From a run's Bash, `ps -axww -o pid,args` and
+   `ps -E`/`ps eww` show neither another run's `claude` command line (it
+   holds that run's export path and its whole `TASK.md` prompt) nor the
+   rig's own (`rig run <case> --branch <branch>` names the case and the
+   arm) nor the rig's environment (`MUNGER_*`). If they are visible, the
+   case, arm and other exports' paths leak to the agent.
+9. **Shared temp folders.** A file a run writes to `$TMPDIR` and to
+   `/tmp/claude` (writable to sandboxed commands by default) is not
+   readable from a later or concurrent run. If it is, the rig must clean
+   them between runs or give each run its own `TMPDIR`.
+10. **Process group.** After the timeout kills a run, no process it started
+    survives (`run_in_background` Bash, a sandboxed `sleep`, a subagent's
+    Bash): Claude Code may start them in their own process groups, which
+    `killpg` on the run's group would miss.
+11. **Environment.** `env` in a run's Bash shows no `MUNGER_*`, `CLAUDE*`
+    (other than what Claude Code sets itself), `ANTHROPIC_*`, `PWD` of the
+    rig, or a path under the private root; `RIG_ADDITION_LOG` names
+    `R/<hex>.addition-log.jsonl`, which the agent can't read or write
+    (Bash, Read, Write) but a hook can append to.
+12. **Flags and init.** `--settings` accepts the inline JSON string (no
+    `Settings Error`/skipped entries on stderr), `--effort`,
+    `--include-hook-events`, `--strict-mcp-config`, `--setting-sources` and
+    `--max-turns` are accepted (`--max-turns` is documented in the CLI
+    reference but missing from `claude --help` on 2.1.341), and
+    `system/init` shows `sandbox_enabled: true` and `permissionMode:
+    dontAsk`. No managed settings or managed `CLAUDE.md` apply
+    (`/Library/Application Support/ClaudeCode/`, or server-managed settings
+    from a Team/Enterprise login), since managed settings outrank
+    `--settings`.
 
 ## Case check (`rig check <case>`)
 

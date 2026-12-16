@@ -310,7 +310,7 @@ class PreregContents(Base):
         command = re.search(r"```sh\n(.*?)\n```", s, re.S).group(1)
         expected = (
             "cd {EXPORT} && \\\n"
-            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 RIG_ADDITION_LOG={RUN_DIR}/addition-log.jsonl \\\n"
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 RIG_ADDITION_LOG={EXPORT}.addition-log.jsonl \\\n"
             "claude -p {PROMPT} \\\n"
             "  --model claude-sonnet-5-5 \\\n"
             "  --effort medium \\\n"
@@ -323,7 +323,8 @@ class PreregContents(Base):
             "\"allowUnsandboxedCommands\":false,\"filesystem\":{\"denyRead\":[\"/Users\","
             "\"{EXPORT_ROOT}\"],\"allowRead\":[\"{EXPORT}\"],\"denyWrite\":[\"{EXPORT}/.claude\","
             "\"{EXPORT}/CLAUDE.md\",\"{EXPORT}/AGENTS.md\",\"{EXPORT}/TASK.md\","
-            "\"{EXPORT}/documents\"]}}}' \\\n"
+            "\"{EXPORT}/documents\"]}},\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,"
+            "\"blockWritesOutsideWorkingDirectories\":true}}' \\\n"
             "  --disallowedTools 'Read(//Users/**)' 'Edit(//Users/**)' 'Write(//Users/**)' "
             "'Edit(/{EXPORT}/.claude/**)' 'Write(/{EXPORT}/.claude/**)' 'Edit(/{EXPORT}/CLAUDE.md)' "
             "'Write(/{EXPORT}/CLAUDE.md)' 'Edit(/{EXPORT}/AGENTS.md)' 'Write(/{EXPORT}/AGENTS.md)' "
@@ -339,7 +340,8 @@ class PreregContents(Base):
         for needle in ("{EXPORT_ROOT}", "`/private/tmp/mr`", "{PROMPT}", "TASK.md",
                        "The documents folder is {EXPORT}/documents. Write your answer to "
                        "{EXPORT}/out/answer.md.", "--no-session-persistence", "CLAUDE_CONFIG_DIR",
-                       "#18", "parent folder", "owned"):
+                       "#18", "parent folder", "owned", "ANTHROPIC_*",
+                       "blockReadsOutsideWorkingDirectories", "`//private/tmp/mr/<16 hex>/...`"):
             self.assertIn(needle, s)
 
     def test_run_line_does_not_depend_on_the_environment(self):

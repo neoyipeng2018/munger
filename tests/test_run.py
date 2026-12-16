@@ -34,7 +34,9 @@ def expected_settings(export_root, export):
     deny_write = ",".join('"%s/%s"' % (export, p)
                           for p in (".claude", "CLAUDE.md", "AGENTS.md", "TASK.md", "documents"))
     return ('{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,'
-            '"filesystem":{"denyRead":["/Users","%s"],"allowRead":["%s"],"denyWrite":[%s]}}}'
+            '"filesystem":{"denyRead":["/Users","%s"],"allowRead":["%s"],"denyWrite":[%s]}},'
+            '"permissions":{"blockReadsOutsideWorkingDirectories":true,'
+            '"blockWritesOutsideWorkingDirectories":true}}'
             % (export_root, export, deny_write))
 
 
@@ -193,7 +195,7 @@ class RunLine(RunBase):
         # Comment addition: no other export is readable; only this one.
         self.assertEqual(fs["denyRead"][1:], [str(self.world.export_root)])
         self.assertEqual(fs["allowRead"], [str(self.export)])
-        self.assertEqual(sorted(settings), ["sandbox"])
+        self.assertEqual(sorted(settings), ["permissions", "sandbox"])
         self.assertEqual(sorted(settings["sandbox"]),
                          sorted(["enabled", "failIfUnavailable", "allowUnsandboxedCommands", "filesystem"]))
 
@@ -217,17 +219,18 @@ class RunLine(RunBase):
 
     def test_exact_env(self):
         expected = {k: v for k, v in self.env.items()
-                    if not k.startswith(("MUNGER_", "CLAUDE")) and k != "AI_AGENT"}
+                    if not k.startswith(("MUNGER_", "CLAUDE", "ANTHROPIC_"))
+                    and k not in ("AI_AGENT", "PWD", "OLDPWD")}
         expected["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-        expected["RIG_ADDITION_LOG"] = str(self.run_dir / "addition-log.jsonl")
+        expected["RIG_ADDITION_LOG"] = str(self.export) + ".addition-log.jsonl"
         self.maxDiff = None
         self.assertEqual(self.call["env"], expected)
 
     def test_addition_log_is_outside_the_export(self):
         log = Path(self.call["env"]["RIG_ADDITION_LOG"])
         self.assertTrue(os.path.isabs(str(log)))
-        self.assertNotIn(self.world.export_root, log.parents)
-        self.assertEqual(log.parent, self.run_dir)
+        self.assertNotIn(self.export, log.parents)
+        self.assertNotEqual(log, self.export)
 
     def test_each_run_gets_a_fresh_session_id_and_export(self):
         self.ok_run()
@@ -348,6 +351,99 @@ class RunDirectory(RunBase):
             for _ in range(50):
                 os.kill(pid, 0)
                 time.sleep(0.1)
+
+
+class OneRun(RunBase):
+    """One plain run; ``self.call``, ``self.export`` and ``self.run_dir`` describe it."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_dir = self.ok_run()
+        self.call = self.one_call()
+        self.export = Path(self.call["cwd"])
+
+
+class FileToolsStayInTheExport(OneRun):
+    """The Read/Edit/Write tools are not sandboxed (#18) and ``--allowedTools``
+    names them bare, which pre-approves every path. Without a block, a run's
+    Write tool could overwrite a parallel run's ``out/answer.md`` or plant a
+    ``CLAUDE.md`` in ``/private/tmp/mr`` or ``/private/tmp``, and its Read tool
+    could read another export (other cases, their sensors)."""
+
+    def test_file_tools_are_blocked_outside_the_working_directory(self):
+        argv = self.call["argv"]
+        perms = json.loads(argv[argv.index("--settings") + 1])["permissions"]
+        self.assertEqual(perms, {"blockReadsOutsideWorkingDirectories": True,
+                                 "blockWritesOutsideWorkingDirectories": True})
+
+
+class AdditionLog(OneRun):
+    """``$RIG_ADDITION_LOG`` is outside the export and doesn't reveal the private
+    root: the agent's Bash sees the whole environment, and hooks run unsandboxed."""
+
+    def test_addition_log_does_not_name_the_private_root(self):
+        log = self.call["env"]["RIG_ADDITION_LOG"]
+        self.assertNotIn(str(self.world.private), log)
+        self.assertNotIn(str(self.world.private), json.dumps(self.call["env"]))
+        self.assertEqual(log, str(self.export) + ".addition-log.jsonl")
+        self.assertEqual(Path(log).parent, self.world.export_root)
+
+    def test_record_names_the_addition_log(self):
+        record = json.loads((self.run_dir / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["addition_log"], str(self.export) + ".addition-log.jsonl")
+        self.assertEqual(record["env_added"]["RIG_ADDITION_LOG"], record["addition_log"])
+
+    def test_remove_export_deletes_the_addition_log(self):
+        log = Path(str(self.export) + ".addition-log.jsonl")
+        log.write_text('{"mechanism": "hook"}\n', encoding="utf-8")
+        from rig import export
+        export.remove_export(self.export, env=self.env)
+        self.assertFalse(log.exists())
+        self.assertFalse(self.export.exists())
+
+
+class EnvironmentShapingVariables(RunBase):
+    """Variables Claude Code reads that would change a run (#13: the normal stored
+    login; one run line for every branch) never reach it."""
+
+    SHAPING = {
+        # Credentials and routing: an API key or token beats the stored login in -p.
+        "ANTHROPIC_API_KEY": "sk-x", "ANTHROPIC_AUTH_TOKEN": "t", "ANTHROPIC_BASE_URL": "http://x",
+        "ANTHROPIC_MODEL": "claude-opus-5-5", "ANTHROPIC_DEFAULT_SONNET_MODEL": "x",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "x", "ANTHROPIC_SMALL_FAST_MODEL": "x",
+        "ANTHROPIC_CUSTOM_HEADERS": "x", "ANTHROPIC_BETAS": "x", "ANTHROPIC_PROFILE": "x",
+        "AWS_BEARER_TOKEN_BEDROCK": "x", "VERTEX_REGION_CLAUDE_5_5_SONNET": "x",
+        # Behaviour: thinking, tool output limits, compaction, tool search.
+        "MAX_THINKING_TOKENS": "1", "BASH_MAX_OUTPUT_LENGTH": "10", "BASH_DEFAULT_TIMEOUT_MS": "1",
+        "BASH_MAX_TIMEOUT_MS": "1", "TASK_MAX_OUTPUT_LENGTH": "1", "DISABLE_AUTO_COMPACT": "1",
+        "DISABLE_COMPACT": "1", "DISABLE_INTERLEAVED_THINKING": "1", "ENABLE_TOOL_SEARCH": "0",
+        "ENABLE_CLAUDEAI_MCP_SERVERS": "1", "SLASH_COMMAND_TOOL_CHAR_BUDGET": "1",
+        "MAX_MCP_OUTPUT_TOKENS": "1", "API_TIMEOUT_MS": "1", "USE_BUILTIN_RIPGREP": "0",
+        # The rig's own folder (the public repo's path) and the previous one.
+        "PWD": "/somewhere/munger", "OLDPWD": "/somewhere/else",
+    }
+
+    def test_run_shaping_variables_are_not_passed_on(self):
+        env = dict(self.env, SOME_USER_VAR="kept", **self.SHAPING)
+        self.ok_run(env=env)
+        got = self.one_call()["env"]
+        self.assertEqual(sorted(k for k in self.SHAPING if k in got), [])
+        self.assertEqual(got["SOME_USER_VAR"], "kept")
+        self.assertEqual(got["HOME"], self.env["HOME"])
+        self.assertEqual(got["PATH"], self.env["PATH"])
+
+
+class ExportRootUnderADeniedPath(RunBase):
+    """#18 denies the Read/Edit tools on //Users/**, and no rule can re-open a
+    deny: an export root under /Users would leave the agent unable to Read its
+    own dossier, silently changing every run."""
+
+    def test_export_root_under_users_is_refused_and_not_created(self):
+        root = "/Users/.munger-test-%s/mr" % uuid.uuid4().hex
+        self.env[paths.EXPORT_ROOT] = root
+        res = self.rig_run()
+        self.assert_refused(res, "under /Users", "the run line denies")
+        self.assertFalse(os.path.lexists(os.path.dirname(root)))
 
 
 class Refusals(RunBase):
