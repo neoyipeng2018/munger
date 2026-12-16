@@ -998,6 +998,34 @@ resume).
   is skipped, a half-done one continues its chain, an exhausted one stays
   given up (and stops the arm: it needs a person). Lines that are not one
   chain are a refusal.
+- **Reuse** (#42, `rig/reuse.py`, not a `RUNNER_FILES` module). Before
+  scheduling, a baseline slot with no index line of its own is filled by
+  an earlier run instead of a new one. The run's **last** index line must
+  be `disposition: valid`, `arm: baseline`, not a self-test probe, of
+  another experiment that holds a PREREG lock in the ledger: so shakedown
+  runs (`experiment: shakedown`, `arm: null`), plain `rig run` runs and
+  treatment runs never qualify. Its **reuse key** must match: `harness_hash`
+  (of this experiment's `baseline_commit`: a docs-only commit to `main`
+  keeps it), `runner_version` (now), `case_tree` (at `MUNGER_CASES_REF`),
+  `requested_model`, `requested_effort` and `claude_code_version` (the run
+  line's), and its `case_set_version` must be PREREG's (both arms share one
+  case-set version). A candidate (a qualifying run of the slot's case) that
+  differs is a **miss**, logged on stderr naming every differing component
+  (`not reusing <run> (...): differs on harness_hash`); a hit says `reusing
+  <run> (...)`. Matching runs fill a case's open slots in run-number order,
+  oldest first; a run fills at most one slot of an experiment. Reuses are
+  recorded in `baseline-reuse.json` in the private experiment folder
+  (`reuse.reuse_file`: `slots`, each `{case_id, run_number, run_id,
+  experiment, arm, source_run_number, key, reused_at}`, and `misses`, the
+  latest per candidate run, `{case_id, run_id, experiment, run_number,
+  differs: {component: {want, got}}, checked_at}`) before anything runs,
+  and are final: every later `run-arm` of either arm reads them back (so a
+  later RUNNER_VERSION change does not undo a complete baseline, as it
+  does not undo the arm's own runs), re-checked against the index. The
+  reused run's own index lines are never touched: it stays its
+  experiment's run. `arm.baseline_runs(exp)` returns every baseline slot's
+  valid run with its `source` (`run` or `reused`), or refuses if one is
+  missing: the treatment's check, for the reporters.
 - **Stopping.** A refusal part-way, an exhausted slot, a crash or SIGINT /
   SIGTERM stops new slots from starting; the runs in flight finish and are
   recorded. A second signal does the same (dying would leave their `claude`,
@@ -1008,19 +1036,26 @@ resume).
   a lock missing or not matching; the FREEZE problems above; a
   different case set or fewer than n cases; treatment runs on more than one
   commit; and a **treatment while the baseline is incomplete**: any baseline
-  slot (n cases x runs) whose chain does not end in a valid run (unrun,
-  unclassified, discarded or given up), each named.
+  slot (n cases x runs) that is not reused and whose chain does not end in
+  a valid run (unrun, unclassified, discarded or given up), each named. A
+  recorded reuse that no longer holds (its run's last line no longer
+  qualifies, or is of another case or case-set version) refuses both arms,
+  as does a reused slot the arm has also run.
 - **Run list** (`paths.arm_run_list_file`: `<arm>-runs.json` in the
   private experiment folder), rewritten atomically as slots end: `schema`,
   `experiment`, `arm`, `branch`, `commit`, `baseline_commit`, `n`,
   `prereg_n`, `frozen_n`, `runs_per_case`, `case_set_version`, `cases`,
   `max_parallel_runs`, `complete`, `updated_at` and `slots`, in schedule
-  order: `{case_id, run_number, round, status, run_id, source, attempts,
-  error}`. `status` is `valid`, `exhausted`, `refused`, `error` or
+  order: `{case_id, run_number, round, status, run_id, source, reused_from,
+  attempts, error}`, and `reuse_misses` (the reuse record's misses; `[]`
+  for a treatment). `status` is `valid`, `exhausted`, `refused`, `error` or
   `pending`; `run_id` is the valid run; `source` is `run` (a run of this
-  arm; #42 adds reused baseline runs); `attempts` are `{run_id,
-  disposition, failed_checks, replaces_run_id}`, oldest first. It is a
-  report: the index decides what is done.
+  arm) or `reused` (an earlier experiment's baseline run, with
+  `reused_from`: `{experiment, arm, case_id, run_number, run_id, key,
+  reused_at}`, `key` the matched components as that run recorded them, and
+  no `attempts`); `attempts` are `{run_id, disposition, failed_checks,
+  replaces_run_id}`, oldest first. It is a report: the index and the reuse
+  record decide what is done.
 
 ## Case check (`rig check <case>`)
 
