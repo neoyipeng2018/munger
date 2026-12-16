@@ -20,7 +20,7 @@ import json
 import unittest
 
 import support
-from test_lock import HYPOTHESIS
+from test_lock import ADDITION, ADDITION_TEXT, HYPOTHESIS
 from test_run_arm import WRONG_VERSION, ArmWorld
 
 from rig import arm, experiment, index, paths
@@ -54,6 +54,7 @@ class ReuseWorld(ArmWorld):
     def second(self, cases=2, runs=1, csv=None):
         """``rig init`` and lock experiment 002 on ``exp/002-again`` (from ``main``)."""
         self.git("checkout", "-q", "-b", SECOND_BRANCH, "main")
+        self.commit_file(ADDITION, ADDITION_TEXT, push=False, message="addition")
         res = self.rig("init", "--branch", SECOND_BRANCH, "--slug", "again",
                        "--metric", "read_coverage", "--direction", "up",
                        "--hypothesis", HYPOTHESIS, "--case-set-version", csv or self.csv)
