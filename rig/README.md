@@ -332,7 +332,8 @@ repo of the current folder.
   is for `rig/selftest.py` only, see *Self-test*) returns a `RunResult` (`run_id`,
   `run_dir`, `export` (deleted by then), `session_id`, `exit_code`,
   `timed_out`, `errors`: collection failures, `stalled`, `disposition`,
-  `failed_checks`; keyword-only `stall_seconds`) or raises `RunError` /
+  `failed_checks`; keyword-only `stall_seconds`, and `replaces_run_id` /
+  `replaces_reason` for a re-run, #30) or raises `RunError` /
   `export.ExportError`. `paths.claude_project_dir(export)` is where Claude
   Code persists the run's session.
 
@@ -620,7 +621,7 @@ and the index line, and is recorded in `error`.
 |---|---|
 | `schema`, `run_id` | 1; the run ID |
 | `experiment`, `arm`, `run_number` | as given to `runner.run` (`null` from `rig run`) |
-| `replaces_run_id` | `null` (re-runs: #29/#41) |
+| `replaces_run_id`, `replaces_reason` | a re-run's discarded predecessor and why it was discarded, `{disposition, failed_checks}` copied from it (#30, *Re-runs* below); both `null` otherwise |
 | `case_id` | the case (`rig score` reads it) |
 | `case_tree` | `caseset.case_tree_hash(case_id, commit=case commit)` |
 | `case_set_ref` | the case commit the export used (`ExportResult.case_commit`), a full SHA |
@@ -720,7 +721,7 @@ is). A line that is not a JSON object, a mechanism outside
 non-string `message` adds a warning.
 
 **`runs/index.jsonl`**: one line per run with `run_id`, `experiment`,
-`arm`, `run_number`, `replaces_run_id`, `case_id`, `case_tree`,
+`arm`, `run_number`, `replaces_run_id`, `replaces_reason`, `case_id`, `case_tree`,
 `case_set_version`, `branch`, `harness_commit`, `harness_hash`,
 `runner_version`, `requested_model`, `requested_effort`,
 `claude_code_version`, `exit_code`, `timed_out`, `disposition`,
@@ -796,6 +797,56 @@ status.
   following a symlink) right after `claude` ends and before collection; the
   exporter writes the same modes and flags into the manifest (`modes`,
   `flags`, keyed by relative path, `.` for the export folder).
+
+## Re-runs (`rig run ... --rerun`)
+
+#30, `rig/rerun.py` (not a `RUNNER_FILES` module: it decides whether to run
+again, not how a run executes; the runner does not import it). A **slot** is
+one place in a schedule that needs a valid run (a case, an arm, a run number).
+`rerun.run_slot(case_id, branch=None, repo=None, env=None, *, prior=(),
+**run_kwargs)` fills it with `runner.run`:
+
+- A run whose disposition is `unclean` or `infra_failed` (or `null`: the
+  classifier failed, or the rig died before classifying) is **discarded**
+  and run again, up to `rerun.MAX_ATTEMPTS` = 3 attempts in all. Then the
+  slot is given up (`exhausted`) and reported, never looped on.
+- `valid` ends the slot, flags included (`max_turns`, `no_verdict`,
+  `addition_error` are scored as they stand): a valid run is never re-run.
+- **Audit trail.** The discarded run's directory, `record.json` and index
+  lines are left as they are. The replacement's `record.json` and index
+  lines carry `replaces_run_id` (the previous attempt: 3 replaces 2 replaces
+  1) and `replaces_reason`, `{disposition, failed_checks}` copied from it.
+  `runner.run(..., replaces_run_id=, replaces_reason=)` records them (both or
+  neither).
+- **Refusals stop the slot**: `runner.RunError` and `export.ExportError` are
+  raised as is (nothing ran, and running again wouldn't help). So is the
+  `RunError` for a `claude` that could not start; that run is on disk.
+  Whatever an attempt raises (a refusal, `KeyboardInterrupt`, a crash)
+  carries `exc.attempts`: the slot's `Attempt`s so far, `prior` ones
+  included, oldest first (`[]` if none), so the caller can record or resume
+  them. The run of a `claude` that could not start is not among them (its
+  directory is in the message).
+- **Resume** (#41): `prior` lists the slot's earlier attempts by run ID,
+  oldest first. They count towards the 3, the next attempt replaces the last
+  of them, and a valid last one fills the slot without running anything. Each
+  must be in the index and of the same slot (case, branch, `commit` if given,
+  experiment, arm, run number), and together they must be the slot's whole
+  chain: the first replaces nothing, each later one the one before (else
+  `rerun.RerunError`, before anything runs: a partial or misordered list would
+  allow more than 3 attempts or fork the chain). Finding them is the caller's
+  job.
+- Returns `SlotResult(valid, attempts, exhausted, runs)`: the valid
+  `Attempt` (`run_id`, `run_dir`, `disposition`, `failed_checks`,
+  `replaces_run_id`) or `None`; every attempt, prior ones included; whether
+  the slot gave up; the `RunResult`s this call made.
+
+`rig run <case> ... --rerun` runs one slot: each discarded attempt is named
+on stderr (`attempt N of 3 discarded: <run dir> <disposition>: <checks>`),
+then stdout gets the valid run's directory (its exit status as for a plain
+`rig run`), or, after 3 discarded attempts, nothing on stdout, `no valid run
+after 3 attempts; giving up on this slot (<run ids>)` on stderr, and exit 1.
+A refusal part-way names the discarded attempts so far the same way, then
+`refused: ...`, and exits 1. Without `--rerun`, `rig run` runs once.
 
 ## Pre-registration locks (`rig lock prereg|freeze <exp>`)
 

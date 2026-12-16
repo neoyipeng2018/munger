@@ -108,17 +108,49 @@ def _positive_seconds(value):
 def cmd_run(args):
     """Export a case with a branch's harness and run claude on the run line (rig/runner.py)."""
     # Imported here for the same reason as rig/export.py in cmd_export.
-    from rig import export, runner
+    from rig import export, rerun, runner
     timeout = runner.RUN_TIMEOUT_SECONDS if args.timeout is None else args.timeout
+    stall = runner.STALL_SECONDS if args.stall_seconds is None else args.stall_seconds
+    kwargs = dict(repo=args.repo, timeout=timeout, commit=args.commit, stall_seconds=stall)
     try:
-        res = runner.run(args.case, args.branch, repo=args.repo, timeout=timeout,
-                         commit=args.commit,
-                         stall_seconds=(runner.STALL_SECONDS if args.stall_seconds is None
-                                        else args.stall_seconds))
+        if not args.rerun:
+            res = runner.run(args.case, args.branch, **kwargs)
+        else:
+            slot = rerun.run_slot(args.case, args.branch, **kwargs)
     except (runner.RunError, export.ExportError) as exc:
+        # A slot refused part-way: its attempts so far first (rig/rerun.py).
+        _report_discarded(getattr(exc, "attempts", []))
         print("rig run: refused: %s" % exc, file=sys.stderr)
         return 1
-    print(res.run_dir)
+    if not args.rerun:
+        print(res.run_dir)
+        return 1 if _report_run(res, timeout, stall) else 0
+    _report_discarded(slot.attempts)
+    if slot.exhausted:
+        print("rig run: %s: no valid run after %d attempts; giving up on this slot (%s)"
+              % (args.case, rerun.MAX_ATTEMPTS, ", ".join(a.run_id for a in slot.attempts)),
+              file=sys.stderr)
+        return 1
+    print(slot.valid.run_dir)
+    if slot.valid.replaces_run_id:
+        print("rig run: %s replaces %s" % (slot.valid.run_id, slot.valid.replaces_run_id),
+              file=sys.stderr)
+    return 1 if _report_run(slot.runs[-1], timeout, stall) else 0
+
+
+def _report_discarded(attempts):
+    """Name each discarded attempt of a slot (rig/rerun.py) on stderr."""
+    from rig import rerun
+    for n, attempt in enumerate(attempts, 1):
+        if attempt.disposition != rerun.VALID:
+            print("rig run: attempt %d of %d discarded: %s %s: %s"
+                  % (n, rerun.MAX_ATTEMPTS, attempt.run_dir, attempt.disposition,
+                     ", ".join(attempt.failed_checks)), file=sys.stderr)
+
+
+def _report_run(res, timeout, stall):
+    """Print why ``res`` failed (collection, timeout, stall, exit code, an
+    invalid disposition) on stderr; returns True if ``rig run`` must exit 1."""
     failed = False
     for error in res.errors:
         print("rig run: collection failed: %s" % error, file=sys.stderr)
@@ -127,8 +159,7 @@ def cmd_run(args):
         print("rig run: claude timed out after %gs and was killed" % timeout, file=sys.stderr)
         failed = True
     elif res.stalled:
-        print("rig run: claude stalled (no stream event for %gs) and was killed"
-              % (runner.STALL_SECONDS if args.stall_seconds is None else args.stall_seconds),
+        print("rig run: claude stalled (no stream event for %gs) and was killed" % stall,
               file=sys.stderr)
         failed = True
     elif res.exit_code != 0:
@@ -138,7 +169,7 @@ def cmd_run(args):
         # Reported, not an exit status: the run itself completed and is recorded.
         print("rig run: disposition %s: %s" % (res.disposition, ", ".join(res.failed_checks)),
               file=sys.stderr)
-    return 1 if failed else 0
+    return failed
 
 
 def cmd_selftest(args):
@@ -222,6 +253,10 @@ def build_parser():
     p.add_argument("--stall-seconds", type=_positive_seconds, default=None,
                    help="kill claude once no stream event has arrived for this many seconds "
                         "(default: rig/runner.py's STALL_MINUTES, 10 minutes; recorded)")
+    p.add_argument("--rerun", action="store_true",
+                   help="re-run a discarded (unclean or infra_failed) run, up to rig/rerun.py's "
+                        "MAX_ATTEMPTS (3) attempts in all; print the valid run's directory, or "
+                        "exit 1 naming every attempt if none was valid")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("selftest", help="run the sandbox probe kit through the real run line and "
                                         "record the result (runs refuse until it passes)")
