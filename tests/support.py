@@ -119,6 +119,7 @@ def base_env(home):
 
 def run_rig(args, env, cwd=None, timeout=60):
     """Run ``python3 -m rig <args>``; returns CompletedProcess (text)."""
+    assert_claude_is_fake(env)
     return subprocess.run(
         [sys.executable, "-m", "rig"] + list(args),
         cwd=str(cwd or REPO_ROOT), env=env, capture_output=True, text=True,
@@ -128,6 +129,7 @@ def run_rig(args, env, cwd=None, timeout=60):
 
 def run_report(args, env, cwd=None, timeout=60):
     """Run ``scripts/experiment_report.py <args>``."""
+    assert_claude_is_fake(env)
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "experiment_report.py")] + list(args),
         cwd=str(cwd or REPO_ROOT), env=env, capture_output=True, text=True,
@@ -364,6 +366,22 @@ def fake_claude_path():
                 raise AssertionError("a real claude is on the test PATH: %s" % d)
             dirs.append(d)
     return os.pathsep.join(dirs)
+
+
+def assert_claude_is_fake(env):
+    """Raise unless the ``claude`` that ``env``'s ``PATH`` resolves to (as the
+    runner resolves it) is the fake, or there is none. :func:`run_rig` and
+    :func:`run_report` call it before spawning anything."""
+    found = shutil.which("claude", path=env.get("PATH", os.defpath))
+    if found is not None and os.path.realpath(found) != os.path.realpath(str(FAKE_CLAUDE)):
+        raise AssertionError("a test would reach a real claude: %s" % found)
+
+
+# The test process itself only ever sees the fake: anything that falls back to
+# os.environ (``runner.run(env=None)``, ``rig selftest``'s Context, a test that
+# copies os.environ) gets this PATH, never the user's.
+os.environ["PATH"] = fake_claude_path()
+assert_claude_is_fake(os.environ)
 
 
 SELFTEST_BYPASS = "RIG_SELFTEST_BYPASS"
