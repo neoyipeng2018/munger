@@ -21,9 +21,17 @@ repo (or with ``--repo``), lock ``experiments/<exp>/PREREG.md`` or
    "PENDING". PREREG also pins ``baseline_commit``, the commit of
    ``refs/heads/main``, which must be an ancestor of ``origin/main``
    (pushed): the baseline arm's harness. FREEZE only: the PREREG lock must
-   exist;
+   exist, and ``rig/freeze.py``'s ``check_lockable`` must accept the file
+   (#45): its ``## Parameters`` parse (``experiment.parse_freeze``), the
+   frozen n is not below PREREG's, every listed baseline run is a collected,
+   valid baseline run (its own ones under the locked PREREG), no baseline
+   run is unfinished or unclassified, and the freeze recomputed from the runs equals the file
+   (so a hand-written FREEZE.md can't open the treatment early or leave
+   ``run-arm`` stuck); the treatment pin is checked too. The check holds the
+   rig's run lock (``rig/runlock.py``), so no run is in flight meanwhile;
 5. ``{file, commit, sha256, ts, branch, remote_url}`` (PREREG adds
-   ``baseline_commit`` and ``case_set_version``) goes into
+   ``baseline_commit`` and ``case_set_version``; FREEZE adds ``cases``,
+   ``treatment_commit`` and ``treatment_harness_hash``) goes into
    ``$MUNGER_PRIVATE/ledger.json`` (``paths.ledger_file``) under
    ``experiments.<exp>.prereg|freeze``, written atomically (temp file in the
    same folder, rename, fsync of the folder) under an ``flock`` on
@@ -45,7 +53,10 @@ both the working-copy file and the file at ``refs/heads/<branch>`` (a local
 check: no network) must match its sha256. A baseline needs the PREREG lock
 and must run on exactly ``baseline_commit``; a treatment needs PREREG and
 FREEZE and must run on a commit of the experiment branch that is not
-``baseline_commit`` or an ancestor of it (not ``main``'s harness). The
+``baseline_commit`` or an ancestor of it (not ``main``'s harness), whose
+harness hash (``collect.harness_hash``) is the ``treatment_harness_hash``
+FREEZE pinned (#45: the treatment harness can't change once the baseline
+has been seen) and is not ``baseline_commit``'s harness hash. The
 result, ``{"prereg_sha256", "freeze_sha256", "baseline_commit"}`` (``None``
 when not in force), is the record's ``lock_hashes``. After the export, the
 runner calls ``check_case_set_version``: the run's case-set version must be
@@ -57,8 +68,10 @@ reporters read the two files only through it.
 
 This is one of the RUNNER_VERSION files (rig/version.py): the runner imports
 it. It imports only ``rig/paths.py`` at module level; the lock command's
-PREREG parsing (``rig/experiment.py``, not a run-path module) is imported
-inside it.
+PREREG parsing and FREEZE checks (``rig/experiment.py``, ``rig/freeze.py``,
+``rig/runlock.py``: not run-path modules) are imported inside it, and the
+gate's harness hash (``rig/collect.py``, a RUNNER_FILES module) inside the
+gate.
 """
 
 import contextlib
@@ -82,6 +95,8 @@ FILES = {"prereg": "PREREG.md", "freeze": "FREEZE.md"}
 ENTRY_KEYS = ("file", "commit", "sha256", "ts", "branch", "remote_url")
 # The PREREG entry also pins the baseline arm's harness and the case set.
 PREREG_KEYS = ENTRY_KEYS + ("baseline_commit", "case_set_version")
+# The FREEZE entry also records the frozen n and pins the treatment harness (#45).
+FREEZE_KEYS = ENTRY_KEYS + ("cases", "treatment_commit", "treatment_harness_hash")
 BASELINE_BRANCH = "main"  # experiment.BASELINE_BRANCH; this module imports only paths
 # A single path component: NNN-<slug>. rig init's stricter rule is checked by
 # the lock command; the run gate only needs a safe folder name.
@@ -258,6 +273,24 @@ def check_prereg_complete(text, experiment, branch):
     return params
 
 
+def _check_freeze(experiment, data, root, commit, env):
+    """Refuse a FREEZE.md that would leave the experiment stuck or let the
+    treatment run before (or apart from) the baseline it was computed from
+    (``rig/freeze.py``'s ``check_lockable``). Returns the ledger entry's
+    extra fields: the frozen n and the treatment pin."""
+    from rig import freeze, report
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise LockError("%s is not UTF-8" % _rel(experiment, "freeze"))
+    try:
+        params = freeze.check_lockable(experiment, text, root, commit, env)
+    except report.ReportError as exc:
+        raise LockError(str(exc))
+    return {"cases": params["cases"], "treatment_commit": params["treatment_commit"],
+            "treatment_harness_hash": params["treatment_harness_hash"]}
+
+
 # -- rig lock ----------------------------------------------------------------------
 
 def lock(kind, experiment, repo=None, env=None):
@@ -352,7 +385,16 @@ def lock(kind, experiment, repo=None, env=None):
         extra = {"baseline_commit": base, "case_set_version": params["case_set_version"]}
 
     digest = _sha256(data)
-    with _ledger_locked(env):
+    # FREEZE: no experiment or shakedown runs while the baseline is checked
+    # (a run in flight has no index line yet).
+    held = contextlib.ExitStack()
+    if kind == "freeze":
+        from rig import runlock
+        try:
+            held.enter_context(runlock.held("rig lock freeze %s" % experiment, env))
+        except runlock.RunLockError as exc:
+            raise LockError(str(exc))
+    with held, _ledger_locked(env):
         ledger = read_ledger(env)
         if kind == "freeze" and _entry(ledger, experiment, "prereg") is None:
             raise LockError("lock PREREG.md before FREEZE.md: rig lock prereg %s" % experiment)
@@ -365,6 +407,8 @@ def lock(kind, experiment, repo=None, env=None):
             out = dict(existing)
             out.update(experiment=experiment, kind=kind, already_locked=True)
             return out
+        if kind == "freeze":
+            extra = _check_freeze(experiment, data, root, commit, env)
         entry = {"file": rel, "commit": commit, "sha256": digest, "ts": _utc(),
                  "branch": branch, "remote_url": url}
         entry.update(extra)
@@ -481,6 +525,29 @@ def run_lock_hashes(experiment, arm, repo, env=None, commit=None):
         if _is_ancestor(repo, commit, base, git_env) == 0:
             raise LockError("a treatment run must not use %s's harness: %s is baseline_commit "
                             "%s or an ancestor of it" % (BASELINE_BRANCH, commit, base))
+        # FREEZE.md pins the treatment harness (#45; recorded at rig lock freeze).
+        pinned = entries["freeze"].get("treatment_harness_hash")
+        if not isinstance(pinned, str) or not pinned:
+            raise LockError("the ledger's freeze lock for %s is malformed (no "
+                            "treatment_harness_hash)" % experiment)
+        from rig import collect  # a RUNNER_FILES module; only treatment runs need it
+        try:
+            harness = collect.harness_hash(repo, commit, env)
+        except collect.CollectError as exc:
+            raise LockError(str(exc))
+        if harness != pinned:
+            raise LockError("a treatment run must use the harness FREEZE.md pinned (harness hash "
+                            "%s, treatment_commit %s); %s has harness hash %s"
+                            % (pinned, entries["freeze"].get("treatment_commit"), commit, harness))
+        # A backstop to rig lock freeze: never the baseline's harness as the treatment.
+        try:
+            base_harness = collect.harness_hash(repo, base, env)
+        except collect.CollectError as exc:
+            raise LockError(str(exc))
+        if harness == base_harness:
+            raise LockError("a treatment run must not use the baseline's harness: the experiment "
+                            "branch doesn't change the harness (%s has harness hash %s, the same "
+                            "as baseline_commit %s)" % (commit, harness, base))
     return {"prereg_sha256": in_force["prereg"], "freeze_sha256": in_force["freeze"],
             "baseline_commit": base}
 

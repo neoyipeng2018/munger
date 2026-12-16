@@ -290,14 +290,68 @@ def parse_prereg(text):
 FREEZE = "FREEZE.md"
 
 
+_INT, _FLOAT, _STR, _BOOL, _RUNS = "int", "float", "str", "bool", "runs"
+# FREEZE.md's ## Parameters block (#45): key -> type, in the order it is written.
+FREEZE_KEYS = (
+    ("experiment", _STR),
+    ("cases", _INT),                   # the frozen n, for both arms
+    ("prereg_cases", _INT),            # PREREG's n
+    ("runs_per_case", _INT),
+    ("case_set_version", _STR),
+    ("baseline_commit", _STR),
+    ("treatment_commit", _STR),        # the experiment branch's tip when FREEZE was generated
+    ("treatment_harness_hash", _STR),  # its harness hash: every treatment run must have it
+    ("mean_read_coverage", _FLOAT),    # the baseline's, over PREREG's n cases
+    ("ceiling", _FLOAT),
+    ("stopped_at_ceiling", _BOOL),     # always false in a FREEZE.md
+    ("sigma2", _FLOAT),
+    ("target_lift", _FLOAT),
+    ("assumed_omega", _FLOAT),
+    ("z_alpha", _FLOAT),
+    ("z_beta", _FLOAT),
+    ("power", _FLOAT),
+    ("min_cases", _INT),
+    ("n_required", _INT),
+    ("cases_to_add", _INT),
+    ("stable_read_sha256", _STR),
+    ("baseline_runs", _RUNS),          # [{run_id, source: run|reused, experiment}]
+)
+# One item of baseline_runs: a baseline slot's run, the arm's own ("run") or
+# one reused from an earlier experiment ("reused", #42).
+FREEZE_RUN_KEYS = ("run_id", "source", "experiment")
+FREEZE_RUN_SOURCES = ("run", "reused")
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def _type_ok(value, kind):
+    if kind == _INT:
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == _FLOAT:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == _STR:
+        return isinstance(value, str) and bool(value)
+    if kind == _BOOL:
+        return isinstance(value, bool)
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(v, dict) and sorted(v) == sorted(FREEZE_RUN_KEYS)
+                    and all(isinstance(v[k], str) and v[k] for k in FREEZE_RUN_KEYS)
+                    and v["source"] in FREEZE_RUN_SOURCES for v in value))
+
+
 def parse_freeze(text):
     """The ``## Parameters`` block of a FREEZE.md, as a dict.
 
-    The same YAML-subset block as PREREG's. ``rig run-arm`` (#41) needs only
-    ``cases``, the frozen n (a positive integer); the freeze reporter (#45)
-    owns the rest of the block (baseline run IDs, ...), and other keys are
-    returned as written. Raises ValueError if the block or ``cases`` is
-    missing or malformed.
+    The same YAML-subset block as PREREG's, holding exactly ``FREEZE_KEYS``
+    (#45, written by ``experiment_report.py freeze``): ``cases`` is the
+    frozen n (``rig run-arm``, #41, reads it for both arms),
+    ``baseline_runs`` the baseline runs the freeze was computed from (each
+    ``{run_id, source, experiment}``, ``source`` ``run`` or ``reused``),
+    ``treatment_harness_hash`` the treatment harness every treatment run must
+    have, and the ceiling and power re-check inputs and results. Floats are
+    returned as floats (an integer-valued one may be written as an int).
+    Raises ValueError if the block is missing, a key is missing or extra, or
+    a value has the wrong type.
     """
     m = _PARAMETERS_BLOCK.search(text)
     if not m:
@@ -309,7 +363,47 @@ def parse_freeze(text):
     if not isinstance(cases, int) or isinstance(cases, bool) or cases < 1:
         raise ValueError("%s ## %s must give cases, the frozen n, as a positive integer"
                          % (FREEZE, PARAMETERS))
+    want = [k for k, _ in FREEZE_KEYS]
+    missing = [k for k in want if k not in data]
+    extra = sorted(k for k in data if k not in want)
+    if missing or extra:
+        raise ValueError("%s ## %s must hold exactly: %s (missing: %s; unexpected: %s)"
+                         % (FREEZE, PARAMETERS, ", ".join(want), ", ".join(missing) or "none",
+                            ", ".join(extra) or "none"))
+    for key, kind in FREEZE_KEYS:
+        if not _type_ok(data[key], kind):
+            raise ValueError("%s ## %s: %s must be %s" % (
+                FREEZE, PARAMETERS, key, {"int": "an integer", "float": "a number",
+                                          "str": "a non-empty string", "bool": "true or false",
+                                          "runs": "a non-empty list of {run_id, source: run or reused, "
+                                                   "experiment}"}[kind]))
+        if kind == _FLOAT:
+            data[key] = float(data[key])
+    for key in ("prereg_cases", "runs_per_case", "min_cases"):
+        if data[key] < 1:
+            raise ValueError("%s %s must be a positive integer" % (FREEZE, key))
+    for key in ("n_required", "cases_to_add"):
+        if data[key] < 0:
+            raise ValueError("%s %s must not be negative" % (FREEZE, key))
+    for key in ("baseline_commit", "treatment_commit"):
+        if not _COMMIT_RE.match(data[key]):
+            raise ValueError("%s %s must be a full commit SHA" % (FREEZE, key))
+    for key in ("treatment_harness_hash", "stable_read_sha256"):
+        if not _SHA256_RE.match(data[key]):
+            raise ValueError("%s %s must be a sha256 hex digest" % (FREEZE, key))
+    ids = [r["run_id"] for r in data["baseline_runs"]]
+    if len(set(ids)) != len(ids):
+        raise ValueError("%s baseline_runs lists a run twice" % FREEZE)
+    for r in data["baseline_runs"]:
+        if (r["source"] == "run") != (r["experiment"] == data["experiment"]):
+            raise ValueError("%s baseline_runs: run %s is source %s of experiment %s"
+                             % (FREEZE, r["run_id"], r["source"], r["experiment"]))
     return data
+
+
+def dump_freeze_parameters(params):
+    """``params`` (``FREEZE_KEYS``) as the YAML-subset text of the block."""
+    return yaml_subset.dumps({k: params[k] for k, _ in FREEZE_KEYS})
 
 
 # -- init ------------------------------------------------------------------------

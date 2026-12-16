@@ -20,15 +20,16 @@ import json
 import unittest
 
 import support
-from test_lock import HYPOTHESIS
-from test_run_arm import WRONG_VERSION, ArmWorld, freeze_text
+from test_lock import ADDITION, ADDITION_TEXT, HYPOTHESIS
+from test_run_arm import WRONG_VERSION, ArmWorld
 
-from rig import arm, index, paths
+from rig import arm, experiment, index, paths
 
 SECOND = "002-again"
 SECOND_BRANCH = "exp/%s" % SECOND
 SECOND_PREREG = "experiments/%s/PREREG.md" % SECOND
 SECOND_FREEZE = "experiments/%s/FREEZE.md" % SECOND
+CASES6 = ("C01", "C02", "C03", "C04", "C05", "C06")
 KEY = ("harness_hash", "runner_version", "case_tree", "requested_model", "requested_effort",
        "claude_code_version")
 
@@ -53,6 +54,7 @@ class ReuseWorld(ArmWorld):
     def second(self, cases=2, runs=1, csv=None):
         """``rig init`` and lock experiment 002 on ``exp/002-again`` (from ``main``)."""
         self.git("checkout", "-q", "-b", SECOND_BRANCH, "main")
+        self.commit_file(ADDITION, ADDITION_TEXT, push=False, message="addition")
         res = self.rig("init", "--branch", SECOND_BRANCH, "--slug", "again",
                        "--metric", "read_coverage", "--direction", "up",
                        "--hypothesis", HYPOTHESIS, "--case-set-version", csv or self.csv)
@@ -68,13 +70,19 @@ class ReuseWorld(ArmWorld):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def freeze_second(self, cases):
+        """The reporter's FREEZE.md for 002's complete baseline (reused runs
+        included), committed, pushed and locked; ``cases`` is the frozen n."""
+        res = self.report("freeze", SECOND)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         p = self.repo / SECOND_FREEZE
-        p.write_text(freeze_text(cases).replace("001-read-before-stop", SECOND), encoding="utf-8")
+        frozen = experiment.parse_freeze(p.read_text(encoding="utf-8"))
+        self.assertEqual(frozen["cases"], cases)
         self.git("add", "--", SECOND_FREEZE)
         self.git("commit", "-q", "-m", "freeze", "--", SECOND_FREEZE)
         self.git("push", "-q", "origin", SECOND_BRANCH)
         res = self.rig("lock", "freeze", SECOND)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return frozen
 
     def arm2(self, arm):
         return self.rig("run-arm", SECOND, arm)
@@ -102,13 +110,14 @@ class ReuseWorld(ArmWorld):
 
 class Hit(ReuseWorld):
     def test_a_docs_only_commit_to_main_still_reuses_and_the_treatment_counts_it(self):
-        first = self.first_baseline(cases=2, runs=1)
+        # Six cases, so the frozen n is PREREG's (the re-check's minimum is 6).
+        first = self.first_baseline(cases=6, runs=1)
         self.on_main("docs/NOTES.md", "a docs-only change: not part of the harness\n")
         # runs=2: run 1 of each case is reused; run 2 is new (a run is reused once).
-        self.second(cases=2, runs=2)
+        self.second(cases=6, runs=2)
         calls = len(self.calls())
         res = self.ok_arm2("baseline")
-        self.assertEqual(len(self.calls()) - calls, 2, "only run 2 of each case runs")
+        self.assertEqual(len(self.calls()) - calls, 6, "only run 2 of each case runs")
         self.assertIn("reusing %s" % first[("C01", 1)], res.stderr)
         self.assertIn("001-read-before-stop", res.stderr)
 
@@ -116,8 +125,8 @@ class Hit(ReuseWorld):
         self.assertTrue(rl["complete"])
         by_slot = {(s["case_id"], s["run_number"]): s for s in rl["slots"]}
         own = {(l["case_id"], l["run_number"]): l["run_id"] for l in self.own_runs(SECOND)}
-        self.assertEqual(sorted(own), [("C01", 2), ("C02", 2)])
-        for case in ("C01", "C02"):
+        self.assertEqual(sorted(own), [(c, 2) for c in CASES6])
+        for case in CASES6:
             reused = by_slot[(case, 1)]
             self.assertEqual((reused["status"], reused["source"], reused["run_id"],
                               reused["attempts"]),
@@ -135,27 +144,34 @@ class Hit(ReuseWorld):
         recorded = self.reuse_file()
         self.assertEqual(sorted((s["case_id"], s["run_number"], s["run_id"])
                                 for s in recorded["slots"]),
-                         [("C01", 1, first[("C01", 1)]), ("C02", 1, first[("C02", 1)])])
+                         [(c, 1, first[(c, 1)]) for c in CASES6])
         calls = len(self.calls())
         self.ok_arm2("baseline")
         self.assertEqual(len(self.calls()), calls)
         self.assertEqual(self.run_list2()["slots"], rl["slots"])
 
         # The baseline's runs, as the reporters read them.
-        self.assertEqual(arm.baseline_runs(SECOND, self.repo, self.env), {
-            ("C01", 1): {"run_id": first[("C01", 1)], "source": "reused",
-                         "experiment": "001-read-before-stop"},
-            ("C02", 1): {"run_id": first[("C02", 1)], "source": "reused",
-                         "experiment": "001-read-before-stop"},
-            ("C01", 2): {"run_id": own[("C01", 2)], "source": "run", "experiment": SECOND},
-            ("C02", 2): {"run_id": own[("C02", 2)], "source": "run", "experiment": SECOND}})
+        want = {}
+        for c in CASES6:
+            want[(c, 1)] = {"run_id": first[(c, 1)], "source": "reused",
+                            "experiment": "001-read-before-stop"}
+            want[(c, 2)] = {"run_id": own[(c, 2)], "source": "run", "experiment": SECOND}
+        self.assertEqual(arm.baseline_runs(SECOND, self.repo, self.env), want)
+
+        # The freeze is computed from them and lists each with its source (#45).
+        frozen = self.freeze_second(6)
+        self.assertEqual(sorted((r["run_id"], r["source"], r["experiment"])
+                                for r in frozen["baseline_runs"]),
+                         sorted((v["run_id"], v["source"], v["experiment"])
+                                for v in want.values()))
+        text = (self.repo / SECOND_FREEZE).read_text(encoding="utf-8")
+        self.assertIn("`%s` (reused from `001-read-before-stop`)" % first[("C01", 1)], text)
 
         # The treatment's completeness check counts the reused runs.
-        self.freeze_second(2)
         self.ok_arm2("treatment")
         self.assertEqual(sorted((l["case_id"], l["run_number"]) for l in self.own_runs(SECOND)
                                 if l["arm"] == "treatment"),
-                         [("C01", 1), ("C01", 2), ("C02", 1), ("C02", 2)])
+                         sorted((c, r) for c in CASES6 for r in (1, 2)))
         # 001's own accounting is untouched: its runs are still its own.
         for rid in first.values():
             self.assertEqual(index.latest(self.env)[rid]["experiment"], "001-read-before-stop")
@@ -281,8 +297,9 @@ class NotEligible(ReuseWorld):
                 self.assertEqual(self.run_list2()["reuse_misses"], [])
 
     def test_a_run_made_under_the_selftest_bypass_is_not_reused_by_a_gated_arm(self):
-        # The fake has no rig selftest pass, so these runs are bypassed: the
-        # reporter must refuse them, so a gated arm must not inherit one.
+        # Runs made under the test-only bypass: the reporter must refuse
+        # them, so a gated arm must not inherit one.
+        self.install(selftest_bypass=True)
         first = self.first_baseline(cases=1, runs=1)
         rid = first[("C01", 1)]
         self.assertTrue(index.latest(self.env)[rid]["selftest_bypassed"])
@@ -296,10 +313,10 @@ class NotEligible(ReuseWorld):
         self.assertEqual(self.run_list2()["reuse_misses"], [])
 
     def test_a_reused_run_no_longer_valid_refuses_both_arms(self):
-        first = self.first_baseline(cases=1, runs=1)
-        self.second(cases=1, runs=1)
+        first = self.first_baseline(cases=1, runs=2)
+        self.second(cases=1, runs=2)
         self.ok_arm2("baseline")
-        self.freeze_second(1)
+        self.freeze_second(6)  # the re-check adds five cases, not yet run
         rid = first[("C01", 1)]
         self.append_index(dict(index.latest(self.env)[rid], case_set_version="other"))
         calls = len(self.calls())

@@ -94,6 +94,19 @@ the rig deletes after collection).
     JSON-encoded). Calls past the end of the list keep the settings as they
     are. Applied before the start line is written, so its ``env`` shows them.
 
+``FAKE_CLAUDE_READS`` (#45)
+    JSON object ``{marker: [[position, ...], ...]}``: per case, which reports
+    each run reads. The marker is a string found in the prompt (a case's
+    company in its ``TASK.md``, e.g. ``"Example Holdings C01"``); the run is
+    the Nth run call whose prompt holds that marker (counted in the record),
+    and reads the 1-based positions of element N (past the end: the last
+    element) among the export's ``documents/`` in file-name order. Each read
+    is a ``Bash`` ``cat`` whose tool result is the whole report, inserted
+    after the fixture's first line (its ``system/init``), so a fixture is
+    needed (``own_text``: no sensor anywhere else in a tool result). A
+    prompt matching no marker reads nothing; one matching several is an
+    error (exit 98).
+
 ``claude purge <path> [--yes]`` (#27)
     Emulates Claude Code's purge of one project: it appends a start line
     with ``"subcommand": "purge"`` (``support.fake_claude_purges`` reads
@@ -490,6 +503,72 @@ def apply_sequence(n):
             os.environ[name] = str(val)
 
 
+def reads_marker(prompt):
+    """The ``FAKE_CLAUDE_READS`` marker the prompt holds, and its spec (or Nones)."""
+    value = os.environ.get("FAKE_CLAUDE_READS", "").strip()
+    if not value:
+        return None, None
+    try:
+        spec = json.loads(value)
+    except ValueError:
+        die("FAKE_CLAUDE_READS is not JSON")
+    if not isinstance(spec, dict) or not all(
+            isinstance(v, list) and v and all(isinstance(r, list) for r in v)
+            for v in spec.values()):
+        die("FAKE_CLAUDE_READS must map markers to non-empty lists of position lists")
+    found = [m for m in sorted(spec) if m in (prompt or "")]
+    if len(found) > 1:
+        die("the prompt matches several FAKE_CLAUDE_READS markers: %s" % ", ".join(found))
+    return (found[0], spec[found[0]]) if found else (None, None)
+
+
+def reads_index(record, marker):
+    """How many earlier run calls' prompts held ``marker``."""
+    n = 0
+    with open(record, encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_SH)
+        lines = fh.read().splitlines()
+    for line in lines:
+        if not line.strip():
+            continue
+        data = json.loads(line)
+        if data.get("event") != "start" or data.get("reads_marker") != marker:
+            continue
+        if data.get("pid") == os.getpid():
+            return n
+        n += 1
+    return n
+
+
+def read_events(cwd, positions):
+    """Stream-json lines (``{EXPORT}`` and the fixture session ID as
+    placeholders) of a ``cat`` of each report at ``positions``."""
+    docs = sorted(os.listdir(os.path.join(cwd, "documents")))
+    out = []
+    for i, pos in enumerate(positions, 1):
+        if not isinstance(pos, int) or not 1 <= pos <= len(docs):
+            die("FAKE_CLAUDE_READS: no report at position %r" % (pos,))
+        name = docs[pos - 1]
+        with open(os.path.join(cwd, "documents", name), encoding="utf-8") as fh:
+            text = fh.read()
+        tool_id = "toolu_fr%02d" % i
+        out.append({"type": "assistant", "message": {
+            "model": "claude-sonnet-5-5", "id": "msg_fr%02d" % i, "type": "message",
+            "role": "assistant", "content": [{
+                "type": "tool_use", "id": tool_id, "name": "Bash",
+                "input": {"command": "cat %s/documents/%s" % (EXPORT, name),
+                          "description": "Show report"}}],
+            "stop_reason": None, "usage": {"input_tokens": 1200, "cache_creation_input_tokens": 0,
+                                           "cache_read_input_tokens": 0, "output_tokens": 80}},
+            "parent_tool_use_id": None, "session_id": FIXTURE_SESSION,
+            "uuid": "00000000-0000-4000-8000-0000000fa%03d" % i})
+        out.append({"type": "user", "message": {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": tool_id, "content": text}]},
+            "parent_tool_use_id": None, "session_id": FIXTURE_SESSION,
+            "uuid": "00000000-0000-4000-8000-0000000fb%03d" % i})
+    return "".join(json.dumps(e) + "\n" for e in out)
+
+
 def record_end(record, code):
     append(record, {"event": "end", "pid": os.getpid(), "ended": time.time(), "exit_code": code})
 
@@ -539,10 +618,11 @@ def run(record):
         return version(record, argv)
     cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
+    marker, reads = reads_marker(arg_value(argv, "-p"))
     start_run(record, lambda: {
         "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
         "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
-        "cwd_files": cwd_files(cwd),
+        "cwd_files": cwd_files(cwd), "reads_marker": marker,
     })
 
     session = arg_value(argv, "--session-id")
@@ -580,7 +660,13 @@ def run(record):
     if fixture:
         with open(fixture_path(fixture, "stream-json", ".jsonl"), encoding="utf-8") as fh:
             text = fh.read()
+        if marker is not None:
+            n = reads_index(record, marker)
+            first, rest = text.split("\n", 1)
+            text = first + "\n" + read_events(cwd, reads[min(n, len(reads) - 1)]) + rest
         replay(substitute(text, cwd, session))
+    elif marker is not None:
+        die("FAKE_CLAUDE_READS needs FAKE_CLAUDE_FIXTURE")
     err = os.environ.get("FAKE_CLAUDE_STDERR")
     if err:
         sys.stderr.write(err)
