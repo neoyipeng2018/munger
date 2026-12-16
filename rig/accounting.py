@@ -205,13 +205,14 @@ def render_accounting(result):
 
 def coverage_line(result):
     """The one-line entry for ``HARNESS_COVERAGE.md``'s Result column."""
-    from rig import final, rule
+    from rig import final, report, rule
     lift = final._lift_points(result["lift"])
     if result["lift"] > 0:
         lift = "+" + lift
-    line = ("**%s**: %s points of read coverage (%g%% interval %s), p = %.4g, n = %d cases x "
+    line = ("**%s**: %s points of read coverage (%g%% interval %s), p = %s, n = %d cases x "
             "%d runs per arm" % (result["outcome"], lift, 100 * rule.INTERVAL_LEVEL,
-                                 final._interval_text(result["interval"]), result["p"],
+                                 final._interval_text(result["interval"]),
+                                 report.p_text(result["p"]),
                                  len(result["cases"]), result["runs_per_case"]))
     resets = len(result["resets"]["treatment"])
     if resets:

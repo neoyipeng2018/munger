@@ -1367,7 +1367,10 @@ written); 2 usage. Details in the module docstring.
   (`set_section` replaces only what is between them; `result_skeleton`
   starts a new RESULT.md with the human sections Interpretation, Next step,
   Merge line and Kept-addition tag); `update_private_results(name, stage,
-  data)`; `opaque_ids(cases)` (the frozen cases, sorted, as `C01`...). Check
+  data)`; `opaque_ids(cases)` (the frozen cases, sorted, as `C01`...);
+  `p_text(p, alpha)`, how every p-value (sign-flip and Fisher) is printed:
+  more digits when rounding would put it on the other side of alpha
+  (0.049995 is never "0.05"). Check
   every public text before writing anything (`report.check_public`, which
   runs `leak.check_text` on each), then write each with `leak.write_public`.
 

@@ -30,6 +30,7 @@ import json
 import os
 import re
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 from rig import experiment, paths
@@ -52,6 +53,22 @@ def opaque_ids(case_ids):
 def public_file(repo, name, filename):
     """``experiments/<name>/<filename>`` in the public repo working copy."""
     return paths.public_experiments_dir(repo) / name / filename
+
+
+# -- numbers -----------------------------------------------------------------------------
+
+def p_text(p, alpha=None, fixed=False):
+    """A p-value as text: 4 significant digits (``fixed``: 4 decimals), with
+    more digits if that would put it on the other side of ``alpha``
+    (``rule.ALPHA`` by default): 0.049995 is "0.049995", never "0.05"."""
+    from rig import rule
+    alpha = Fraction(str(rule.ALPHA if alpha is None else alpha))
+    below = Fraction(p) < alpha
+    for digits in range(4, 20):
+        text = ("%.*f" if fixed else "%.*g") % (digits, p)
+        if (Fraction(text) < alpha) == below:
+            return text
+    return repr(float(p))
 
 
 # -- generated sections ----------------------------------------------------------------
