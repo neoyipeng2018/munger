@@ -1038,7 +1038,19 @@ resume).
   slot with a valid run or fewer attempts can't be reset (exit 1); without a
   non-blank `--reason` it is a usage error (exit 2). The case is never
   dropped and n never changes. Fix the cause first (the attempts' failed
-  checks are in the run list).
+  checks are in the run list). The same command resets a given-up
+  **confirmation slot** (#46: run numbers `runs_per_case + 1` to
+  `runs_per_case + rule.CONFIRM_RUNS` of one of the arm's cases, once
+  attempted); `experiment_report.py confirm` then resumes it.
+- **Added cases' stable-read list** (#46, `rig/stableread.py`). Before the
+  treatment runs anything, `rig run-arm <exp> treatment` derives the
+  stable-read reports of the cases the power re-check added from their own
+  baseline runs (same rule as the freeze) and writes them once, with the
+  freeze lock's sha256, the run IDs and `locked_at`, to the private
+  `stable-read-added.json`. Later treatment run-arms recompute it and refuse
+  if it differs, and refuse to write it if a treatment run already exists, so
+  the list can't be chosen after seeing treatment data. (Not in the ledger:
+  only `rig/lock.py`, a `RUNNER_FILES` module, writes that.)
 - **Reuse** (#42, `rig/reuse.py`, not a `RUNNER_FILES` module). Before
   scheduling, a baseline slot with no index line of its own is filled by
   an earlier run instead of a new one. The run's **last** index line must
@@ -1316,7 +1328,8 @@ written); 2 usage. Details in the module docstring.
   baseline_run_ids, stable_read: {case: [file]}}`); FREEZE.md publishes only
   the sha256 of that file's bytes. It covers PREREG's n cases; an added
   case's stable-read reports follow the same rule from its own baseline
-  runs (#46), which all finish before any treatment run.
+  runs, which all finish before any treatment run; the treatment gate locks
+  them (#46, *Arms* above).
 - **Treatment pin.** FREEZE.md records the experiment branch's tip when it
   is generated (`treatment_commit`) and its harness hash
   (`treatment_harness_hash`); the lock copies both into the ledger, and
@@ -1358,6 +1371,59 @@ written); 2 usage. Details in the module docstring.
   every public text with `leak.check_text` before writing anything, then
   write each with `leak.write_public`.
 
+## Confirm (`experiment_report.py confirm <exp>`)
+
+#46, `rig/confirm.py` (not a `RUNNER_FILES` module). Run in the public repo
+with the experiment branch checked out (or `--repo`), once the treatment
+arm is complete; `--timeout` and `--stall-seconds` go to every confirmation
+run. It holds the rig's run lock throughout. Exit 0 when the flags (and
+confirmations) are recorded; 1 on a refusal or an incomplete confirmation
+(run it again to resume); 2 usage. Details in the module docstring.
+
+- **Inputs.** PREREG.md and FREEZE.md through `lock.read_locked`; the
+  baseline's runs through `arm.baseline_runs` (reused runs included: the
+  index filtered on experiment and arm would miss them) and the treatment's
+  through `arm.treatment_runs`; runs retired in `slot-resets.jsonl` belong to
+  no slot. Each used run is checked (valid, collected, not bypassed, its
+  case and case-set version, the key's case tree; the experiment's own runs
+  also their PREREG/FREEZE hashes and harness commit) and scored with
+  `score.score_run`.
+- **Stable-read lists** (`rig/stableread.py`). PREREG's n cases:
+  `stable-read.json`, refused unless its sha256 is FREEZE.md's
+  `stable_read_sha256` and its run IDs are still the baseline's. Added cases:
+  `stable-read-added.json` (locked by the treatment gate, *Arms* above),
+  refused unless it is still what their baseline runs give and was locked no
+  later than the first treatment run started.
+- **Flags.** A stable-read report the treatment read in at most
+  `rule.FLAG_MAX_READS` (1) of the case's `runs_per_case` runs. None: the
+  stage records that and exits 0, running nothing.
+- **Confirmation runs.** Per flagged **case** (one set serves all of the
+  case's flagged reports), `rule.CONFIRM_RUNS` (10) more runs per side,
+  ordinary experiment runs (same records, index and gate; discarded runs
+  re-run up to 3 attempts) **tagged by run number**: `runs_per_case + 1` to
+  `runs_per_case + 10`, which `run-arm` never treats as its slots. Baseline
+  side on `baseline_commit`, treatment side on the commit the treatment arm
+  ran on. **Arms alternate**: started in the order baseline k, treatment k,
+  baseline k+1, ... (case by case within each k), up to
+  `rule.MAX_PARALLEL_RUNS` at once. The schedule, statuses and attempts go to
+  the private `confirm-runs.json`. A given-up slot stops the stage and needs
+  a person (`rig run-arm <exp> <arm> --reset-slot CASE RUN --reason TEXT`);
+  SIGINT/SIGTERM lets the runs in flight finish. Index lines with run numbers
+  above `runs_per_case` that are not a flagged case's confirmation slots
+  are refused.
+- **Confirmation.** Per flagged report, `stats.fisher_one_sided` on the 10
+  new runs per side only (treatment reads less); confirmed when p <
+  `rule.FISHER_ALPHA` (0.05).
+- **Outputs, private only.** `results.json`'s `confirm` entry: `complete`,
+  `confirmed_regression` (`null` while incomplete), the rule values,
+  `baseline_commit`, `treatment_commit`, `treatment_harness_hash`,
+  `stable_read` (`cases`, `source` frozen/added, both files' sha256),
+  `treatment_runs` (per case: run ID, number, reports read), `flags` (case,
+  opaque ID, report, treatment reads of runs, run IDs), `confirmations`
+  (case, opaque ID, report, reads/totals per side, `p`, `confirmed`) and
+  `confirmation_runs` (per case and arm). `PRIVATE.md` gets a generated
+  `confirm` section. Nothing public: #47 publishes the veto (opaque IDs).
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
@@ -1383,7 +1449,8 @@ Private case repo (at `MUNGER_CASES`): `cases/<case_id>/{case.yaml, TASK.md,
 documents/NN_<genre>.md}`, `cases/TASK_TEMPLATE.md`, `cases/SET`.
 `MUNGER_PRIVATE`: `keys/<case_id>.yaml` (+ `.md`), `runs/index.jsonl`,
 `runs/<run_id>/`, `experiments/NNN-<slug>/` (`<arm>-runs.json`,
-`slot-resets.jsonl`, `stable-read.json`, `results.json`, `PRIVATE.md`),
+`slot-resets.jsonl`, `stable-read.json`, `stable-read-added.json`,
+`confirm-runs.json`, `results.json`, `PRIVATE.md`),
 `ledger.json`.
 
 Public repo: `experiments/NNN-<slug>/{PREREG.md, FREEZE.md, RESULT.md,

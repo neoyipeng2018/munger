@@ -2,11 +2,13 @@
 """Experiment reporter: ``experiment_report.py freeze|confirm|final <experiment>``.
 
 A separate entry point from the rig CLI (name fixed by #19). ``freeze``
-(#45) is ``rig/freeze.py``; ``confirm`` (#46) and ``final`` (#47) are not
-built yet: each exits with code 3 and ``not implemented``.
+(#45) is ``rig/freeze.py``; ``confirm`` (#46) is ``rig/confirm.py``;
+``final`` (#47) is not built yet: it exits with code 3 and ``not
+implemented``.
 
 Exit codes: 0 ok (the freeze written, or the experiment stopped at the
-ceiling), 1 a refusal (printed on stderr; nothing public written), 2 a
+ceiling; the flags and confirmations recorded), 1 a refusal or an
+incomplete confirmation (printed on stderr; nothing public written), 2 a
 usage error, 3 not implemented.
 
 The reporter is deliberately *not* a RUNNER_VERSION file: changing how
@@ -14,7 +16,11 @@ results are reported cannot change how a run executed.
 """
 
 import argparse
+import contextlib
+import os
+import signal
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -51,6 +57,32 @@ def run_freeze(args):
         return 1
 
 
+def run_confirm(args):
+    from rig import confirm, report
+    # A SIGINT or SIGTERM stops the confirmation runs gracefully, as in rig
+    # run-arm: no new run starts; the ones in flight finish and are recorded.
+    stop = threading.Event()
+    previous = {}
+
+    def handler(signum, frame):
+        if stop.is_set():
+            with contextlib.suppress(OSError):
+                os.write(2, b"experiment_report confirm: still waiting for the runs in flight\n")
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous[sig] = signal.signal(sig, handler)
+    try:
+        return confirm.run_confirm(args.experiment, repo=args.repo, stop=stop,
+                                   timeout=args.timeout, stall_seconds=args.stall_seconds)
+    except report.ReportError as exc:
+        print("experiment_report confirm: refused: %s" % exc, file=sys.stderr)
+        return 1
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="experiment_report.py", description="munger experiment reporter")
     sub = parser.add_subparsers(dest="stage", metavar="<stage>")
@@ -62,6 +94,18 @@ def build_parser():
             p.add_argument("--repo", default=None,
                            help="the public repo (default: the git repo of the current folder)")
             p.set_defaults(func=run_freeze)
+            continue
+        if name == "confirm":
+            p = sub.add_parser(name, help="%s (%s)" % (help_text, ticket))
+            p.add_argument("experiment", help="the experiment, NNN-<slug>")
+            p.add_argument("--repo", default=None,
+                           help="the public repo (default: the git repo of the current folder)")
+            p.add_argument("--timeout", type=float, default=None,
+                           help="seconds a confirmation run may take (default: the runner's)")
+            p.add_argument("--stall-seconds", type=float, default=None,
+                           help="seconds of transcript silence before a run is stopped "
+                                "(default: the runner's)")
+            p.set_defaults(func=run_confirm)
             continue
         p = sub.add_parser(name, help="%s [not implemented: %s]" % (help_text, ticket))
         p.add_argument("args", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)

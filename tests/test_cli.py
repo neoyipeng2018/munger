@@ -9,7 +9,7 @@ RIG_SUBCOMMANDS = (
     "selftest", "shakedown", "init", "lock", "run-arm", "leak-check",
 )
 REPORT_STAGES = ("freeze", "confirm", "final")
-REPORT_STUBBED = ("confirm", "final")  # freeze landed in #45
+REPORT_STUBBED = ("final",)  # freeze landed in #45, confirm in #46
 # Subcommands whose ticket has landed; every other one is still a stub.
 IMPLEMENTED = ("render", "set-version", "key", "init", "check", "export", "score",
                "run", "lock", "selftest", "leak-check", "shakedown", "run-arm")
@@ -95,17 +95,20 @@ class ReporterCli(unittest.TestCase):
                     self.assertIn("not implemented", opt_first.stderr)
             self.assertEqual(support.run_report(["publish"], env, cwd=tmp).returncode, 2)
 
-    def test_freeze_is_not_a_stub(self):
+    def test_freeze_and_confirm_are_not_stubs(self):
         with support.TempDir() as tmp:
             env = support.base_env(tmp)
-            res = support.run_report(["freeze", "001-read-before-stop", "--dry-run"], env, cwd=tmp)
-            self.assertEqual(res.returncode, 2, res.stderr)  # an unknown option: usage error
-            res = support.run_report(["freeze"], env, cwd=tmp)
-            self.assertEqual(res.returncode, 2, res.stderr)
-            res = support.run_report(["freeze", "001-read-before-stop"], env, cwd=tmp)
-            self.assertEqual(res.returncode, 1, res.stderr)  # not a git repository: refused
-            self.assertIn("refused", res.stderr)
-            self.assertNotIn("not implemented", res.stderr)
+            for stage in ("freeze", "confirm"):
+                with self.subTest(stage=stage):
+                    res = support.run_report([stage, "001-read-before-stop", "--dry-run"], env,
+                                             cwd=tmp)
+                    self.assertEqual(res.returncode, 2, res.stderr)  # unknown option: usage error
+                    res = support.run_report([stage], env, cwd=tmp)
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    res = support.run_report([stage, "001-read-before-stop"], env, cwd=tmp)
+                    self.assertEqual(res.returncode, 1, res.stderr)  # not a git repository
+                    self.assertIn("refused", res.stderr)
+                    self.assertNotIn("not implemented", res.stderr)
 
     def test_reporter_is_named_as_fixed_by_19(self):
         self.assertTrue((support.REPO_ROOT / "scripts" / "experiment_report.py").is_file())
