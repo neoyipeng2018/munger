@@ -110,6 +110,19 @@ class ReporterCli(unittest.TestCase):
                     self.assertIn("refused", res.stderr)
                     self.assertNotIn("not implemented", res.stderr)
 
+    def test_confirm_refuses_a_non_positive_timeout(self):
+        # As rig run-arm does: a zero or negative limit would kill every
+        # confirmation run at once and give each slot up after 3 paid attempts.
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            for opt in ("--timeout", "--stall-seconds"):
+                for value in ("0", "-5", "nan", "soon"):
+                    with self.subTest(opt=opt, value=value):
+                        res = support.run_report(["confirm", "001-read-before-stop", opt, value],
+                                                 env, cwd=tmp)
+                        self.assertEqual(res.returncode, 2, res.stderr)  # usage error
+                        self.assertIn(opt, res.stderr)
+
     def test_reporter_is_named_as_fixed_by_19(self):
         self.assertTrue((support.REPO_ROOT / "scripts" / "experiment_report.py").is_file())
 

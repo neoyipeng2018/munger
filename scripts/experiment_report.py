@@ -96,13 +96,14 @@ def build_parser():
             p.set_defaults(func=run_freeze)
             continue
         if name == "confirm":
+            from rig.cli import _positive_seconds  # as rig run-arm: > 0, not NaN
             p = sub.add_parser(name, help="%s (%s)" % (help_text, ticket))
             p.add_argument("experiment", help="the experiment, NNN-<slug>")
             p.add_argument("--repo", default=None,
                            help="the public repo (default: the git repo of the current folder)")
-            p.add_argument("--timeout", type=float, default=None,
+            p.add_argument("--timeout", type=_positive_seconds, default=None,
                            help="seconds a confirmation run may take (default: the runner's)")
-            p.add_argument("--stall-seconds", type=float, default=None,
+            p.add_argument("--stall-seconds", type=_positive_seconds, default=None,
                            help="seconds of transcript silence before a run is stopped "
                                 "(default: the runner's)")
             p.set_defaults(func=run_confirm)
