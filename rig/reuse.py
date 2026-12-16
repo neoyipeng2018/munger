@@ -5,9 +5,10 @@ instead of a new one when nothing that matters changed, so a docs-only
 commit to ``main`` does not throw baselines away.
 
 **Who may be reused.** A run's **last** index line (``index.latest``) must
-say ``disposition: valid``, ``arm: baseline``, not ``selftest_probe``, and
-name an ``experiment`` other than this one that holds a PREREG lock in the
-ledger (a **locked** experiment). So shakedown runs (``experiment:
+say ``disposition: valid``, ``arm: baseline``, not ``selftest_probe``, not
+``selftest_bypassed`` (unless this arm runs under that test-only bypass too),
+and name an ``experiment`` other than this one that holds a PREREG lock in
+the ledger (a **locked** experiment). So shakedown runs (``experiment:
 shakedown``, ``arm: null``), plain ``rig run`` runs (no experiment) and
 treatment runs never qualify, and are not even reported as misses.
 
@@ -117,11 +118,15 @@ def locked_experiments(ledger):
             if isinstance(e, dict) and e.get("prereg") is not None}
 
 
-def eligible(line, name, locked):
+def eligible(line, name, locked, bypassed=False):
     """Why ``line`` (a run's last index line) may not be reused by experiment
-    ``name``, or None if it may."""
+    ``name``, or None if it may. ``bypassed``: whether this arm runs under the
+    test-only self-test bypass; only then may a run made under it be reused
+    (the reporter refuses such runs, so a gated arm must not inherit one)."""
     if line.get("selftest_probe"):
         return "a self-test probe"
+    if line.get("selftest_bypassed") and not bypassed:
+        return "made under the test-only self-test bypass"
     if line.get("arm") != BASELINE:
         return "arm %r, not baseline" % (line.get("arm"),)
     exp = line.get("experiment")
@@ -172,10 +177,11 @@ Found = collections.namedtuple("Found", [
 ])
 
 
-def find(latest, name, open_slots, want, locked, taken=()):
+def find(latest, name, open_slots, want, locked, taken=(), bypassed=False):
     """Match ``open_slots`` (``[(case_id, run_number)]``, slots with no line
     of their own and no recorded reuse) against the index. ``want`` is
-    :func:`wanted`'s; ``taken`` the run IDs this experiment already reuses."""
+    :func:`wanted`'s; ``taken`` the run IDs this experiment already reuses
+    (no candidate: neither a hit nor a miss)."""
     now = _utc()
     by_case = collections.defaultdict(list)
     for slot in sorted(open_slots, key=lambda s: (s[0], s[1])):
@@ -184,7 +190,8 @@ def find(latest, name, open_slots, want, locked, taken=()):
     hits, misses = collections.OrderedDict(), []
     for case_id, slots in sorted(by_case.items()):
         for line in latest.values():
-            if line.get("case_id") != case_id or eligible(line, name, locked) is not None:
+            if (line.get("case_id") != case_id or line["run_id"] in used
+                    or eligible(line, name, locked, bypassed) is not None):
                 continue
             diff = differs(want[case_id], line)
             if diff:
@@ -192,7 +199,7 @@ def find(latest, name, open_slots, want, locked, taken=()):
                                "experiment": line.get("experiment"),
                                "run_number": line.get("run_number"), "differs": diff,
                                "checked_at": now})
-            elif line["run_id"] not in used and slots:
+            elif slots:
                 slot = slots.pop(0)
                 used.add(line["run_id"])
                 hits[slot] = {"case_id": slot[0], "run_number": slot[1],
@@ -202,13 +209,13 @@ def find(latest, name, open_slots, want, locked, taken=()):
     return Found(hits, misses)
 
 
-def recheck(entry, latest, name, locked, case_set_version):
+def recheck(entry, latest, name, locked, case_set_version, bypassed=False):
     """Why the recorded reuse ``entry`` no longer holds, or None."""
     rid = entry.get("run_id")
     line = latest.get(rid)
     if line is None:
         return "reused run %s is not in the index" % rid
-    why = eligible(line, name, locked)
+    why = eligible(line, name, locked, bypassed)
     if why is not None:
         return "reused run %s is no longer reusable: %s" % (rid, why)
     if line.get("case_id") != entry.get("case_id"):

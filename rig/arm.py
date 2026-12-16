@@ -310,6 +310,12 @@ def _locked(env):
         raise ArmError(str(exc))
 
 
+def _bypassed(env):
+    """Whether this arm's runs are made under the test-only self-test bypass."""
+    from rig import runner  # the run path; imported when needed
+    return runner.selftest_bypassed(dict(os.environ if env is None else env))
+
+
 def _recorded_reuse(latest, name, schedule, locked, prereg, env):
     """``{Slot: entry}``: the baseline slots of the schedule that an earlier
     ``run-arm`` filled by reuse, each re-checked against the index."""
@@ -325,7 +331,8 @@ def _recorded_reuse(latest, name, schedule, locked, prereg, env):
         if slot in out:
             raise ArmError("baseline %s is reused twice in %s"
                            % (_label(slot), reuse.reuse_file(name, env)))
-        problem = reuse.recheck(entry, latest, name, locked, prereg["case_set_version"])
+        problem = reuse.recheck(entry, latest, name, locked, prereg["case_set_version"],
+                                _bypassed(env))
         if problem:
             raise ArmError("baseline %s: %s (recorded in %s); it needs a person"
                            % (_label(slot), problem, reuse.reuse_file(name, env)))
@@ -337,7 +344,8 @@ def _find_reuse(latest, name, open_slots, reused, locked, repo, commit, prereg, 
     """New reuses for ``open_slots`` (baseline slots with no line of their own
     and no recorded reuse) and the misses (rig/reuse.py)."""
     cases = sorted(set(s.case_id for s in open_slots))
-    if not any(l.get("case_id") in cases and reuse.eligible(l, name, locked) is None
+    bypassed = _bypassed(env)
+    if not any(l.get("case_id") in cases and reuse.eligible(l, name, locked, bypassed) is None
                for l in latest.values()):
         return reuse.Found({}, [])  # no candidate: skip computing the key
     try:
@@ -345,7 +353,7 @@ def _find_reuse(latest, name, open_slots, reused, locked, repo, commit, prereg, 
     except reuse.ReuseError as exc:
         raise ArmError("cannot compute the reuse key: %s" % exc)
     found = reuse.find(latest, name, open_slots, want, locked,
-                       taken=[e["run_id"] for e in reused.values()])
+                       taken=[e["run_id"] for e in reused.values()], bypassed=bypassed)
     return reuse.Found({Slot(*s): e for s, e in found.hits.items()}, found.misses)
 
 

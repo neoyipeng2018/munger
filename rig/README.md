@@ -1037,7 +1037,8 @@ resume).
 - **Reuse** (#42, `rig/reuse.py`, not a `RUNNER_FILES` module). Before
   scheduling, a baseline slot with no index line of its own is filled by
   an earlier run instead of a new one. The run's **last** index line must
-  be `disposition: valid`, `arm: baseline`, not a self-test probe, of
+  be `disposition: valid`, `arm: baseline`, not a self-test probe, not
+  `selftest_bypassed` (unless this arm runs under that bypass too), of
   another experiment that holds a PREREG lock in the ledger: so shakedown
   runs (`experiment: shakedown`, `arm: null`), plain `rig run` runs and
   treatment runs never qualify. Its **reuse key** must match: `harness_hash`

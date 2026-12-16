@@ -225,6 +225,24 @@ class Miss(ReuseWorld):
         self.assertEqual(len(self.calls()), calls)
         self.assertEqual(self.run_list2()["slots"][0]["run_id"], rid)
 
+    def test_a_run_already_reused_is_not_reported_as_a_miss(self):
+        first = self.first_baseline(cases=1, runs=1)
+        rid = first[("C01", 1)]
+        self.second(cases=1, runs=2)
+        # Run 1 reuses the run; run 2 is refused before it starts, so stays open.
+        self.install(version=WRONG_VERSION)
+        res = self.arm2("baseline")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("reusing %s" % rid, res.stderr)
+        # A later RUNNER_VERSION: the recorded reuse stands (it is final), and
+        # the run filling run 1 is no candidate for run 2, so not a miss either.
+        self.append_index(dict(index.latest(self.env)[rid], runner_version="changed"))
+        res = self.arm2("baseline")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertNotIn("not reusing %s" % rid, res.stderr)
+        self.assertEqual(self.run_list2()["slots"][0]["run_id"], rid)
+        self.assertEqual(self.run_list2()["reuse_misses"], [])
+
     def test_a_case_set_version_mismatch_is_refused(self):
         first = self.first_baseline(cases=1, runs=1)
         # C05 leaves the set: C01's tree is the same, the case-set version is not.
@@ -276,6 +294,21 @@ class NotEligible(ReuseWorld):
                 (slot,) = self.run_list2()["slots"]
                 self.assertNotEqual(slot["source"], "reused")
                 self.assertEqual(self.run_list2()["reuse_misses"], [])
+
+    def test_a_run_made_under_the_selftest_bypass_is_not_reused_by_a_gated_arm(self):
+        # The fake has no rig selftest pass, so these runs are bypassed: the
+        # reporter must refuse them, so a gated arm must not inherit one.
+        first = self.first_baseline(cases=1, runs=1)
+        rid = first[("C01", 1)]
+        self.assertTrue(index.latest(self.env)[rid]["selftest_bypassed"])
+        self.second(cases=1, runs=1)
+        self.install(version=WRONG_VERSION, selftest_bypass=False)  # nothing runs
+        res = self.arm2("baseline")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertNotIn(rid, res.stderr)
+        (slot,) = self.run_list2()["slots"]
+        self.assertNotEqual(slot["source"], "reused")
+        self.assertEqual(self.run_list2()["reuse_misses"], [])
 
     def test_a_reused_run_no_longer_valid_refuses_both_arms(self):
         first = self.first_baseline(cases=1, runs=2)
