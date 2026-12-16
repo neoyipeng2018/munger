@@ -21,9 +21,10 @@ Definitions
   * **Ties.** If several reports share the top count, the result goes to
     the one the call names: the tied report whose file name appears in a
     string of the call's input (``Read``'s ``file_path``, a ``Bash``
-    command, an ``Agent`` prompt). If none or more than one is named, the
-    result is attributed to no report. A result matching no content line
-    is attributed to none.
+    command, an ``Agent`` prompt), as a whole file name: ``notes.md``
+    inside ``board_notes.md`` or ``notes.md.bak`` does not count. If none
+    or more than one is named, the result is attributed to no report. A
+    result matching no content line is attributed to none.
   * Attribution is by content only otherwise: a ``Read`` of report A is
     attributed to A because its lines are A's, not because of its path. So
     reading one's own notes back counts for the report they copy, and
@@ -42,9 +43,10 @@ Both a report and a tool result are split into lines (on ``\\n``; a trailing
    ``<spaces><digits><TAB>`` is removed: that is ``Read``'s ``N\\t`` (checked
    against real Claude Code 2.1.341: unpadded, one per line, the file's
    final newline showing as an empty numbered line), and ``cat -n``/``nl``
-   output, also when a subagent quotes them. The older ``N→`` form is removed
-   too. On ``Grep`` results only, ``N:``/``N-`` (content and context lines)
-   and ``/abs/path:N:`` are removed as well.
+   output, also when a subagent quotes them, and both prefixes of a ``Read``
+   of saved ``cat -n`` output (at most two per line). The older ``N→`` form
+   is removed too. On ``Grep`` results only, ``N:``/``N-`` (content and
+   context lines) and ``/abs/path:N:`` are removed as well.
 2. **Whitespace.** Runs of whitespace (spaces, tabs, NBSP, ``\\r``) become one
    space; leading and trailing whitespace goes.
 3. **Markdown table rows.** Whitespace next to ``|`` is removed and the
@@ -94,7 +96,7 @@ from rig import keys, paths, score
 
 MIN_LINE_ALNUM = 3
 
-_NUMBER_PREFIX = re.compile(r"^[ \t]*\d+(?:\t|→)")
+_NUMBER_PREFIX = re.compile(r"^(?:[ \t]*\d+(?:\t|→)){1,2}")
 _GREP_PREFIX = re.compile(r"^(?:/[^\n]*?:)?\d+[:-]")
 _PIPE = re.compile(r"\s*\|\s*")
 
@@ -161,6 +163,11 @@ def _input_strings(value, depth=0):
             yield from _input_strings(v, depth + 1)
 
 
+def _names(name, s):
+    """True if ``s`` names the file ``name``: not as part of a longer file name."""
+    return re.search(r"(?<![\w.-])%s(?!\.?[\w-])" % re.escape(name), s) is not None
+
+
 class _Index:
     """Content lines of every report, and a line -> reports index."""
 
@@ -185,7 +192,7 @@ class _Index:
         tied = [i for i, m in enumerate(matched) if m == best]
         if len(tied) > 1:
             strings = list(_input_strings(result.tool_input))
-            named = [i for i in tied if any(self.files[i] in s for s in strings)]
+            named = [i for i in tied if any(_names(self.files[i], s) for s in strings)]
             if len(named) != 1:
                 return None, 0, lines
             tied = named

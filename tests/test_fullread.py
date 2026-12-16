@@ -372,6 +372,18 @@ class MatchingRules(FullReadWorld):
         _, fr = self.score(t)
         self.assertEqual(fr[r4.name]["line_share"], 1.0)
 
+    def test_a_read_of_saved_cat_n_output_strips_both_prefixes(self):
+        # A large `cat -n` output is saved to a file (Claude Code shows only a
+        # preview); the agent then Reads that file. Each line carries Read's
+        # N<TAB> in front of cat -n's padded N<TAB>.
+        r4 = self.r[4]
+        catn = ["%6d\t%s" % (i + 1, l) for i, l in enumerate(r4.lines)]
+        content = "\n".join("%d\t%s" % (i + 1, l) for i, l in enumerate(catn))
+        t = self.transcript()
+        t.call("Read", {"file_path": "/home/u/.claude/projects/p/tool-results/b1.txt"}, content)
+        _, fr = self.score(t)
+        self.assertEqual(fr[r4.name]["line_share"], 1.0)
+
     def test_a_tie_goes_to_the_report_the_call_names(self):
         # A Read of 04 limited to its five-year table matches 02 and 04 equally
         # (the table is in both); the call's file_path names 04.
@@ -487,6 +499,20 @@ class InProcessApi(FullReadWorld):
                          [(a, self.r[1].name), (b, None), (c, self.r[4].name)])
         self.assertEqual(calls[0].matched, len(self.r[1].content))
         self.assertEqual(calls[2].matched, 1)
+
+    def test_a_tie_is_not_broken_by_a_file_name_inside_another(self):
+        # 'notes.md' is a substring of 'board_notes.md'. A Read of the part
+        # both reports share, from board_notes.md, names only board_notes.md.
+        shared = ["| Shared row %d | %d |" % (i, 100 + i) for i in range(5)]
+        notes = "\n".join(prose("notes", 4, "N01") + shared) + "\n"
+        board = "\n".join(prose("board notes", 4, "N01") + shared) + "\n"
+        dossier = [("notes.md", notes), ("board_notes.md", board)]
+        t = self.transcript()
+        page = "\n".join("%d\t%s" % (5 + i, l) for i, l in enumerate(shared))
+        t.call("Read", {"file_path": t.path("board_notes.md"), "offset": 5}, page)
+        t.call("Agent", {"prompt": "Read notes.md."}, "\n".join(shared))
+        calls = fullread.attribute(score.tool_results(t.events), dossier)
+        self.assertEqual([c.report for c in calls], ["board_notes.md", "notes.md"])
 
     def test_tool_results_carry_each_calls_input(self):
         t = self.transcript()
