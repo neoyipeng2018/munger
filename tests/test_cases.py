@@ -1,8 +1,9 @@
 """Case tools (#23): ``rig render``, the case tree hash and ``rig set-version``.
 
 Every test builds a synthetic case repo with ``support.make_world`` and
-drives the CLI; ``case_tree_hash`` is also the public API #22 imports, so it
-is checked directly against git.
+drives the CLI; ``rig.caseset`` (``resolve_ref``, ``case_tree_hash``,
+``set_version`` with ``commit=``) is also the public API #22, #25 and #27
+import, so it is checked directly against git.
 """
 
 import hashlib
@@ -11,7 +12,7 @@ import subprocess
 import unittest
 
 import support
-from rig import cases
+from rig import cases, caseset
 
 RENDER = support.FIXTURES / "render"
 EXIT_FAILURE = 1
@@ -358,36 +359,92 @@ class RenderCheck(WorldTest):
 class TreeHash(WorldTest):
     def test_is_the_git_tree_of_the_case_dir_at_the_ref(self):
         for cid in ("C01", "C02"):
-            self.assertEqual(cases.case_tree_hash(cid, env=self.world.env),
+            self.assertEqual(caseset.case_tree_hash(cid, env=self.world.env),
                              git(self.world, "rev-parse", "main:cases/%s" % cid))
-            self.assertEqual(cases.case_tree_hash(cid, env=self.world.env), self.world.trees[cid])
+            self.assertEqual(caseset.case_tree_hash(cid, env=self.world.env), self.world.trees[cid])
 
     def test_follows_munger_cases_ref(self):
         old = git(self.world, "rev-parse", "main")
         write(self.world, "cases/C01/documents/01_results_announcement.md", "changed\n")
         commit(self.world)
-        new_tree = cases.case_tree_hash("C01", env=self.world.env)
+        new_tree = caseset.case_tree_hash("C01", env=self.world.env)
         self.assertNotEqual(new_tree, self.world.trees["C01"])
         env = dict(self.world.env, **{support.paths.CASES_REF: old})
-        self.assertEqual(cases.case_tree_hash("C01", env=env), self.world.trees["C01"])
+        self.assertEqual(caseset.case_tree_hash("C01", env=env), self.world.trees["C01"])
 
     def test_ignores_the_working_copy(self):
         write(self.world, "cases/C01/documents/01_results_announcement.md", "uncommitted\n")
-        self.assertEqual(cases.case_tree_hash("C01", env=self.world.env), self.world.trees["C01"])
+        self.assertEqual(caseset.case_tree_hash("C01", env=self.world.env), self.world.trees["C01"])
 
     def test_unknown_case_or_ref_raises(self):
         with self.assertRaises(cases.CaseError):
-            cases.case_tree_hash("Z99", env=self.world.env)
+            caseset.case_tree_hash("Z99", env=self.world.env)
         with self.assertRaises(cases.CaseError):
-            cases.case_tree_hash("C01", env=dict(self.world.env, **{support.paths.CASES_REF: "no-such-ref"}))
+            caseset.case_tree_hash("C01", env=dict(self.world.env, **{support.paths.CASES_REF: "no-such-ref"}))
         with self.assertRaises(cases.CaseError):
-            cases.case_tree_hash("../C01", env=self.world.env)
+            caseset.case_tree_hash("../C01", env=self.world.env)
 
     def test_a_file_path_is_not_a_case(self):
         write(self.world, "cases/NOTDIR", "x\n")
         commit(self.world)
         with self.assertRaises(cases.CaseError):
-            cases.case_tree_hash("NOTDIR", env=self.world.env)
+            caseset.case_tree_hash("NOTDIR", env=self.world.env)
+
+
+class CommitPinning(WorldTest):
+    """#25 and #27 resolve the ref once and pass ``commit=`` everywhere."""
+
+    def move_main(self):
+        write(self.world, "cases/C01/documents/01_results_announcement.md", "moved on\n")
+        write(self.world, "cases/SET", "C01\n")
+        return commit(self.world, "main moves")
+
+    def test_resolve_ref_is_the_full_commit_sha_of_the_ref(self):
+        sha = caseset.resolve_ref(env=self.world.env)
+        self.assertRegex(sha, r"\A[0-9a-f]{40}\Z")
+        self.assertEqual(sha, git(self.world, "rev-parse", "main"))
+        new = self.move_main()
+        self.assertEqual(caseset.resolve_ref(env=self.world.env), new)
+        env = dict(self.world.env, **{support.paths.CASES_REF: sha})
+        self.assertEqual(caseset.resolve_ref(env=env), sha)
+
+    def test_resolve_ref_refuses_a_bad_ref(self):
+        for ref in ("no-such-ref", "-h", "--all", "main:cases"):
+            with self.subTest(ref=ref):
+                with self.assertRaises(caseset.CaseError):
+                    caseset.resolve_ref(env=dict(self.world.env, **{support.paths.CASES_REF: ref}))
+
+    def test_a_ref_moving_between_calls_has_no_effect_with_commit(self):
+        env = self.world.env
+        pinned = caseset.resolve_ref(env=env)
+        tree = caseset.case_tree_hash("C01", env=env, commit=pinned)
+        version = caseset.set_version(env=env, commit=pinned)
+        ids = caseset.set_ids(env=env, commit=pinned)
+        self.move_main()
+        # Without commit= the calls follow the moved ref ...
+        self.assertNotEqual(caseset.case_tree_hash("C01", env=env), tree)
+        self.assertNotEqual(caseset.set_version(env=env), version)
+        # ... with it they stay on the pinned commit.
+        self.assertEqual(caseset.case_tree_hash("C01", env=env, commit=pinned), tree)
+        self.assertEqual(tree, self.world.trees["C01"])
+        self.assertEqual(caseset.set_version(env=env, commit=pinned), version)
+        self.assertEqual(caseset.set_ids(env=env, commit=pinned), ids)
+        self.assertEqual(ids, ["C01", "C02"])
+
+    def test_commit_must_be_a_full_commit_sha(self):
+        env = self.world.env
+        sha = caseset.resolve_ref(env=env)
+        tree = git(self.world, "rev-parse", "main^{tree}")
+        for bad in ("main", "HEAD", sha[:12], "-h", "--all", tree, "0" * 40, sha.upper()):
+            with self.subTest(commit=bad):
+                with self.assertRaises(caseset.CaseError):
+                    caseset.case_tree_hash("C01", env=env, commit=bad)
+                with self.assertRaises(caseset.CaseError):
+                    caseset.set_version(env=env, commit=bad)
+
+    def test_cases_module_shares_the_error_class(self):
+        # `rig render` code catches cases.CaseError for errors raised in caseset.
+        self.assertIs(cases.CaseError, caseset.CaseError)
 
 
 class SetVersion(WorldTest):
@@ -402,7 +459,7 @@ class SetVersion(WorldTest):
     def test_is_sha256_over_the_sorted_id_tree_lines(self):
         v = self.set_version()
         self.assertEqual(v, expected_set_version(self.world))
-        self.assertEqual(v, cases.set_version(env=self.world.env))
+        self.assertEqual(v, caseset.set_version(env=self.world.env))
         lines = "C01 %s\nC02 %s\n" % (self.world.trees["C01"], self.world.trees["C02"])
         self.assertEqual(v, hashlib.sha256(lines.encode("utf-8")).hexdigest())
 
@@ -419,10 +476,10 @@ class SetVersion(WorldTest):
             docs = sorted((self.world.cases_repo / "cases" / cid / "documents").iterdir())
             for doc in docs:
                 with self.subTest(doc="%s/%s" % (cid, doc.name)):
-                    tree_before = cases.case_tree_hash(cid, env=self.world.env)
+                    tree_before = caseset.case_tree_hash(cid, env=self.world.env)
                     doc.write_text(doc.read_text(encoding="utf-8") + "x", encoding="utf-8")
                     commit(self.world)
-                    self.assertNotEqual(cases.case_tree_hash(cid, env=self.world.env), tree_before)
+                    self.assertNotEqual(caseset.case_tree_hash(cid, env=self.world.env), tree_before)
                     v = self.set_version()
                     self.assertNotIn(v, seen_versions)
                     seen_versions.add(v)
@@ -450,12 +507,12 @@ class SetVersion(WorldTest):
 
     def test_changing_a_case_not_in_set_does_not_change_the_set_version(self):
         v = self.set_version()
-        tree = cases.case_tree_hash("X09", env=self.world.env)
+        tree = caseset.case_tree_hash("X09", env=self.world.env)
         for doc in (self.world.cases_repo / "cases" / "X09" / "documents").iterdir():
             doc.write_text("rewritten\n", encoding="utf-8")
         write(self.world, "cases/X09/TASK.md", "changed\n")
         commit(self.world)
-        self.assertNotEqual(cases.case_tree_hash("X09", env=self.world.env), tree)
+        self.assertNotEqual(caseset.case_tree_hash("X09", env=self.world.env), tree)
         self.assertEqual(self.set_version(), v)
 
     def test_adding_a_case_to_set_changes_the_set_version(self):

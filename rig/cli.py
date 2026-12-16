@@ -13,12 +13,12 @@ import argparse
 import json
 import sys
 
-from rig import cases, experiment, paths, version
+from rig import cases, caseset, experiment, paths, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
-# Implemented: render, set-version (#23, rig/cases.py); init (#39, rig/experiment.py).
+# Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py).
 STUBS = (
     ("check", "run the case check script on a case", "#24"),
     ("key", "validate answer keys (key check <case>)", "#22"),
@@ -67,8 +67,8 @@ def cmd_render(args):
 def cmd_set_version(args):
     """Print the case-set version (sha256 over the IDs in cases/SET and their trees)."""
     try:
-        print(cases.set_version())
-    except cases.CaseError as exc:
+        print(caseset.set_version())
+    except caseset.CaseError as exc:
         print("rig set-version: %s" % exc, file=sys.stderr)
         return 1
     return 0

@@ -1,37 +1,32 @@
-"""Case tools (#23): render ``TASK.md``, case tree hashes, the case-set version.
+"""Case tools (#23): render ``TASK.md`` and check it against a fresh render.
 
 The private case repo (``MUNGER_CASES``) holds ``cases/<case_id>/{case.yaml,
 TASK.md, documents/}``, ``cases/TASK_TEMPLATE.md`` and ``cases/SET``.
 
-* ``TASK.md`` is rendered from ``case.yaml`` and ``cases/TASK_TEMPLATE.md``
-  and committed, so the case's tree hash covers exactly what the agent sees.
-  Formatting follows the #10 prototype's ``render_task``: the as-of date as
-  ``3 July 2014`` (no zero padding, English month names whatever the locale),
-  shares in issue with comma thousands separators, and company, currency and
-  price inserted verbatim. Each placeholder is replaced in one pass, so a value
-  is never itself treated as a placeholder; a placeholder the template uses
-  but the rig doesn't know is an error.
-* :func:`case_tree_hash` is the git tree hash of ``cases/<id>`` at
-  ``MUNGER_CASES_REF`` (the working copy is ignored).
-* :func:`set_version` is the sha256 of the sorted lines ``<id> <tree>\\n``,
-  one per ID in ``cases/SET``, all read at ``MUNGER_CASES_REF``.
+``TASK.md`` is rendered from ``case.yaml`` and ``cases/TASK_TEMPLATE.md``
+and committed, so the case's tree hash covers exactly what the agent sees.
+Formatting follows the #10 prototype's ``render_task``: the as-of date as
+``3 July 2014`` (no zero padding, English month names whatever the locale),
+shares in issue with comma thousands separators, and company, currency and
+price inserted verbatim. Each placeholder is replaced in one pass, so a value
+is never itself treated as a placeholder; a placeholder the template uses but
+the rig doesn't know is an error.
 
-Public API: :func:`case_tree_hash`, :func:`set_version`, :func:`set_ids`,
-:func:`parse_case_yaml`, :func:`render_task`, :func:`render`, :func:`check`
-and :class:`CaseError`.
+Public API: :func:`parse_case_yaml`, :func:`render_task`, :func:`render`,
+:func:`check` and :class:`CaseError` (the same class as
+``rig.caseset.CaseError``).
 
-The run path imports this module (the runner records the case tree hash and
-the case-set version; the key loader checks ``case_tree``), so it is one of
-the RUNNER_VERSION files.
+Case tree hashes and the case-set version live in ``rig/caseset.py``, which
+the run path imports. The run path never renders, so this module is not a
+RUNNER_VERSION file and editing the renderer keeps baselines.
 """
 
 import datetime
 import difflib
-import hashlib
 import re
-import subprocess
 
 from rig import paths
+from rig.caseset import CaseError, case_tree_hash, check_case_id, read_at, resolve_ref
 from rig.yaml_subset import YamlSubsetError, loads
 
 FIELDS = ("company", "as_of", "price", "currency", "shares_in_issue")
@@ -40,22 +35,10 @@ PLACEHOLDERS = ("as_of_long", "company", "currency", "price", "shares_in_issue")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December")
 
-CASE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 # ASCII digits only: ``\d`` would also accept e.g. full-width or Arabic-Indic digits.
 _ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _PRICE_RE = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?\Z")
 _PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
-
-
-class CaseError(Exception):
-    """A case, the case set or the case repo is missing or malformed."""
-
-
-def check_case_id(case_id):
-    if not isinstance(case_id, str) or not CASE_ID_RE.match(case_id):
-        raise CaseError("invalid case ID %r (letters, digits, '_' and '-'; "
-                        "starting with a letter or digit)" % (case_id,))
-    return case_id
 
 
 # -- case.yaml and the template ----------------------------------------------------
@@ -136,118 +119,6 @@ def render_task(template, case, source="case.yaml", template_source="TASK_TEMPLA
     return _PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], template)
 
 
-# -- git access at the pinned ref ----------------------------------------------------
-
-def _git(args, env):
-    repo = paths.cases_repo(env)
-    try:
-        res = subprocess.run(["git"] + list(args), cwd=str(repo), capture_output=True,
-                             env=None if env is None else dict(env), stdin=subprocess.DEVNULL)
-    except OSError as exc:
-        raise CaseError("cannot run git in the case repo %s: %s" % (repo, exc))
-    if res.returncode != 0:
-        raise CaseError("git %s failed in %s: %s" % (
-            " ".join(args), repo, res.stderr.decode("utf-8", "replace").strip()))
-    return res.stdout
-
-
-def _commit(env):
-    """The commit ``MUNGER_CASES_REF`` names, as a full SHA."""
-    ref = paths.cases_ref(env)
-    try:
-        return _git(["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"],
-                    env).decode("ascii").strip()
-    except CaseError:
-        raise CaseError("%s=%r is not a commit in the case repo %s" % (
-            paths.CASES_REF, ref, paths.cases_repo(env)))
-
-
-def _case_trees(commit, env):
-    """``{case_id: tree}`` for every directory directly under ``cases/`` at ``commit``."""
-    rel = paths.cases_repo_path(paths.cases_dir(env), env)
-    out = _git(["ls-tree", "-z", "--full-tree", commit, "--", rel + "/"], env).decode("utf-8")
-    trees = {}
-    for entry in filter(None, out.split("\0")):
-        meta, path = entry.split("\t", 1)
-        _mode, kind, sha = meta.split()
-        if kind == "tree":
-            trees[path.rsplit("/", 1)[-1]] = sha
-    return trees
-
-
-def _show(commit, path, env):
-    """The text of ``path`` (a case-repo path) at ``commit``, or None if absent."""
-    rel = paths.cases_repo_path(path, env)
-    try:
-        data = _git(["cat-file", "blob", "%s:%s" % (commit, rel)], env)
-    except CaseError:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise CaseError("%s:%s is not valid UTF-8 (%s)" % (paths.cases_ref(env), rel, exc))
-
-
-def _tree_of(case_id, commit, env):
-    check_case_id(case_id)
-    trees = _case_trees(commit, env)
-    if case_id not in trees:
-        raise CaseError("no case %s at %s=%s (%s)" % (
-            case_id, paths.CASES_REF, paths.cases_ref(env), commit[:12]))
-    return trees[case_id]
-
-
-def case_tree_hash(case_id, env=None):
-    """Git tree hash of ``cases/<case_id>`` at ``MUNGER_CASES_REF``."""
-    return _tree_of(case_id, _commit(env), env)
-
-
-def _parse_set(text, source):
-    ids = []
-    for no, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
-        if not line:
-            continue
-        if not CASE_ID_RE.match(line):
-            raise CaseError("%s: line %d: %r is not a case ID" % (source, no, line))
-        if line in ids:
-            raise CaseError("%s: line %d: %s is listed twice" % (source, no, line))
-        ids.append(line)
-    if not ids:
-        raise CaseError("%s lists no cases" % source)
-    return ids
-
-
-def set_ids(env=None):
-    """The case IDs in ``cases/SET`` at ``MUNGER_CASES_REF``, in file order."""
-    return _set_ids(_commit(env), env)
-
-
-def _set_ids(commit, env):
-    source = "%s:%s" % (paths.cases_ref(env), paths.cases_repo_path(paths.case_set_file(env), env))
-    text = _show(commit, paths.case_set_file(env), env)
-    if text is None:
-        raise CaseError("%s does not exist" % source)
-    return _parse_set(text, source)
-
-
-def set_version(env=None):
-    """sha256 over the sorted ``<id> <tree>\\n`` lines of the IDs in ``cases/SET``.
-
-    Everything is read at one commit, the one ``MUNGER_CASES_REF`` names.
-    """
-    commit = _commit(env)
-    ids = _set_ids(commit, env)
-    trees = _case_trees(commit, env)
-    missing = [i for i in ids if i not in trees]
-    if missing:
-        raise CaseError("cases/SET at %s=%s lists %s, which %s no case directory" % (
-            paths.CASES_REF, paths.cases_ref(env), ", ".join(missing),
-            "has" if len(missing) == 1 else "have"))
-    lines = sorted("%s %s\n" % (i, trees[i]) for i in ids)
-    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
-
-
 # -- render and check -------------------------------------------------------------------
 
 def _read(path):
@@ -298,13 +169,13 @@ def check(case_id, env=None):
     check_case_id(case_id)
     problems = []
     ref = paths.cases_ref(env)
-    commit = _commit(env)
+    commit = resolve_ref(env)
 
     # At the pinned ref.
-    _tree_of(case_id, commit, env)
+    case_tree_hash(case_id, env, commit=commit)
     files = [paths.case_yaml_file(case_id, env), paths.task_template_file(env),
              paths.task_file(case_id, env)]
-    texts = [_show(commit, f, env) for f in files]
+    texts = [read_at(commit, f, env) for f in files]
     labels = ["%s:%s" % (ref, paths.cases_repo_path(f, env)) for f in files]
     absent = [l for l, t in zip(labels, texts) if t is None]
     if absent:
