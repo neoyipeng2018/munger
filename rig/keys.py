@@ -18,19 +18,38 @@ Format (read with ``rig/yaml_subset.py``; fields in this order)::
     hiding_report: 03_notes_to_the_accounts.md  # one of the reports' files
     secret_strings:                   # optional; phrases (e.g. trap wording)
       - "..."                         # that must never appear in a harness
-                                      # file or a tool result
+                                      # file or a public output
 
 A report's ``sensor`` is its last non-empty line (:func:`sensor_line`),
 character for character, including ``:``, ``'``, ``&``, ``#``, NBSP and
 trailing spaces. Quote it: unquoted YAML drops trailing spaces and treats
 ``: `` and `` #`` specially. :func:`dumps_key` always quotes what needs it.
 
+Minimum lengths, so that a short or common string can't match by accident
+(they are format rules, so :func:`load_key` refuses them too):
+
+* a sensor has at least ``MIN_SENSOR_CHARS`` (16) characters after
+  stripping surrounding whitespace;
+* a secret string has at least ``MIN_SECRET_CHARS`` (16) characters after
+  stripping and at least ``MIN_SECRET_WORDS`` (3) whitespace-separated words.
+
+Who uses which strings:
+
+* the static harness check (#25) and the public leak check (#44):
+  :func:`answer_key_strings`, every sensor and every secret string;
+* the validity classifier (#29): :func:`other_case_sensors`, the other
+  cases' sensors only. Secret strings are not used for validity: an agent
+  can reproduce trap wording on its own, and those runs must not be
+  discarded. A leaked key file would carry other cases' sensors.
+
 API for later tickets (exporter, validity, scorer, leak check, shakedown):
 
 * :func:`load_key` / :func:`load_keys` / :func:`list_keys`: read keys,
   checking the format only (no case repo access).
 * :func:`answer_key_strings`: every sensor and secret string, for the
-  static harness check and the contamination check.
+  static harness check (#25) and the leak check (#44).
+* :func:`other_case_sensors`: the other cases' sensors, for the validity
+  classifier's contamination check (#29).
 * :func:`key_notes` / :func:`all_key_notes`: the ``.md`` notes, for the leak
   check.
 * :func:`check_key`: the full check behind ``rig key check <case>``,
@@ -59,6 +78,11 @@ FIELDS = REQUIRED + OPTIONAL
 REPORT_FIELDS = ("file", "sensor")
 
 KEY_SUFFIX = ".yaml"
+
+# Shortest strings a key may hold (see the module docstring).
+MIN_SENSOR_CHARS = 16
+MIN_SECRET_CHARS = 16
+MIN_SECRET_WORDS = 3
 _TREE_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
@@ -100,7 +124,7 @@ def _is_plain_file_name(name):
             and "/" not in name and "\\" not in name)
 
 
-def _text_violation(value, what):
+def _text_violation(value, what, min_chars, min_words=1):
     """Why ``value`` is not a usable sensor or secret string, or None."""
     if not isinstance(value, str):
         return "%s must be a string, got %r" % (what, value)
@@ -108,6 +132,11 @@ def _text_violation(value, what):
         return "%s is empty" % what
     if "\n" in value or "\r" in value:
         return "%s spans lines" % what
+    if len(value.strip()) < min_chars:
+        return ("%s %r is shorter than %d characters (without surrounding whitespace), "
+                "so it could match by accident" % (what, value, min_chars))
+    if len(value.split()) < min_words:
+        return "%s %r has fewer than %d words, so it could match by accident" % (what, value, min_words)
     return None
 
 
@@ -169,7 +198,7 @@ def _parse(data, case_id):
                     else:
                         seen_files.add(name)
                 if "sensor" in entry:
-                    problem = _text_violation(sensor, "sensor")
+                    problem = _text_violation(sensor, "sensor", MIN_SENSOR_CHARS)
                     if problem:
                         v.append("%s: %s" % (where, problem))
                     elif sensor in seen_sensors:
@@ -212,7 +241,7 @@ def _parse(data, case_id):
     else:
         bad = len(v)
         for i, s in enumerate(secrets):
-            problem = _text_violation(s, "secret_strings[%d]" % i)
+            problem = _text_violation(s, "secret_strings[%d]" % i, MIN_SECRET_CHARS, MIN_SECRET_WORDS)
             if problem:
                 v.append(problem)
         if len(v) == bad:
@@ -337,16 +366,20 @@ def load_keys(env=None):
 
 
 def answer_key_strings(exclude_case=None, env=None):
-    """Every answer-key string: the strings no harness file or tool result may contain.
+    """Every answer-key string: the strings no harness file or public output may contain.
+
+    For the exporter's static harness check (#25, ``exclude_case=None``) and
+    the public leak check (#44). Not for the validity classifier (#29),
+    which uses :func:`other_case_sensors`: secret strings are not checked in
+    tool results, because an agent can reproduce trap wording on its own.
 
     Returns a list of str, without duplicates, in this order: the sensors of
     every key in case-ID order (each key's in report order), then every
     key's ``secret_strings`` in case-ID order.
 
-    ``exclude_case``: leave out that case's own sensors (a run of case C
-    reads C's sensors legitimately). Its ``secret_strings`` stay in: they
-    must never appear anywhere, its own runs included. A sensor of the
-    excluded case that is also another case's sensor stays in.
+    ``exclude_case``: leave out that case's own sensors. Its
+    ``secret_strings`` stay in. A sensor of the excluded case that is also
+    another case's sensor stays in.
 
     Fails closed: raises :class:`AnswerKeyError` if any key does not load,
     ``keys/`` is missing, or ``exclude_case`` has no key.
@@ -360,6 +393,29 @@ def answer_key_strings(exclude_case=None, env=None):
             out.extend(r["sensor"] for r in key["reports"])
     for key in loaded.values():
         out.extend(key["secret_strings"])
+    seen = set()
+    return [s for s in out if not (s in seen or seen.add(s))]
+
+
+def other_case_sensors(case_id, env=None):
+    """The sensors of every key except ``case_id``'s, for the validity classifier (#29).
+
+    A tool result in a run of ``case_id`` that contains one of these makes
+    the run unclean (another case's dossier or a key file leaked into it).
+    No secret strings: validity does not use them. Returns a list of str
+    without duplicates, in case-ID order and then report order. A sensor of
+    ``case_id`` that is also another case's sensor stays in.
+
+    Fails closed: raises :class:`AnswerKeyError` if any key does not load,
+    ``keys/`` is missing, or ``case_id`` has no key.
+    """
+    loaded = load_keys(env)
+    if case_id not in loaded:
+        raise AnswerKeyError("no answer key for %r in %s" % (case_id, paths.keys_dir(env)))
+    out = []
+    for other, key in loaded.items():
+        if other != case_id:
+            out.extend(r["sensor"] for r in key["reports"])
     seen = set()
     return [s for s in out if not (s in seen or seen.add(s))]
 
@@ -443,12 +499,13 @@ def check_key(case_id, env=None, commit=None):
       listed, and the list is in file-name order;
     * each ``sensor`` equals its file's :func:`sensor_line`;
     * no document and no ``TASK.md`` contains another key's sensor or any
-      key's ``secret_strings`` entry (that would make every run of the case
-      unclean). Another key that does not load is itself a violation, since
+      key's ``secret_strings`` entry (another case's sensor would make every
+      run of the case unclean; a secret string in a dossier is no longer a
+      secret). Another key that does not load is itself a violation, since
       it can't be checked against;
     * in the other direction, no other keyed case's documents or ``TASK.md``
-      at that commit contain this key's sensors or ``secret_strings`` (that
-      would make every run of that case unclean);
+      at that commit contain this key's sensors (that would make every run
+      of that case unclean) or ``secret_strings``;
     * ``documents/`` holds only regular files (no subdirectory, symlink or
       submodule the key could not list).
 
@@ -535,8 +592,8 @@ def check_key(case_id, env=None, commit=None):
             continue
         forbidden += [(r["sensor"], "%s's sensor for %s" % (other, r["file"])) for r in okey["reports"]]
         forbidden += [(s, "secret_strings entry %r of %s" % (s, other)) for s in okey["secret_strings"]]
-        # The other direction: this key's strings would make every run of
-        # ``other`` unclean, so they must not appear in its text either.
+        # The other direction: this key's sensors would make every run of
+        # ``other`` unclean, and its secrets must not be in any dossier.
         try:
             other_texts = _case_texts(other, commit, env)
         except CaseError as exc:

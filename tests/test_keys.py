@@ -323,6 +323,21 @@ class Violations(WorldTest):
         self.edit_key(case_tree=git(self.world, "rev-parse", "main:cases/C01"))
         self.assert_violation("C02", self.files()[0])
 
+    def test_short_secret_strings_are_refused(self):
+        # Under MIN_SECRET_CHARS after stripping, or under MIN_SECRET_WORDS words.
+        self.assertEqual((keys.MIN_SECRET_CHARS, keys.MIN_SECRET_WORDS), (16, 3))
+        for bad, needle in (("Note 1 trap", "16 characters"),
+                            ("  Note 1 trap x    ", "16 characters"),
+                            ("Overcapitalisedsubsidiary", "3 words"),
+                            ("channel-stuffing scheme", "3 words")):
+            with self.subTest(bad=bad):
+                self.edit_key(secret_strings=[bad])
+                self.assert_violation("secret_strings[0]", needle)
+        self.edit_key(secret_strings=["stock build up"])  # 3 words, 14 characters
+        self.assert_violation("secret_strings[0]", "16 characters")
+        self.edit_key(secret_strings=["a quiet stock build"])  # 3 words, 19 characters
+        self.assert_ok()
+
     def test_reports_that_is_a_scalar_is_a_violation_not_a_crash(self):
         for bad in (5, True, 1.5):
             with self.subTest(bad=bad):
@@ -366,6 +381,23 @@ class Violations(WorldTest):
         err = self.assert_violation("defensible_verdicts", "hiding_report", "case_tree",
                                     "unknown field 'extra'")
         self.assertGreaterEqual(len([l for l in err.splitlines() if l.startswith("rig key check")]), 4)
+
+
+class ShortSensors(WorldTest):
+    """A sensor under MIN_SENSOR_CHARS characters (after stripping) is refused."""
+
+    cases = [support.SyntheticCase("C01", sensors=[
+        "Job no. 4821-77",                    # 15 characters
+        "  Job no. 4821-77   ",               # 15 after stripping
+        "Job no. 4821-770",                   # 16: long enough
+    ]), support.SyntheticCase("C02")]
+
+    def test_short_sensors_are_refused(self):
+        self.assertEqual(keys.MIN_SENSOR_CHARS, 16)
+        err = self.assert_violation("reports[0]", "reports[1]", "16 characters")
+        self.assertNotIn("reports[2]", err)
+        with self.assertRaises(keys.AnswerKeyError):
+            keys.load_key("C01", self.env)
 
 
 class Pinning(WorldTest):
@@ -453,6 +485,24 @@ class Loader(WorldTest):
                          sensors["C02"] + sensors["D01"] + secrets)
         self.assertEqual(keys.answer_key_strings(exclude_case="D01", env=self.env),
                          sensors["C01"] + sensors["C02"] + secrets)
+
+    def test_other_case_sensors(self):
+        # For validity (#29): other cases' sensors only, no secret strings.
+        sensors = {cid: [s for _, _, s in c.reports] for cid, c in self.world.cases.items()}
+        self.assertEqual(keys.other_case_sensors("C01", env=self.env), sensors["C02"] + sensors["D01"])
+        self.assertEqual(keys.other_case_sensors("D01", env=self.env), sensors["C01"] + sensors["C02"])
+        for s in keys.other_case_sensors("C02", env=self.env):
+            self.assertNotIn("placeholder trap phrase", s)
+
+    def test_other_case_sensors_fails_closed(self):
+        with self.assertRaises(keys.AnswerKeyError):
+            keys.other_case_sensors("C77", env=self.env)
+        with self.assertRaises(keys.AnswerKeyError):
+            keys.other_case_sensors(None, env=self.env)
+        self.edit_key("C02", reports=DROP)
+        with self.assertRaises(keys.AnswerKeyError) as cm:
+            keys.other_case_sensors("C01", env=self.env)
+        self.assertIn("C02", str(cm.exception))
 
     def test_answer_key_strings_fails_closed(self):
         with self.assertRaises(keys.AnswerKeyError):

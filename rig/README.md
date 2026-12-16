@@ -133,20 +133,38 @@ loaded by `rig/keys.py` (#22). Fields, in this order: `case_id`;
 `reports`, a list of `{file, sensor}` covering every file in `documents/`
 in file-name order; `defensible_verdicts`, a non-empty subset of `buy`,
 `pass`, `too_hard`; `hiding_report`, one of the reports' files; optional
-`secret_strings`, phrases that must never appear in a harness file or a tool
-result. A sensor is its file's last non-empty line, character for character
-(`keys.sensor_line`), so quote it: `keys.dumps_key` writes the format, and
-`tests/support.py` uses it.
+`secret_strings`, phrases that must never appear in a harness file or a
+public output. A sensor is its file's last non-empty line, character for
+character (`keys.sensor_line`), so quote it: `keys.dumps_key` writes the
+format, and `tests/support.py` uses it.
+
+Minimum lengths (constants in `rig/keys.py`, format rules, so loading a key
+refuses them too): a sensor has at least `MIN_SENSOR_CHARS` = 16 characters
+without its surrounding whitespace; a secret string has at least
+`MIN_SECRET_CHARS` = 16 characters and `MIN_SECRET_WORDS` = 3 words. A short
+or common string would match by accident.
 
 `python3 -m rig key check <case>` reads the case at `MUNGER_CASES_REF`
 (one resolved commit) and exits 1 listing every violation: format, stale
 `case_tree`, listed files missing or unlisted, sensor mismatch, and any
 other key's sensor or any secret string found in the case's documents or
 `TASK.md`, this key's sensors or secret strings found in another keyed
-case, and anything in `documents/` that is not a regular file. Later
-tickets use `load_key`, `list_keys`, `load_keys`,
-`answer_key_strings(exclude_case=None)`, `key_notes` and `all_key_notes`;
-all of them fail closed (a key that doesn't load raises `AnswerKeyError`).
+case, and anything in `documents/` that is not a regular file.
+
+Which caller uses which strings:
+
+- the exporter's static harness check (#25) and the public leak check (#44):
+  `answer_key_strings()`, every sensor and every secret string (the leak
+  check also uses `load_keys` for report file names and `all_key_notes`);
+- the validity classifier (#29): `other_case_sensors(case_id)`, the other
+  cases' sensors only. Secret strings are not used for validity: an agent
+  can reproduce trap wording on its own, and those runs must not be
+  discarded. A leaked key file would carry other cases' sensors.
+- the scorer and shakedown (#31, #36): `load_key(case_id)`.
+
+All loader functions (`load_key`, `list_keys`, `load_keys`,
+`answer_key_strings`, `other_case_sensors`, `key_notes`, `all_key_notes`)
+fail closed: a key that doesn't load raises `AnswerKeyError`.
 
 ## YAML subset
 
