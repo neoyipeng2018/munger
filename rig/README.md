@@ -851,20 +851,30 @@ or a JSON path such as `$.cases[1].verdict`) and never the matched text.
 Full rules in the module docstring.
 
 - **Forbidden text** (loaded fresh each call; fails closed: a key that
-  doesn't load, an unreadable case tree, notes file or run record, or a run
-  directory without `record.json` is a `LeakCheckError`): every key's
-  sensors (`sensor`) and `secret_strings` (`secret_string`); every report file
-  name and its stem (`report_name`); non-opaque case IDs and each case's
+  doesn't load, a case in `cases/SET` without a key, an unreadable case
+  tree, notes file or run record, a missing `runs/`, or a run directory
+  without `record.json` is a `LeakCheckError`): every key's sensors and
+  every report's last line (`sensor`) and `secret_strings`
+  (`secret_string`); every report file name and its stem (`report_name`); non-opaque case IDs and each case's
   `company` (`case_name`); any 8-word shingle of any report of any case
   under `cases/` at `MUNGER_CASES_REF` or at a key's `case_tree`
   (`dossier_shingle`); any line (16+ characters, 3+ words, Markdown prefix
-  dropped) or 8-word shingle of any `keys/*.md`, keyed or not (`key_notes`);
+  dropped) or 8-word shingle of any `keys/*.md` (any case of `.md`), keyed or
+  not (`key_notes`);
   and the `message` of every `activity` entry of every run record, whatever
   its action, whole or as an 8-word shingle (`hook_message`). Hook output is
   not a tool result, so #29's contamination check never sees it.
 - **Matching** ignores case and treats any whitespace run as one space; names
-  must stand alone; each text is also checked with HTML entities and
-  backslash escapes undone. JSON strings are checked after decoding.
+  must stand alone. Every string is also matched as its run of words, and
+  shingles are runs of words: letters and digits after dropping zero-width
+  and other format characters, accents and case and width (NFKC)
+  differences, so punctuation, quotes, dashes, `_`, Markdown emphasis and
+  table pipes only separate words. Each text is also checked with
+  percent-encoding, backslash escapes and HTML entities undone, and with
+  Markdown link targets and HTML tags dropped and line-break hyphenation
+  joined. JSON strings are checked after decoding, each and all joined.
+  Deliberate disguise (look-alike letters from another script, base64) is
+  out of scope.
 - **Public JSON** (`.json`): keys only from `leak.PUBLIC_JSON_KEYS` or data
   keys (opaque case IDs, positions `"1"`..`"10"`, `leak.LENGTH_BUCKETS`
   `<2k`, `2-5k`, `5-10k`); no `VERDICT_SET_KEYS` field; no verdict key or

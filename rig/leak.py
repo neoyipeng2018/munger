@@ -7,9 +7,12 @@ anything private. ``python3 -m rig leak-check <draft> [--out <file>]`` is the
 same check from the command line.
 
 **What is forbidden** (loaded fresh by :func:`load_forbidden`; it fails
-closed, raising :class:`LeakCheckError`, if anything it needs can't be read):
+closed, raising :class:`LeakCheckError`, if anything it needs can't be read,
+if a case in ``cases/SET`` has no key, or if ``runs/`` is missing):
 
-* ``sensor``: any report's sensor, from every answer key;
+* ``sensor``: any report's sensor, from every answer key, and the last line
+  (16+ characters) of every report checked for ``dossier_shingle``, so a
+  case without a key is covered too;
 * ``secret_string``: any key's ``secret_strings``;
 * ``report_name``: any report file name (``03_notes_to_the_accounts.md``) or
   its stem (``03_notes_to_the_accounts``), from every key and every case's
@@ -39,14 +42,23 @@ closed, raising :class:`LeakCheckError`, if anything it needs can't be read):
 **Matching.** Strings are matched ignoring case, with every run of
 whitespace (NBSP and line breaks included) as one space, so a re-wrapped or
 upper-cased quote is still caught. Names (``report_name``, ``case_name``)
-must stand alone: no letter or digit right before or after. Shingles are
-runs of ``\\w+`` words, ignoring case and punctuation. Each text is checked
-as written and again with HTML entities and Markdown backslash escapes
-undone (``&amp;``, ``\\_``).
+must stand alone: no letter or digit right before or after. Every string is
+also matched as its run of words, and shingles are runs of words: a word is
+a run of letters and digits after dropping invisible format characters
+(zero-width space, soft hyphen), accents, and case and width (NFKC)
+differences, so punctuation, quotes and dashes of any kind, ``_``, Markdown
+emphasis and table pipes only separate words (``03-notes-to-the-accounts``
+is the report name ``03_notes_to_the_accounts``). Each text is checked as
+written; with percent-encoding, Markdown backslash escapes and HTML entities
+undone (``%20``, ``\\_``, ``&amp;``); and each of those again with Markdown
+link targets and HTML tags dropped and a word hyphenated across a line break
+joined. Out of scope: deliberate disguise such as look-alike letters from
+another script (Cyrillic ``а``) or base64.
 
 **Public JSON** (a file whose name ends ``.json``) is parsed, every string
-in it (keys included) is checked as above after JSON decoding, and its shape
-is checked against an allowlist:
+in it (keys included) is checked as above after JSON decoding (and all of
+them again joined, so a phrase split across strings is caught at ``$``),
+and its shape is checked against an allowlist:
 
 * ``json_key``: every object key must be in ``PUBLIC_JSON_KEYS``, or be a
   data key: an opaque case ID, a report position (``"1"``..``"10"``) or a
@@ -56,7 +68,7 @@ is checked against an allowlist:
 * ``per_case_verdict``: inside a per-case entry (an object with a ``case``
   key, an entry of a ``cases`` list, or the value under an opaque case ID
   key) no key containing ``verdict`` and no verdict value (``buy``, ``pass``,
-  ``too_hard``). Per-arm aggregates (``verdict_hit_rate``) are allowed;
+  ``too_hard``, in any case or spelling such as ``Too hard``). Per-arm aggregates (``verdict_hit_rate``) are allowed;
 * ``opaque_case``: a ``case`` value, and every key of an object under
   ``cases``/``by_case``, must match ``C01``-style ``OPAQUE_CASE_RE``;
 * ``report_position``: a ``position`` (or a position data key) is an
@@ -81,7 +93,9 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
+from urllib.parse import unquote
 
 from rig import caseset, keys, paths, telemetry
 from rig.yaml_subset import YamlSubsetError, loads as yaml_loads
@@ -135,10 +149,13 @@ RULES = {
     "json_parse": "not valid JSON",
 }
 
-_WORD = re.compile(r"\w+")
+_TOKEN = re.compile(r"[^\W_]+")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 _MD_PREFIX = re.compile(r"\A\s*(?:#{1,6}|[-*+>]|\d+[.)])\s+")
 _BACKSLASH = re.compile(r"\\(.)")
+_MD_LINK_TARGET = re.compile(r"\]\([^()\s]*\)")
+_HTML_TAG = re.compile(r"<[^<>\n]{0,200}>")
+_HYPHEN_WRAP = re.compile(r"(\w)-[ \t]*\r?\n[ \t]*(\w+)")
 
 
 class LeakCheckError(Exception):
@@ -177,8 +194,18 @@ def _norm(s):
     return _normalise(s)[0].strip()
 
 
+def _fold(text):
+    """``text`` with invisible format characters (zero-width space, soft hyphen,
+    bidi marks) dropped, accents dropped, and case and width folded (NFKC)."""
+    kept = "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.combining(c) and unicodedata.category(c) != "Cf")
+    return unicodedata.normalize("NFKC", kept.casefold())
+
+
 def _words(text):
-    return _WORD.findall(text.casefold())
+    """The letter-and-digit runs of :func:`_fold`'s ``text``: punctuation, Markdown
+    marks (``*``, ``_``, backticks, table pipes) and quotes of any kind separate words."""
+    return _TOKEN.findall(_fold(text))
 
 
 def _shingles(text):
@@ -187,9 +214,16 @@ def _shingles(text):
 
 
 def _variants(text):
-    """The text as written and with HTML entities and backslash escapes undone."""
-    undone = html.unescape(_BACKSLASH.sub(r"\1", text))
-    return [text] if undone == text else [text, undone]
+    """The text as written; with percent-encoding, backslash escapes and HTML
+    entities undone; and each of those with Markdown link targets and HTML tags
+    dropped and words hyphenated across a line break joined (line count kept)."""
+    out = []
+    for v in (text, html.unescape(_BACKSLASH.sub(r"\1", unquote(text)))):
+        flat = _HTML_TAG.sub(" ", _MD_LINK_TARGET.sub("]", v))
+        for w in (v, _HYPHEN_WRAP.sub(r"\1\2\n", flat)):
+            if w not in out:
+                out.append(w)
+    return out
 
 
 def _long_enough(s):
@@ -204,6 +238,7 @@ class Forbidden:
     def __init__(self):
         self.strings = []      # (rule, normalised string, must stand alone)
         self._seen = set()
+        self.word_runs = {}    # first word -> [(rule, words)]: each string as its words
         self.shingles = {}     # rule -> set of normalised 8-word shingles
 
     def add(self, rule, s, alone=False):
@@ -211,6 +246,9 @@ class Forbidden:
         if n and (rule, n, alone) not in self._seen:
             self._seen.add((rule, n, alone))
             self.strings.append((rule, n, alone))
+            words = tuple(_words(s))
+            if words and (rule, words) not in self.word_runs.get(words[0], ()):
+                self.word_runs.setdefault(words[0], []).append((rule, words))
 
     def add_shingles(self, rule, text):
         self.shingles.setdefault(rule, set()).update(_shingles(text))
@@ -249,8 +287,12 @@ def _add_case_tree(forbidden, case_id, tree, env):
             stem = name.rsplit(".", 1)[0]
             if stem != name and any(c.isalpha() for c in stem):
                 forbidden.add("report_name", stem, alone=True)
-            forbidden.add_shingles("dossier_shingle",
-                                   _text(_git(env, "cat-file", "blob", sha), "%s:%s" % (tree, rel)))
+            text = _text(_git(env, "cat-file", "blob", sha), "%s:%s" % (tree, rel))
+            forbidden.add_shingles("dossier_shingle", text)
+            # A report's last line is its sensor (#7), keyed or not.
+            last = keys.sensor_line(text)
+            if last is not None and len(_norm(last)) >= keys.MIN_SENSOR_CHARS:
+                forbidden.add("sensor", last)
         elif rel == "case.yaml":
             what = "cases/%s/case.yaml at %s" % (case_id, tree)
             try:
@@ -279,7 +321,7 @@ def _run_messages(env):
     """Every string ``message`` in every run record's ``activity``."""
     runs = paths.runs_dir(env)
     if not runs.is_dir():
-        return []
+        raise LeakCheckError("no runs directory %s, so no hook message can be checked" % runs)
     out = []
     for run_dir in sorted(runs.iterdir()):
         if not run_dir.is_dir():
@@ -323,8 +365,12 @@ def load_forbidden(env=None):
         trees[key["case_tree"]] = case_id
     try:
         commit = caseset.resolve_ref(env)
+        unkeyed = [c for c in caseset.set_ids(env, commit) if c not in loaded]
     except caseset.CaseError as exc:
         raise LeakCheckError(str(exc))
+    if unkeyed:
+        raise LeakCheckError("case(s) %s in the case set have no answer key, so their sensors, "
+                             "secret strings and notes can't be checked" % ", ".join(unkeyed))
     rel = paths.cases_repo_path(paths.cases_dir(env), env)
     listing = _git(env, "ls-tree", "-z", "%s:%s" % (commit, rel)).decode("utf-8")
     for entry in filter(None, listing.split("\0")):
@@ -339,7 +385,7 @@ def load_forbidden(env=None):
     for tree, case_id in sorted(trees.items()):
         _add_case_tree(f, case_id, tree, env)
     kdir = paths.keys_dir(env)
-    for notes in sorted(kdir.glob("*.md")):
+    for notes in sorted(p for p in kdir.iterdir() if p.suffix.lower() == ".md"):
         try:
             text = notes.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -374,6 +420,11 @@ def _scan(text, forbidden, where):
         words = []
         for n, line in enumerate(variant.split("\n"), 1):
             words.extend((w, n) for w in _words(line))
+        bare = [w for w, _ in words]
+        for i, w in enumerate(bare):
+            for rule, run in forbidden.word_runs.get(w, ()):
+                if tuple(bare[i:i + len(run)]) == run:
+                    found.append((rule, where(words[i][1])))
         for rule, shingles in forbidden.shingles.items():
             for i in range(len(words) - SHINGLE_WORDS + 1):
                 if " ".join(w for w, _ in words[i:i + SHINGLE_WORDS]) in shingles:
@@ -413,7 +464,7 @@ def _walk(node, path, forbidden, found, per_case=False, parent_key=None):
                 found.append(("verdict_set", loc))
             elif per_case and "verdict" in k.casefold():
                 found.append(("per_case_verdict", loc))
-            elif k.isdigit():
+            elif k.isascii() and k.isdigit():
                 if not 1 <= int(k) <= MAX_POSITION:
                     found.append(("report_position", loc))
             elif k not in PUBLIC_JSON_KEYS and k not in LENGTH_BUCKETS:
@@ -431,8 +482,23 @@ def _walk(node, path, forbidden, found, per_case=False, parent_key=None):
                   per_case or parent_key in CASE_MAP_KEYS, None)
     elif isinstance(node, str):
         found.extend(_scan(node, forbidden, lambda _n: path))
-        if per_case and node in keys.VERDICTS:
+        if per_case and "_".join(_words(node)) in keys.VERDICTS:
             found.append(("per_case_verdict", path))
+
+
+def _json_strings(node):
+    """Every string in a parsed document (keys included), in document order."""
+    if isinstance(node, _Pairs):
+        for k, v in node:
+            yield k
+            for s in _json_strings(v):
+                yield s
+    elif isinstance(node, list):
+        for item in node:
+            for s in _json_strings(item):
+                yield s
+    elif isinstance(node, str):
+        yield node
 
 
 def check_text(text, forbidden, is_json=False):
@@ -449,6 +515,11 @@ def check_text(text, forbidden, is_json=False):
             found.extend(_scan(text, forbidden, lambda n: "line %d" % n))
         else:
             _walk(doc, "$", forbidden, found)
+            # A phrase split across strings (a list of fragments) is still the phrase.
+            rules = {rule for rule, _ in found}
+            joined = "\n".join(_json_strings(doc))
+            found.extend((rule, "$") for rule, _ in _scan(joined, forbidden, lambda _n: None)
+                         if rule not in rules)
     else:
         found = _scan(text, forbidden, lambda n: "line %d" % n)
     out, seen = [], set()

@@ -314,6 +314,86 @@ class JsonRules(LeakBase):
         self.assert_refused('{"schema": 1,', "json_parse", ".json")
 
 
+class DisguisedText(LeakBase):
+    """Forbidden text that is reformatted, not reworded: Unicode, Markdown, URL forms.
+    A writer (or a model drafting prose) does these by accident."""
+
+    def c01(self):
+        return self.world.cases["C01"]
+
+    def secret(self):
+        return self.c01().secret_strings[0]  # "placeholder trap phrase for C01": 5 words
+
+    def test_a_zero_width_space_inside_a_word_is_ignored(self):
+        secret = self.secret()
+        self.assert_refused("Trap: " + secret.replace("trap", "tr​ap") + "\n",
+                            "secret_string")
+
+    def test_a_soft_hyphen_inside_a_word_is_ignored(self):
+        words = PROSE.split()
+        chunk = " ".join(words[0:8]).replace("contract", "con­tract")
+        self.assert_refused(chunk + "\n", "dossier_shingle")
+
+    def test_fullwidth_letters_are_folded(self):
+        company = self.c01().company
+        wide = "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in company)
+        self.assert_refused("We studied " + wide + ".\n", "case_name")
+
+    def test_accents_are_folded(self):
+        company = self.c01().company.replace("Example", "Exámple")
+        self.assert_refused("We studied " + company + ".\n", "case_name")
+
+    def test_markdown_emphasis_inside_a_phrase_is_ignored(self):
+        secret = self.secret()
+        self.assert_refused("Trap: " + secret.replace("trap", "**trap**") + "\n", "secret_string")
+        self.assert_refused("Trap: " + secret.replace("trap", "_trap_") + "\n", "secret_string")
+        words = PROSE.split()
+        words[3] = "_%s_" % words[3]
+        self.assert_refused(" ".join(words[0:8]) + "\n", "dossier_shingle")
+
+    def test_a_markdown_link_inside_a_phrase_is_ignored(self):
+        line = "The quay guarantee lapses quietly in the third footnote."
+        linked = line.replace("guarantee lapses", "[guarantee](https://example.org/a) lapses")
+        self.assert_refused("Note: " + linked + "\n", "key_notes")
+
+    def test_table_cells_splitting_a_phrase_are_ignored(self):
+        self.assert_refused("| placeholder trap | phrase for C01 |\n", "secret_string")
+
+    def test_a_word_hyphenated_across_a_line_break_is_joined(self):
+        wrapped = HOOK_MESSAGE.replace("warehouse", "ware-\nhouse")
+        self.assert_refused("The hook said: " + wrapped + "\n", "hook_message")
+
+    def test_percent_encoding_is_undone(self):
+        secret = self.secret()
+        self.assert_refused("See https://example.org/?q=" + secret.replace(" ", "%20") + "\n",
+                            "secret_string")
+
+    def test_a_report_name_with_other_separators_or_wrapped_is_refused(self):
+        name = self.c01().reports[2][0]  # 03_notes_to_the_accounts.md
+        stem = name[:-3]
+        self.assert_refused("Skipped " + stem.replace("_", "-") + ".\n", "report_name")
+        self.assert_refused("Skipped " + stem.replace("_", " ") + ".\n", "report_name")
+        self.assert_refused("Skipped " + name.replace("_to_", "_to_\n") + "\n", "report_name")
+
+    def test_a_phrase_split_across_json_strings_is_refused(self):
+        words = PROSE.split()
+        doc = dict(CLEAN_JSON, regression_flags=[" ".join(words[0:4]), " ".join(words[4:8])])
+        self.assert_refused(json.dumps(doc), "dossier_shingle", ".json")
+
+    def test_a_per_case_verdict_in_another_case_or_spelling_is_refused(self):
+        for verdict in ("Buy", "TOO_HARD", "too hard", " pass "):
+            doc = json.loads(json.dumps(CLEAN_JSON))
+            doc["cases"][0]["outcome"] = verdict
+            with self.subTest(verdict=verdict):
+                self.assert_refused(json.dumps(doc), "per_case_verdict", ".json",
+                                    location="$.cases[0].outcome")
+
+    def test_a_non_ascii_digit_key_is_refused_not_a_crash(self):
+        doc = dict(CLEAN_JSON, by_position={"²": 1})
+        res = self.assert_refused(json.dumps(doc), "json_key", ".json")
+        self.assertNotIn("Traceback", res.stderr)
+
+
 class FailsClosed(unittest.TestCase):
     def setUp(self):
         self._tmp = support.TempDir()
@@ -373,6 +453,43 @@ class FailsClosed(unittest.TestCase):
         res = self.publish()
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("dossier_shingle", res.stderr)
+
+    def test_a_case_in_the_set_without_a_key_refuses(self):
+        # Its sensors, secret strings and notes would silently go unchecked.
+        (self.world.private / "keys" / "C02.yaml").unlink()
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertFalse(self.out.exists())
+        self.assertIn("rig leak-check: cannot check", res.stderr)
+
+    def test_a_missing_runs_directory_refuses(self):
+        (self.world.private / "runs").rmdir()
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertFalse(self.out.exists())
+        self.assertIn("rig leak-check: cannot check", res.stderr)
+
+    def test_a_notes_file_with_an_upper_case_suffix_is_read(self):
+        line = "The mill annex lease is the liability nobody reads about."
+        (self.world.private / "keys" / "C01-extra.MD").write_text(line + "\n", encoding="utf-8")
+        self.draft.write_text("Note: " + line + "\n", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("key_notes", res.stderr)
+
+    def test_a_short_sensor_of_a_case_without_a_key_is_refused(self):
+        # Fewer than 8 words, so only the last line itself, not a shingle, can catch it.
+        case = support.SyntheticCase("C03", sensors=["Sealed by the clerk, C03."], hiding_index=1)
+        for rel, text in case.files().items():
+            p = self.world.cases_repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        support.git(self.world.cases_repo, "add", "-A", env=self.env)
+        support.git(self.world.cases_repo, "commit", "-q", "-m", "c03", env=self.env)
+        self.draft.write_text("It ended: sealed by the clerk, C03.\n", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("sensor", res.stderr)
 
     def test_a_record_without_activity_falls_back_to_its_transcript(self):
         run = self.world.private / "runs" / "r20260101T000000Z-0000000e"
