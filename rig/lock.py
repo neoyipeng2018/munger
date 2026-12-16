@@ -32,9 +32,14 @@ repo (or with ``--repo``), lock ``experiments/<exp>/PREREG.md`` or
 
 ``run_lock_hashes(experiment, arm, repo, env, commit)`` is the runner's
 gate (#20 stories 4-6); ``commit`` is the run's harness commit. With
-``experiment=None`` (``rig run``, shakedown, selftest) nothing is gated and
+``experiment=None`` (``rig run``, selftest) nothing is gated and
 every value is ``None`` (an ``arm`` without an experiment is refused: it
-would skip the gate). Otherwise ``arm`` must be ``baseline`` or
+would skip the gate). ``experiment="shakedown"`` (:data:`SHAKEDOWN`, ``rig
+shakedown``, #36) is not gated either, but only as a plain-``main`` run: no
+``arm``, and ``commit`` must be on the pushed ``main``,
+``refs/remotes/origin/main`` (that commit or an ancestor; a local check, no
+network), not merely on a local ``main``, so no shakedown record carries an
+addition's harness. Otherwise ``arm`` must be ``baseline`` or
 ``treatment``; a lock is **in force** when the ledger holds it, and then
 both the working-copy file and the file at ``refs/heads/<branch>`` (a local
 check: no network) must match its sha256. A baseline needs the PREREG lock
@@ -82,6 +87,9 @@ BASELINE_BRANCH = "main"  # experiment.BASELINE_BRANCH; this module imports only
 # the lock command; the run gate only needs a safe folder name.
 EXPERIMENT_RE = re.compile(r"\A\d{3}-[a-z0-9][a-z0-9-]*\Z")
 RUN_LINE = "Run line"
+# The experiment label of rig shakedown's runs (#36): never NNN-<slug>, so it
+# can't collide with a real experiment, and ungated (plain main, no arm).
+SHAKEDOWN = "shakedown"
 
 
 class LockError(Exception):
@@ -421,6 +429,22 @@ def run_lock_hashes(experiment, arm, repo, env=None, commit=None):
             raise LockError("arm %r needs an experiment: an arm's runs are gated by its locks"
                             % (arm,))
         return {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
+    if experiment == SHAKEDOWN:
+        if arm is not None:
+            raise LockError("a %s run has no arm, got %r" % (SHAKEDOWN, arm))
+        if not isinstance(commit, str) or not commit:
+            raise LockError("a %s run needs its harness commit, got %r" % (SHAKEDOWN, commit))
+        git_env = dict(os.environ if env is None else env)
+        # The pushed main (the remote-tracking ref, a local check: no
+        # network), not refs/heads/main: a local main can hold anything, an
+        # addition merged locally included.
+        pushed = "refs/remotes/%s/%s" % (REMOTE, BASELINE_BRANCH)
+        if _is_ancestor(repo, commit, pushed, git_env) != 0:
+            raise LockError("a %s run must use %s's harness as pushed; %s is not on %s/%s "
+                            "(git push %s %s, or check out what %s/%s holds)"
+                            % (SHAKEDOWN, BASELINE_BRANCH, commit, REMOTE, BASELINE_BRANCH,
+                               REMOTE, BASELINE_BRANCH, REMOTE, BASELINE_BRANCH))
+        return {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
     _check_experiment(experiment)
     if arm not in ARMS:
         raise LockError("arm must be one of %s for an experiment run, got %r"
@@ -464,7 +488,7 @@ def run_lock_hashes(experiment, arm, repo, env=None, commit=None):
 def check_case_set_version(experiment, case_set_version, env=None):
     """Refuse an experiment run whose case-set version (the runner's, at the
     pinned case commit) is not the one PREREG pre-registered."""
-    if experiment is None:
+    if experiment is None or experiment == SHAKEDOWN:
         return
     entry = _entry(read_ledger(env), experiment, "prereg")
     locked = None if entry is None else entry.get("case_set_version")

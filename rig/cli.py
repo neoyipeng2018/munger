@@ -21,9 +21,9 @@ EXIT_NOT_IMPLEMENTED = 3
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
 # score (#31, rig/score.py); run (#26, rig/runner.py); lock (#40, rig/lock.py);
-# selftest (#34, rig/selftest.py); leak-check (#44, rig/leak.py).
+# selftest (#34, rig/selftest.py); leak-check (#44, rig/leak.py);
+# shakedown (#36, rig/shakedown.py).
 STUBS = (
-    ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
     ("run-arm", "run an experiment arm (baseline or treatment)", "#41"),
 )
 
@@ -183,6 +183,27 @@ def cmd_selftest(args):
     return selftest.run(args)
 
 
+def _configure_shakedown(parser):
+    # rig/shakedown.py imports the run path (RUNNER_FILES modules): imported
+    # when needed, as in cmd_export. Its options mirror rig run's.
+    parser.add_argument("case", help="case ID (cases/<case>/ in the case repo, keys/<case>.yaml)")
+    parser.add_argument("--repo", default=None,
+                        help="the public repo whose main is the harness (default: the git repo "
+                             "of the current folder)")
+    parser.add_argument("--timeout", type=_positive_seconds, default=None,
+                        help="kill a run's claude after this many seconds (default: "
+                             "rig/runner.py's RUN_TIMEOUT_SECONDS, an hour)")
+    parser.add_argument("--stall-seconds", type=_positive_seconds, default=None,
+                        help="kill a run's claude once no stream event has arrived for this "
+                             "many seconds (default: rig/runner.py's STALL_MINUTES, 10 minutes)")
+
+
+def cmd_shakedown(args):
+    """3 plain-main runs of a candidate case, then ADMIT/REJECT (rig/shakedown.py)."""
+    from rig import shakedown
+    return shakedown.run(args)
+
+
 def _configure_lock(parser):
     # rig/lock.py is a RUNNER_FILES module: imported when needed, as in cmd_export.
     parser.add_argument("kind", choices=("freeze", "prereg"), help="which file to lock")
@@ -269,6 +290,11 @@ def build_parser():
     p.add_argument("--keep-decoys", action="store_true",
                    help="leave the decoy folder in the home folder for inspection")
     p.set_defaults(func=cmd_selftest)
+    p = sub.add_parser("shakedown", help="run a candidate case 3 times on plain main (re-running "
+                                         "discarded runs) and print its read table and ADMIT "
+                                         "or REJECT")
+    _configure_shakedown(p)
+    p.set_defaults(func=cmd_shakedown)
     p = sub.add_parser("score", help="score a run's read coverage from its transcript (JSON on stdout)")
     score.configure(p)
     p.set_defaults(func=score.run)
