@@ -53,10 +53,10 @@ function takes an optional `env` mapping; an explicit `env` without `HOME`
 raises instead of falling back to the real home directory.
 
 The strings an exported harness file must never contain because they name a
-root (`munger-private`, `$HOME`, `~/`, the absolute home path, the resolved
-private root) also live in `rig/paths.py`: `paths.forbidden_harness_strings(env)`.
+root (`munger-private`, `$HOME`, `${HOME}`, `~/`, the absolute home path, the
+resolved private root) also live in `rig/paths.py`: `paths.forbidden_harness_strings(env)`.
 The exporter's static harness check (#25) imports them from there rather than
-spelling them; it adds the repo path and the answer-key strings itself.
+spelling them; it adds the repo paths and the answer-key strings itself.
 
 ## RUNNER_VERSION
 
@@ -165,6 +165,44 @@ Which caller uses which strings:
 All loader functions (`load_key`, `list_keys`, `load_keys`,
 `answer_key_strings`, `other_case_sensors`, `key_notes`, `all_key_notes`)
 fail closed: a key that doesn't load raises `AnswerKeyError`.
+
+## Exporter (`rig export <case> --sha <commit>`)
+
+`rig/export.py` (#25, a `RUNNER_FILES` module) builds the folder a run's agent
+sees and prints its path: `$MUNGER_EXPORT_ROOT/<16 random hex>/`, holding
+exactly the public repo's `.claude/`, `CLAUDE.md` and `AGENTS.md` at the commit
+(`git archive`, any may be absent), the case's `TASK.md` and `documents/` at
+one case commit, and an empty `out/`. The public repo is `--repo` or the git
+repo of the current folder.
+
+- **Read-only.** `chmod -R a-w` on `.claude/`, `CLAUDE.md`, `AGENTS.md`,
+  `TASK.md` and `documents/`, and on the export folder itself (so nothing,
+  such as a new `.claude/settings.json`, can be added beside them). Only
+  `out/` is writable.
+- **Manifest.** `<hex>.export-manifest.json`, written read-only *beside* the
+  export (never inside it): sha256 of every exported file, the harness files
+  and their hashes, the read-only paths, the harness commit, and the case ID,
+  commit and tree. The runner copies it into the run record as
+  `export-manifest.json`.
+- **One case commit.** `MUNGER_CASES` must be the case repo's root. The case
+  commit is `case_commit=` or `caseset.resolve_ref()` resolved once; it is
+  used for every read and recorded in the manifest and the result.
+- **Refusals** (exit 1; the partial export is deleted): an unknown case or
+  commit; a symlink or submodule anywhere in the case folder or the harness;
+  anything outside the allowed set, in particular any `experiments` path
+  component; and the **static harness check**: a harness file containing a
+  `paths.forbidden_harness_strings` string (rule `root`), the public repo's
+  path (`repo_path`), the case repo's path (`case_repo_path`) or any
+  `keys.answer_key_strings()` string (`answer_key`; fails closed). Each
+  violation names the file and the rule.
+- **In-process API** (runner #26, run record #27):
+  `export.export(case_id, sha, env=None, case_commit=None, repo=None)` returns
+  an `ExportResult` (`path`, `manifest_path`, `manifest`, `case_id`,
+  `case_commit`, `case_tree`, `harness_commit`) or raises `ExportError`
+  (`violations` lists the static check's). `export.remove_export(path_or_result,
+  env=None)` deletes an export and its manifest despite the read-only modes;
+  it refuses anything that is not a real `<16 hex>` folder directly under the
+  export root.
 
 ## Case check (`rig check <case>`)
 

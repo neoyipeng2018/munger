@@ -118,13 +118,14 @@ def forbidden_harness_strings(env=None):
 
     Hooks run outside the sandbox, so a harness that names the private root
     or the home directory could reach them. Kept here so the exporter never
-    spells a root itself: the literal ``munger-private``, ``$HOME``, ``~/``,
-    the absolute home path and the resolved private root. Answer-key strings
-    come from the key loader; the repo path from the exporter.
+    spells a root itself: the literal ``munger-private``, ``$HOME`` and
+    ``${HOME}``, ``~/``, the absolute home path and the resolved private root.
+    Answer-key strings come from the key loader; the repo paths from the
+    exporter.
     """
     home = os.path.abspath(_home(env))
     out = []
-    for s in ("munger-private", "$HOME", "~/", home, str(private_root(env))):
+    for s in ("munger-private", "$HOME", "${HOME}", "~/", home, str(private_root(env))):
         if s not in out:
             out.append(s)
     return out

@@ -118,7 +118,7 @@ class ForbiddenHarnessStrings(unittest.TestCase):
         from rig import paths
         env = {"HOME": "/Users/someone", "MUNGER_PRIVATE": "/elsewhere/priv"}
         got = paths.forbidden_harness_strings(env)
-        for s in ("munger-private", "$HOME", "~/", "/Users/someone", "/elsewhere/priv"):
+        for s in ("munger-private", "$HOME", "${HOME}", "~/", "/Users/someone", "/elsewhere/priv"):
             self.assertIn(s, got)
         self.assertEqual(len(got), len(set(got)))
 
