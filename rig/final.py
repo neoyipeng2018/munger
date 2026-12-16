@@ -100,7 +100,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from rig import experiment, paths, report, rule, stats
+from rig import accounting, experiment, paths, report, rule, stats
 
 STAGE = "final"
 ARMS = ("baseline", "treatment")
@@ -543,6 +543,7 @@ def compute(name, repo, env=None):
         "treatment_run_ids": [g["treatment"][(c, k)] for c in cases for k in range(1, runs + 1)],
         "keys": {c: g["checker"].key(c) for c in cases},
         "records": records, "scored": scored, "private_results": results,
+        "accounting": accounting.account(name, g, schedule, state, resets, env),
     }
 
 
@@ -685,6 +686,8 @@ RESULT_SECTIONS = (
     ("cases", render_cases),
     ("regression-veto", render_veto),
     ("variance", render_variance),
+    ("run-accounting", accounting.render_accounting),
+    ("harness-coverage", accounting.render_coverage),
 )
 
 
@@ -748,6 +751,8 @@ def public_results(result):
         ("baseline_run_ids", [r["run_id"] for r in result["baseline_runs"]]),
         ("treatment_run_ids", list(result["treatment_run_ids"])),
         ("confirmation_run_ids", conf),
+        ("run_accounting", accounting.public_accounting(result)),
+        ("harness_coverage", accounting.coverage_line(result)),
     ])
 
 
@@ -851,4 +856,5 @@ def run_final(name, repo=None, env=None, out=sys.stdout):
           % (result["outcome"], _lift_points(result["lift"]),
              _interval_text(result["interval"]), result["p"], len(result["cases"]),
              result_path, json_path), file=out)
+    print("HARNESS_COVERAGE.md Result column: %s" % accounting.coverage_line(result), file=out)
     return 0

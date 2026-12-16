@@ -141,6 +141,10 @@ PUBLIC_JSON_KEYS = frozenset({
     # per-case table (opaque IDs only) and arms
     "cases", "by_case", "case", "baseline_mean", "treatment_mean", "difference",
     "arms", "baseline", "treatment", "runs", "used", "reused", "discarded",
+    # run accounting and the HARNESS_COVERAGE.md line (#48; rig/accounting.py)
+    "run_accounting", "confirmation", "retired", "discarded_runs", "reused_runs",
+    "reuse_misses", "run_id", "arm", "run_number", "disposition", "failed_checks",
+    "replaced_by", "retired_by_reset", "source_run_number", "differs", "harness_coverage",
     # diagnostics (#49): per arm, reports only by position and length bucket
     "full_read_rate", "mean_line_share", "verdict_hit_rate", "verdict_missing",
     "verdict_invalid", "skips", "by_position", "by_length_bucket", "position",

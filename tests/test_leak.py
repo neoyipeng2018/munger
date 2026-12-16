@@ -92,6 +92,31 @@ FINAL_JSON = dict(CLEAN_JSON, **{
 })
 
 
+# The run accounting and HARNESS_COVERAGE.md line final adds (#48).
+ACCOUNTING_JSON = dict(FINAL_JSON, **{
+    "run_accounting": {
+        "arms": {"baseline": {"used": 1, "reused": 1, "confirmation": 0, "discarded": 1,
+                              "retired": 0, "resets": 0, "runs": 3},
+                 "treatment": {"used": 2, "reused": 0, "confirmation": 0, "discarded": 0,
+                               "retired": 3, "resets": 1, "runs": 5}},
+        "discarded_runs": [{"run_id": "r20260101T000000Z-0000000e", "arm": "baseline",
+                            "case": "C01", "run_number": 1, "disposition": "infra_failed",
+                            "failed_checks": ["init_event", "result_event"],
+                            "replaced_by": "r20260101T000000Z-0000000f",
+                            "retired_by_reset": False}],
+        "reused_runs": [{"run_id": "r20260101T000000Z-00000010", "case": "C02",
+                         "run_number": 1, "experiment": "000-earlier",
+                         "source_run_number": 2}],
+        "reuse_misses": [{"run_id": "r20260101T000000Z-00000011", "case": "C02",
+                          "experiment": "000-earlier", "run_number": 1,
+                          "differs": ["harness_hash", "case_tree"]}],
+    },
+    "harness_coverage": "**Win**: +7.2 points of read coverage (90% interval 3.1 to 11.0 "
+                        "points), p = 0.012, n = 12 cases x 5 runs per arm "
+                        "([001-read-before-stop](experiments/001-read-before-stop/RESULT.md))",
+})
+
+
 def c01_with_prose():
     case = support.SyntheticCase("C01")
     name, body, sensor = case.reports[0]
@@ -194,6 +219,23 @@ class CleanFiles(LeakBase):
         doc["regression"]["regression_flags"][0]["report"] = "first"
         self.assert_refused(json.dumps(doc), "json_key", ".json",
                             location="$.regression.regression_flags[0].report")
+
+    def test_the_run_accounting_keys_are_public(self):
+        # #48's run accounting (counts per arm; discarded, reused and missed
+        # runs by run ID and opaque case ID) and the HARNESS_COVERAGE.md line.
+        self.assert_clean(json.dumps(ACCOUNTING_JSON, indent=2, sort_keys=True) + "\n", ".json")
+        for key in ("run_accounting", "discarded_runs", "reused_runs", "reuse_misses",
+                    "replaced_by", "failed_checks", "differs", "harness_coverage"):
+            with self.subTest(key=key):
+                self.assertIn(key, leak.PUBLIC_JSON_KEYS)
+        doc = json.loads(json.dumps(ACCOUNTING_JSON))
+        doc["run_accounting"]["reuse_misses"][0]["case"] = "first"
+        self.assert_refused(json.dumps(doc), "opaque_case", ".json",
+                            location="$.run_accounting.reuse_misses[0].case")
+        doc = json.loads(json.dumps(ACCOUNTING_JSON))
+        doc["run_accounting"]["reason"] = "outage"
+        self.assert_refused(json.dumps(doc), "json_key", ".json",
+                            location="$.run_accounting.reason")
 
     def test_without_out_it_only_checks(self):
         draft = self.tmp / "check-only.md"

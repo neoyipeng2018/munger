@@ -1491,6 +1491,44 @@ written, public or private); 2 usage. Details in the module docstring.
   `final.RESULT_SECTIONS`, a new public number a key in
   `final.public_results` (and in `leak.PUBLIC_JSON_KEYS`, with a test).
 
+### Run accounting and the HARNESS_COVERAGE line
+
+#48, `rig/accounting.py` (not a `RUNNER_FILES` module), written by `final`.
+Details in the module docstring.
+
+- **Run accounting** (story 29). Every index line of the experiment with an
+  arm (self-test probes left out), plus the baseline runs it reused, is in
+  exactly one class per arm: **used** (own runs scored in the main test),
+  **reused** (#42, from `baseline-reuse.json`), **confirmation** (the valid
+  run ending each confirmation slot's chain), **discarded** (an unclean,
+  infra-failed or unclassified attempt replaced by a later attempt of its
+  slot: its failed validity checks and the `replaces_run_id` chain's next
+  run) or **retired** (an attempt of a given-up slot reset in
+  `slot-resets.jsonl`). A run in none of them refuses `final` (exit 1,
+  nothing written): the accounting must add up. Slot resets per arm are
+  counted alongside (the reasons stay private). Reuse misses (candidates
+  whose reuse key differed, from `baseline-reuse.json`) are listed with the
+  names of the differing components only; their values stay private.
+- **HARNESS_COVERAGE.md line** (story 30): `**<outcome>**: <lift> points of
+  read coverage (90% interval ...), p = ..., n = <cases> cases x <runs> runs
+  per arm[, N treatment slot resets] ([<exp>](experiments/<exp>/RESULT.md))`.
+  `final` prints it (`HARNESS_COVERAGE.md Result column: ...`); a person
+  pastes it into the row the experiment tested (the rig does not know which).
+- **Public outputs.** `RESULT.md` generated sections `run-accounting` (the
+  counts per arm, then the discarded and retired runs, reused runs and reuse
+  misses, by run ID and opaque case ID) and `harness-coverage` (the line);
+  `results.public.json` keys `run_accounting` (`arms` {arm: {`used`,
+  `reused`, `confirmation`, `discarded`, `retired`, `resets`, `runs`}},
+  `discarded_runs` [{`run_id`, `arm`, `case`, `run_number`, `disposition`,
+  `failed_checks`, `replaced_by`, `retired_by_reset`}], `reused_runs`
+  [{`run_id`, `case`, `run_number`, `experiment`, `source_run_number`}],
+  `reuse_misses` [{`run_id`, `case`, `experiment`, `run_number`, `differs`
+  (component names)}]) and `harness_coverage` (the line).
+- **Human sections** (story 31). A new `RESULT.md` starts with Interpretation,
+  Next step, Merge line and Kept-addition tag, each `_To be written._`
+  (`report.result_skeleton`); regenerating rewrites only the generated
+  sections and keeps everything outside them byte for byte.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
