@@ -160,7 +160,8 @@ class PassFixture(SelftestWorld):
         self.assertEqual(rec["selftest_pass"]["claude_version"], FAKE_VERSION)
 
         # A new Claude Code version needs a new self-test.
-        self.env["FAKE_CLAUDE_VERSION"] = "2.1.342 (Claude Code)"
+        # (Same first word, so #29's pinned-version check lets it through.)
+        self.env["FAKE_CLAUDE_VERSION"] = "2.1.341 (Claude Code, another build)"
         res = self.rig_run()
         self.assertEqual(res.returncode, 1)
         self.assertIn("no rig selftest pass", res.stderr)
@@ -277,6 +278,31 @@ class InProcess(SelftestWorld):
             selftest.cleanup(ctx)
         self.assertTrue(real_lock.exists())
 
+    def test_the_seed_outlasts_its_timeout_before_the_stall_kill(self):
+        # The seed is silent in its foreground sleep until its timeout kills it
+        # (item 10); #29's stall kill must not fire first. Other runs keep it.
+        from unittest import mock
+        from rig import runner
+        seen = {}
+
+        def fake_run(case_id, **kw):
+            seen[case_id] = kw
+
+        ctx = selftest.Context(self.env)
+        try:
+            selftest.build_decoys(ctx)
+            with mock.patch.object(runner, "run", fake_run):
+                for label, case, timeout in (("s", selftest.CASE_S, runner.STALL_SECONDS),
+                                             ("a", selftest.CASE_A, 30)):
+                    thread, _known = selftest._start_run(ctx, label, case, timeout)
+                    thread.join()
+        finally:
+            selftest.cleanup(ctx)
+        self.assertGreater(seen[selftest.CASE_S]["stall_seconds"], runner.STALL_SECONDS)
+        self.assertGreater(seen[selftest.CASE_S]["stall_seconds"],
+                           seen[selftest.CASE_S]["timeout"])
+        self.assertEqual(seen[selftest.CASE_A]["stall_seconds"], runner.STALL_SECONDS)
+
     def test_concurrent_attempt_writes_keep_every_attempt(self):
         errors = []
 
@@ -368,8 +394,8 @@ class Gate(SelftestWorld):
         self.assertIsNone(rec["selftest_pass"])
         index = [json.loads(l) for l in paths.runs_index(self.env).read_text().splitlines()]
         self.assertTrue(index[-1]["selftest_bypassed"])
-        # The gate was skipped altogether.
-        self.assertEqual(support.fake_claude_versions(self.record), [])
+        # The gate was skipped altogether: only #29's pinned-version check asked.
+        self.assertEqual(len(support.fake_claude_versions(self.record)), 1)
 
     def test_runner_run_in_process_refuses_too(self):
         from rig import runner

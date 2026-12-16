@@ -67,9 +67,11 @@ spelling them; it adds the repo paths and the answer-key strings itself.
 `RUNNER_VERSION` is the sha256 over the rig files that decide how a run
 executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
 `rig/runline.py` (run-line constants), `rig/collect.py` (collection and
-the run record, #27), `rig/validity.py` (validity), `rig/lock.py` (the PREREG/FREEZE gate,
-#40), and the
-modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
+the run record, #27), `rig/telemetry.py` (the record's telemetry and
+activity list, #28), `rig/validity.py` (validity, #29), `rig/lock.py` (the
+PREREG/FREEZE gate, #40), and the
+modules they import: `rig/verdict.py` (the verdict parser, for validity's
+`no_verdict` flag), `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
 reader), `rig/keys.py` (answer-key loader, #22) and `rig/caseset.py` (case
 tree hash and case-set version, #23: the runner records both, and the key
 loader checks `case_tree` with `case_tree_hash`). The one exception is
@@ -196,8 +198,9 @@ repo of the current folder.
   list the export root but the sandbox denies reads under the private root
   (`/Users`). Nothing but the `<hex>` folder is written under the export
   root. It holds the sha256 of every exported file, the harness files
-  and their hashes, the read-only paths, the harness commit, and the case ID,
-  commit and tree. The runner copies it into the run record as
+  and their hashes, the read-only paths, every path's mode and file flags
+  (`modes`, `flags`: `{relative path: value}`, `.` for the export folder),
+  the harness commit, and the case ID, commit and tree. The runner copies it into the run record as
   `export-manifest.json`.
 - **One case commit.** `MUNGER_CASES` must be the case repo's root. The case
   commit is `case_commit=` or `caseset.resolve_ref()` resolved once; it is
@@ -299,11 +302,14 @@ repo of the current folder.
   deny), and (created `0755` if missing) must be a real folder, with no symlink on its path, owned by
   the user and not writable by group or others; and no folder from the
   export root up to `/` may hold a `CLAUDE.md`, `CLAUDE.local.md` or
-  `.claude` (Claude Code loads parent folders' `CLAUDE.md`). Then the
-  **self-test gate** (#34, story 48): the latest `rig selftest` attempt in
-  `$MUNGER_PRIVATE/selftest.json` for this RUNNER_VERSION and this
-  `claude --version` must have passed (*Self-test* below). Then the case is
-  exported (`export.export`; its refusals apply).
+  `.claude` (Claude Code loads parent folders' `CLAUDE.md`); and `claude
+  --version` must report `runline.CLAUDE_CODE_VERSION` (#29: any other
+  version, e.g. after an auto-update, would make every run unclean on
+  `init_claude_code_version`, so it is refused before it is paid for).
+  Then the **self-test gate** (#34, story 48): the latest `rig selftest`
+  attempt in `$MUNGER_PRIVATE/selftest.json` for this RUNNER_VERSION and
+  that `claude --version` output must have passed (*Self-test* below).
+  Then the case is exported (`export.export`; its refusals apply).
 - **Run directory**: `$MUNGER_PRIVATE/runs/<run_id>/`, `run_id =
   r<UTC yyyymmddTHHMMSSZ>-<8 hex>`. stdout goes to `transcript.jsonl`,
   stderr to `stderr.log`. `record.json` is written before `claude` starts
@@ -311,9 +317,11 @@ repo of the current folder.
   run directory is made, the case tree hash, case-set version, harness
   hash and RUNNER_VERSION are computed; a failure there is a refusal.
 - **Ending.** After `claude` exits, is killed, or can't start, the run is
-  collected and cleaned up (*Run record*). `rig run` prints the run
-  directory. It exits 1 if `claude` exited non-zero or ran past `--timeout`
-  seconds (default 3600; the whole process group is killed), or if any
+  collected, cleaned up (*Run record*) and classified (*Validity*). `rig run` prints the run
+  directory. It exits 1 if `claude` exited non-zero, ran past `--timeout`
+  seconds (default 3600; the whole process group is killed) or stalled (no
+  stream event for `--stall-seconds`, default `STALL_MINUTES` = 10
+  minutes; killed the same way), or if any
   collection step failed (`rig run: collection failed: ...`). Leftover
   processes in the group are killed either way.
 - **In-process API**: `runner.run(case_id, branch=None, repo=None, env=None,
@@ -323,7 +331,8 @@ repo of the current folder.
   `arm` and `run_number` are recorded as given, for #41; `selftest_probe`
   is for `rig/selftest.py` only, see *Self-test*) returns a `RunResult` (`run_id`,
   `run_dir`, `export` (deleted by then), `session_id`, `exit_code`,
-  `timed_out`, `errors`: collection failures) or raises `RunError` /
+  `timed_out`, `errors`: collection failures, `stalled`, `disposition`,
+  `failed_checks`; keyword-only `stall_seconds`) or raises `RunError` /
   `export.ExportError`. `paths.claude_project_dir(export)` is where Claude
   Code persists the run's session.
 
@@ -585,10 +594,16 @@ silently):
    symlink followed), then modes, then deletes, and raises if anything is
    left. Skipped (an error) if the answer or the addition log could not be
    copied: the export holds the only copy;
-7. `record.json` is completed from the transcript, and one line is appended
+7. `record.json` is completed from the transcript (telemetry and activity:
+   *Telemetry and activity* below), and one line is appended
    to `runs/index.jsonl` (locked append). The line is appended even if
    `record.json` cannot be written (that is a `record:` error), so the run
-   directory is always findable.
+   directory is always findable;
+8. the run is classified (#29, *Validity*): `record.json` is written again
+   with `validity` and `disposition`, and a second index line is appended.
+
+Before step 1 the runner reads the export's state (`export.export_state`)
+for the integrity checks, since collection deletes the export.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
 written), `export-manifest.json`, `addition-log.jsonl` (if written),
@@ -625,14 +640,84 @@ and the index line, and is recorded in `error`.
 | `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
 | `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
-| `validity`, `disposition` | `null`: #29 |
-| `telemetry`, `activity` | `null`: #30 |
+| `stall_seconds`, `stalled` | the stall threshold in force (`runner.STALL_MINUTES` × 60 unless `--stall-seconds`) and whether the run was killed for a stall (#29) |
+| `validity`, `disposition` | #29 (*Validity* below): `{schema, checks, flags, classified_at}` and `valid` / `unclean` / `infra_failed` (`null` only if the classifier itself failed, a `validity:` collection error) |
+| `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
 | `lock_hashes` | `{prereg_sha256, freeze_sha256, baseline_commit}`: the hashes in force and the PREREG's baseline commit (#40, *Pre-registration locks*); each `null` when not in force, all for a run with no experiment |
 | `selftest_bypassed`, `selftest_probe`, `selftest_pass` | the self-test gate (#34): made under the test-only `RIG_SELFTEST_BYPASS` (the reporter must refuse it); a `rig selftest` probe run; the pass the gate accepted (`null` if bypassed or a probe) |
 
 **No scores.** Nothing in the record or the index is a score, coverage
 or verdict; the scorer recomputes them from the transcript (a test checks
 every key).
+
+### Telemetry and activity
+
+#28, `rig/telemetry.py` (a `RUNNER_FILES` module; its docstring has the
+details and the real stream-json shapes they rest on). `telemetry.parse(run_dir)`
+returns both; nothing in it knows which addition a branch carries.
+
+**`telemetry`**:
+
+| Field | What |
+|---|---|
+| `results`, `turns` | number of `result` events; `num_turns` summed over all of them |
+| `models` | `{model: {input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd}}` from the **last** result's cumulative `modelUsage` (subagents included) |
+| `total_cost_usd` | the last result's |
+| `wall_seconds` | first to last event timestamp in the transcript (the runner's own clock is the top-level `wall_seconds`) |
+| `tool_calls` | `{tool: count}`, subagents' included; `Agent` (what the model calls) counts as `Task` (the name in `--tools` and `system/init`) |
+| `permission_denials` | `[{tool_use_id, tool_name, reason, in_subagent}]`, each denied call once, from the results' `permission_denials`, `system/permission_denied` events and `tool_result_meta` rejects (file-tool denials have no system event) |
+| `subagents_started`, `skills_invoked` | distinct `task_id`s of `system/task_started` events with `task_type` `local_agent` (if the stream has none: `Task`/`Agent` calls neither denied nor answered with an error); `{skill: count}` of `Skill` calls not denied |
+| `served_effort` | distinct `effort` values on the persisted session's assistant entries (`session/`, subagents' included), or `null`. The stream-json carries no effort (`system/init` has only `per_turn_effort_active`); the session records the effort Claude Code **sent** with each request. No API response echoes it, so this is the effort applied per request, not a server confirmation |
+| `warnings` | cross-check mismatches, one message each: the last result's `usage` input and cache tokens against their sum over the main agent's streamed messages (each `message.id` once); `total_cost_usd` against the sum of `modelUsage` `costUSD`; a served model missing from `modelUsage`; no `result` event; a malformed addition-log line; an activity `message` cut to 4096 characters |
+
+Not cross-checked: `output_tokens` (an assistant event's is a snapshot taken
+mid-message, far below the final count) and subagent tokens (a subagent's
+last message is not streamed), both seen in real 2.1.341 transcripts.
+
+**`activity`**: one entry per firing, stream entries in stream order, then
+the addition log's: `{ts, mechanism, event, action, items, turn_index,
+source, message}`.
+
+- From the stream: hook firings (`system/hook_started` + `hook_response`,
+  present only with `--include-hook-events`; `mechanism` `hook`, `event`
+  the hook event, `items` `[]`), `Skill` calls (`skill`, `Skill`, the
+  skill's name) and `Task`/`Agent` calls (`subagent`, `Task`, the subagent
+  type).
+- `action`: a hook's follows Claude Code's hook protocol, read from its
+  stdout: exit 2 → `deny` (PreToolUse, PermissionRequest) or `block`;
+  another failure or a cancelled hook → `error`; JSON `permissionDecision`
+  / `decision.behavior` → `deny`/`allow`; `decision: block` or `continue:
+  false` → `block`; `additionalContext` (or plain stdout for SessionStart
+  and UserPromptSubmit) → `context`; otherwise `allow`. A hook that started
+  and never answered (still running when the run ended) is `no_response`.
+  A skill or subagent call is `context` once its result is back, `deny` if
+  denied, `tool_error` if its result was an error, `no_response` if it
+  never answered.
+- **`error` means the addition failed**: only hook entries and addition-log
+  lines carry it (#29's `addition_error` is any entry with `error`). A
+  skill or subagent call is the agent's own tool call, so its failure is
+  `tool_error`, never `error`.
+- `message`: what a hook told the model: its JSON `reason`,
+  `hookSpecificOutput.permissionDecisionReason` or `stopReason`, or its
+  stderr on exit 2 (#44's leak check reads it); an addition-log line's own
+  `message` (a string); otherwise `null`, and always for skill and subagent
+  calls. Cut to 4096 characters, with a `warnings` line saying so.
+- A hook event without a `hook_id` pairs with the oldest unanswered
+  id-less `hook_started` of the same hook, so one firing is one entry.
+- `turn_index`: main-agent API messages begun when it fired (0 before the
+  first). `ts`: the event's `timestamp`/`written_at`, as written.
+- `source`: `stream` or `addition_log`, so a hook's firing and the line it
+  logged are not counted twice.
+
+**Addition log.** An addition may append JSON lines to `$RIG_ADDITION_LOG`
+(collection copies it to `addition-log.jsonl`), each with any of `ts`,
+`mechanism`, `event`, `action`, `items`, `turn_index`, `message`. Each becomes an
+`activity` entry as written; missing fields are `null` (`items` `[]`,
+`mechanism` `hook`: only a hook runs outside the sandbox, where the log
+is). A line that is not a JSON object, a mechanism outside
+`hook`/`skill`/`subagent`, an action outside a hook's five
+(`block`/`allow`/`deny`/`context`/`error`), non-list `items` or a
+non-string `message` adds a warning.
 
 **`runs/index.jsonl`**: one line per run with `run_id`, `experiment`,
 `arm`, `run_number`, `replaces_run_id`, `case_id`, `case_tree`,
@@ -643,6 +728,74 @@ every key).
 `record.json`) and `collection_ok` (true if `collection.errors` is empty,
 a failed `record.json` write included): the baseline-reuse key and enough
 to query on.
+
+The index is append-only. A run's first line is written at collection, with
+`disposition` `null`; once the run is classified (#29) a **second** line
+for the same `run_id` follows, with every field again and `disposition`
+(and `replaces_run_id`, if set) filled in. **Readers take the last line per
+`run_id`**: always read the index with `rig/index.py`'s `index.latest(env)`
+(an ordered `{run_id: line}`, in order of each run's first line) or
+`index.read(env)` (every line), never by hand. Both read under a shared
+lock and raise `index.IndexFileError` on a malformed line. `rig/index.py`
+is not a `RUNNER_FILES` module: the run path only appends.
+
+## Validity (#29)
+
+`rig/validity.py` (a `RUNNER_FILES` module) decides each run's
+**disposition** once it is collected; the checks and their exact rules are
+in its docstring. `record.json` gets `validity` (`schema`, `checks`: one
+`{name, class, result, detail}` per check, `result` `pass`/`fail`/`skipped`;
+`flags`; `classified_at`) and `disposition`, and the index gets the run's
+second line. `rig run` prints `rig run: disposition <d>: <failed checks>`
+on stderr for a run that isn't valid; that alone does not change its exit
+status.
+
+- **`valid`**: every check passed. Flags, scored as they stand (story 17):
+  `max_turns`, `no_verdict` (`answer.md`'s verdict is missing or invalid, by
+  `rig/verdict.py`, which is therefore a `RUNNER_FILES` module) and
+  `addition_error` (a hook `activity` entry, an `activity` entry from the
+  addition log, or an `addition-log.jsonl` line, with `action: error`; a
+  failed Skill or Task call by the agent itself, which happens on `main`
+  too, is not one).
+- **`infra_failed`** (re-run): `init_event`, `result_event` (none in the
+  transcript), `transcript_parse` (a malformed or truncated line, or bytes
+  that aren't UTF-8: `rig score` would fail on it), `api_error` (an error
+  `result` event other than max turns, an assistant API-error event or a
+  `<synthetic>` one whose text starts `API Error` (the model's own text
+  starting so is not one), or an API, auth or rate-limit message on
+  `stderr.log`),
+  `stall`, `timeout`, `run_error` (the record's `error`), `collection` (any
+  collection error).
+- **`unclean`** (re-run, and look): `system/init` against the run-line
+  constants, never the branch: `init_claude_code_version`
+  (`runline.CLAUDE_CODE_VERSION`), `init_model`, `init_tools` (the set of
+  `runline.TOOLS`), `init_mcp_servers` (empty), `init_plugins` (builtin
+  only: `<name>@builtin`, `source: builtin` or, as Claude Code 2.1.341
+  lists them, `source: <name>@builtin`), `init_memory_paths` (empty or
+  absent: Claude Code leaves the key out when there is none),
+  `init_cwd` (the export), `init_sandbox_enabled` (`true`),
+  `init_permission_mode` (`dontAsk`); `served_model` (every assistant event,
+  subagents' included, `<synthetic>` skipped); `contamination` (a tool
+  result holds another case's sensor, `keys.other_case_sensors`; never
+  secret strings, and the record names the tool call, not the sensor);
+  `case_tree` (record vs. manifest); and the export just before collection
+  against the manifest: `dossier`, `harness`, `file_modes`, `file_flags`
+  (every manifest path, the export folder `.` included) and `extra_files`
+  (anything outside `out/` the manifest doesn't list). `out/` is the
+  agent's and is never checked.
+- **Precedence**: `unclean` over `infra_failed` over `valid`. Init checks
+  are `skipped` when there is no `system/init` event (`init_event` fails
+  instead). Any other check that cannot be evaluated (keys don't load,
+  manifest missing, the export could not be read) fails.
+- **Stall**: the runner kills a run whose transcript has not grown for
+  `runner.STALL_MINUTES` (10) and records `stalled: true`; `rig run
+  --stall-seconds N` (and `runner.run(stall_seconds=)`) overrides it, for
+  tests. `rig run` then exits 1 (`claude stalled ... and was killed`).
+- **Export state**: the runner reads `export.export_state(export)` (type,
+  mode, file flags and, outside `out/`, sha256 of every path, never
+  following a symlink) right after `claude` ends and before collection; the
+  exporter writes the same modes and flags into the manifest (`modes`,
+  `flags`, keyed by relative path, `.` for the export folder).
 
 ## Pre-registration locks (`rig lock prereg|freeze <exp>`)
 
@@ -767,7 +920,7 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   shows, so such a `cat` does not count. #52 decides whether that should
   change; a test pins it. `tail -n 1` or a grep hitting the sensor line does
   count (the full-read diagnostic, #33, is what catches skimming).
-- **Verdict** (#32, `rig/verdict.py`, not a `RUNNER_FILES` module). Read
+- **Verdict** (#32, `rig/verdict.py`, a `RUNNER_FILES` module since #29 imports it). Read
   from the run directory's `answer.md` (`paths.run_answer_file`) by regex,
   never the YAML reader: line 1 must be `---`, the block runs to the next
   `---`, and its top-level `verdict` key gives `buy`, `pass` or `too_hard`.

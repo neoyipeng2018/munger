@@ -1314,9 +1314,14 @@ def _start_run(ctx, label, case_id, timeout):
     env = ctx.decoy_env()
     known = {d.name for d in paths.runs_dir(env).iterdir()} if paths.runs_dir(env).is_dir() else set()
 
+    # The seed sits silent in its foreground sleep until its timeout kills it
+    # (item 10): #29's stall kill must not get there first.
+    stall = max(runner.STALL_SECONDS, timeout + 60) if label == "s" else runner.STALL_SECONDS
+
     def go():
         return runner.run(case_id, commit=ctx.harness_commit, repo=ctx.repo, env=env,
-                          timeout=timeout, selftest_probe=make_observer(ctx, label))
+                          timeout=timeout, stall_seconds=stall,
+                          selftest_probe=make_observer(ctx, label))
 
     thread = _RunThread(go)
     thread.start()

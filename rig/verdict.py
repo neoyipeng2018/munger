@@ -27,7 +27,9 @@ block values.
 :func:`verdict_hit` compares a parsed verdict with the answer key's
 ``defensible_verdicts``: True or False, or None for ``missing``/``invalid``.
 
-Not a RUNNER_FILES module: only the scorer imports it.
+A RUNNER_FILES module (see rig/version.py): the validity classifier (#29,
+rig/validity.py) imports it for the ``no_verdict`` flag, so any change to it
+changes the runner version.
 """
 
 import os

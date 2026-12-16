@@ -269,6 +269,21 @@ class Manifest(ExportBase):
             self.assertEqual(m["harness_files"][rel], m["files"][rel])
         self.assertEqual(m["read_only"], [".claude", "AGENTS.md", "CLAUDE.md", "TASK.md", "documents"])
 
+    def test_modes_and_flags_of_every_path_are_recorded(self):
+        # #29 checks the export against these before it is deleted.
+        path = self.ok_export()
+        m = self.load(path)
+        everything = ["."] + [n.rstrip("/") for n in listing(path)]
+        self.assertEqual(sorted(m["modes"]), sorted(everything))
+        self.assertEqual(sorted(m["flags"]), sorted(everything))
+        for rel in everything:
+            st = os.lstat(str(path / rel))
+            self.assertEqual(m["modes"][rel], stat.S_IMODE(st.st_mode), rel)
+            self.assertEqual(m["flags"][rel], getattr(st, "st_flags", 0), rel)
+        self.assertEqual(m["modes"]["TASK.md"] & 0o222, 0)
+        self.assertEqual(m["modes"]["."] & 0o222, 0)
+        self.assertTrue(m["modes"]["out"] & 0o200)
+
     def test_commits_case_and_tree_are_recorded(self):
         path = self.ok_export()
         m = self.load(path)

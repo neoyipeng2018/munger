@@ -99,9 +99,9 @@ def _positive_seconds(value):
     try:
         n = float(value)
     except ValueError:
-        raise argparse.ArgumentTypeError("--timeout must be a number of seconds: %r" % value)
+        raise argparse.ArgumentTypeError("must be a number of seconds: %r" % value)
     if not n > 0:
-        raise argparse.ArgumentTypeError("--timeout must be positive: %r" % value)
+        raise argparse.ArgumentTypeError("must be positive: %r" % value)
     return n
 
 
@@ -112,7 +112,9 @@ def cmd_run(args):
     timeout = runner.RUN_TIMEOUT_SECONDS if args.timeout is None else args.timeout
     try:
         res = runner.run(args.case, args.branch, repo=args.repo, timeout=timeout,
-                         commit=args.commit)
+                         commit=args.commit,
+                         stall_seconds=(runner.STALL_SECONDS if args.stall_seconds is None
+                                        else args.stall_seconds))
     except (runner.RunError, export.ExportError) as exc:
         print("rig run: refused: %s" % exc, file=sys.stderr)
         return 1
@@ -124,9 +126,18 @@ def cmd_run(args):
     if res.timed_out:
         print("rig run: claude timed out after %gs and was killed" % timeout, file=sys.stderr)
         failed = True
+    elif res.stalled:
+        print("rig run: claude stalled (no stream event for %gs) and was killed"
+              % (runner.STALL_SECONDS if args.stall_seconds is None else args.stall_seconds),
+              file=sys.stderr)
+        failed = True
     elif res.exit_code != 0:
         print("rig run: claude exited with %s" % res.exit_code, file=sys.stderr)
         failed = True
+    if res.disposition not in (None, "valid"):
+        # Reported, not an exit status: the run itself completed and is recorded.
+        print("rig run: disposition %s: %s" % (res.disposition, ", ".join(res.failed_checks)),
+              file=sys.stderr)
     return 1 if failed else 0
 
 
@@ -208,6 +219,9 @@ def build_parser():
     p.add_argument("--timeout", type=_positive_seconds, default=None,
                    help="kill claude after this many seconds (default: rig/runner.py's "
                         "RUN_TIMEOUT_SECONDS, an hour)")
+    p.add_argument("--stall-seconds", type=_positive_seconds, default=None,
+                   help="kill claude once no stream event has arrived for this many seconds "
+                        "(default: rig/runner.py's STALL_MINUTES, 10 minutes; recorded)")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("selftest", help="run the sandbox probe kit through the real run line and "
                                         "record the result (runs refuse until it passes)")

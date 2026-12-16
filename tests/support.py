@@ -420,16 +420,20 @@ def install_fake_claude(env, record, selftest_bypass=True, **settings):
 def fake_claude_calls(record):
     """Every run invocation the fake recorded in ``record`` (a list, oldest
     first): its start line plus ``ended`` and ``exit_code`` from its end line
-    (``None`` while it runs, or if it was SIGKILLed). ``claude purge`` and
-    ``claude --version`` calls are left out: :func:`fake_claude_purges` and
-    :func:`fake_claude_versions` have them."""
-    return [c for c in _fake_claude_invocations(record)
-            if c.get("subcommand") not in ("purge", "version")]
+    (``None`` while it runs, or if it was SIGKILLed). ``claude purge`` calls
+    are left out: :func:`fake_claude_purges` has them; so are the runner's
+    ``claude --version`` checks (:func:`fake_claude_version_checks`)."""
+    return [c for c in _fake_claude_invocations(record) if c.get("subcommand") is None]
 
 
-def fake_claude_versions(record):
-    """The ``claude --version`` invocations the fake recorded (the gate, #34)."""
+def fake_claude_version_checks(record):
+    """The ``claude --version`` invocations the fake recorded (#29's pre-run
+    version check, whose output also keys #34's self-test gate), shaped like
+    :func:`fake_claude_calls`'."""
     return [c for c in _fake_claude_invocations(record) if c.get("subcommand") == "version"]
+
+
+fake_claude_versions = fake_claude_version_checks  # #34's name for them
 
 
 def fake_claude_purges(record):

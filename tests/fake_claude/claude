@@ -65,15 +65,19 @@ so the rig runs it instead of the real Claude Code. The protocol (also in
     Text appended to ``$RIG_ADDITION_LOG`` (as a harness addition's hook
     would), after the session files.
 
-``FAKE_CLAUDE_CHMOD``, ``FAKE_CLAUDE_CHFLAGS``, ``FAKE_CLAUDE_SYMLINK``
+``FAKE_CLAUDE_WRITE``, ``FAKE_CLAUDE_CHMOD``, ``FAKE_CLAUDE_CHFLAGS``, ``FAKE_CLAUDE_SYMLINK``
     JSON objects keyed by a path relative to the cwd, applied in that order
-    after the answer is written: ``{"out/answer.md": 438}`` chmods it,
+    after the answer is written: ``{"TASK.md": "text"}`` writes the text to
+    the path (an existing file or a new one in an existing folder) despite
+    the export's read-only modes, restoring the file's and its folder's
+    modes afterwards, so only the content (or the new file) differs, as an
+    agent that got around the sandbox would leave it (#29); ``{"out/answer.md": 438}`` chmods it,
     ``{"out/answer.md": 2}`` sets file flags with ``os.chflags`` (2 is
     ``UF_IMMUTABLE``, as ``chflags uchg`` would; macOS only), and
     ``{"out/answer.md": "/some/target"}`` replaces the path with a symlink.
     What an agent can do to ``out/`` (#26, #27's cleanup).
 
-Order: start line, answer, chmod/chflags/symlinks, session files, other
+Order: start line, answer, writes/chmod/chflags/symlinks, session files, other
 project files, addition
 log, stdout (with any mid-stream pause), stderr, stall, end line, exit.
 
@@ -97,9 +101,13 @@ the rig deletes after collection).
     if there is state, 1 if none); ``FAKE_CLAUDE_PURGE_KEEP_HISTORY`` makes
     ``--yes`` leave the config entry and history lines behind.
 
-``claude --version`` (#34's gate)
-    Prints ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude Code)``) and
-    records a start line with ``"subcommand": "version"``.
+``claude --version`` (#29's version check, #34's gate)
+    Appends a start line with ``"subcommand": "version"``
+    (``support.fake_claude_version_checks`` reads those;
+    ``support.fake_claude_calls`` leaves them out) and prints
+    ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude Code)``, as the real
+    one prints it). ``FAKE_CLAUDE_VERSION_EXIT`` makes it exit with that code
+    and print nothing. None of the run variables above apply to it.
 
 ``FAKE_CLAUDE_AGENT`` (#34)
     Agent mode for ``rig selftest``: a JSON plan handed to ``agent.py``,
@@ -124,7 +132,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 TRANSCRIPTS = os.path.join(os.path.dirname(HERE), "fixtures", "transcripts")
 FIXTURE_SESSION = "5f1d2c3b-0000-4000-8000-00000000c001"
 EXPORT = "{EXPORT}"
-DEFAULT_VERSION = "2.1.341 (Claude Code)"
+DEFAULT_VERSION = "2.1.341 (Claude Code)"  # rig/runline.py's CLAUDE_CODE_VERSION
 
 
 def die(msg):
@@ -241,7 +249,26 @@ def json_setting(name):
     return data
 
 
+def force_write(path, text):
+    """Write ``text`` to ``path`` through read-only modes, then restore them."""
+    parent = os.path.dirname(path)
+    parent_mode = os.lstat(parent).st_mode & 0o7777
+    file_mode = os.lstat(path).st_mode & 0o7777 if os.path.lexists(path) else None
+    os.chmod(parent, parent_mode | 0o700)
+    try:
+        if file_mode is not None:
+            os.chmod(path, file_mode | 0o600)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if file_mode is not None:
+            os.chmod(path, file_mode)
+    finally:
+        os.chmod(parent, parent_mode)
+
+
 def tamper(cwd):
+    for rel, text in json_setting("FAKE_CLAUDE_WRITE").items():
+        force_write(os.path.join(cwd, rel), text)
     for rel, mode in json_setting("FAKE_CLAUDE_CHMOD").items():
         os.chmod(os.path.join(cwd, rel), int(mode))
     for rel, flags in json_setting("FAKE_CLAUDE_CHFLAGS").items():
@@ -369,12 +396,17 @@ def remember_project(cwd, prompt):
 
 
 def version(record, argv):
-    """``claude --version``: ``FAKE_CLAUDE_VERSION`` or ``2.1.341 (Claude Code)``."""
+    """``claude --version``: ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude
+    Code)``) on stdout, or exit ``FAKE_CLAUDE_VERSION_EXIT`` if set."""
     append(record, {
         "event": "start", "subcommand": "version", "argv": argv, "env": dict(os.environ),
         "cwd": os.getcwd(), "stdin": "", "stdin_is_dev_null": stdin_is_dev_null(),
         "pid": os.getpid(), "started": time.time(), "cwd_files": [],
     })
+    forced = os.environ.get("FAKE_CLAUDE_VERSION_EXIT", "").strip()
+    if forced:
+        sys.stderr.write("fake claude --version: failing as asked\n")
+        return int(forced)
     sys.stdout.write(os.environ.get("FAKE_CLAUDE_VERSION", DEFAULT_VERSION) + "\n")
     return 0
 

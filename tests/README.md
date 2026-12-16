@@ -97,6 +97,22 @@ scorer (`test_score.py`):
   preview without the sensor; `tool_use_result` has the full stdout), 02's
   last line via `tail -n 1` (only 02 counts).
 
+Stream-json only, for telemetry and activity (`test_telemetry.py`, #28),
+shaped like real 2.1.341 output with `--include-hook-events` (assistant
+events of one API message share `message.id` and its usage; `timestamp` /
+`written_at` on every event):
+
+- `telemetry`: a SessionStart hook adding context, a `Skill` call, a denied
+  `Read` (only in `tool_result_meta` and the results' `permission_denials`)
+  and a denied `Bash` (also a `system/permission_denied` event), an `Agent`
+  subagent on `claude-haiku-5-5` with its own denied `Bash`, a `Task`
+  subagent (each with its `system/task_started` event), a blocking Stop hook, a first `result`, more work, an allowing
+  Stop hook and a second, cumulative `result`. Its session scenario is
+  `session-jsonl/telemetry/` (assistant entries carry `effort`: `medium`
+  in the main session, `low` in the subagent's);
+- `hook_actions`: hook firings covering every `action`, and one hook
+  started and never answered.
+
 ## The fake `claude` (`fake_claude/claude`)
 
 Every test that runs the rig's run line uses this executable instead of
@@ -123,11 +139,12 @@ Protocol (environment variables the rig passes through):
 | `FAKE_CLAUDE_STALL` | Seconds to sleep before exiting (`forever` = a day): a hung run, for the runner's timeout. |
 | `FAKE_CLAUDE_EXIT` | Exit code (default 0). |
 | `FAKE_CLAUDE_ADDITION_LOG` | Text appended to `$RIG_ADDITION_LOG`, as an addition's hook would (#27 copies it into the run record). |
-| `FAKE_CLAUDE_CHMOD`, `FAKE_CLAUDE_CHFLAGS`, `FAKE_CLAUDE_SYMLINK` | JSON objects keyed by a path relative to the cwd, applied in that order after the answer: a mode for `os.chmod`, flags for `os.chflags` (`2` = `UF_IMMUTABLE`, i.e. `chflags uchg`; macOS only), or a symlink target replacing the path (a folder such as `out` included). What an agent can do to `out/` (#27's cleanup). `install_fake_claude(env, rec, chflags={"out/answer.md": 2})` JSON-encodes a dict. |
+| `FAKE_CLAUDE_WRITE`, `FAKE_CLAUDE_CHMOD`, `FAKE_CLAUDE_CHFLAGS`, `FAKE_CLAUDE_SYMLINK` | JSON objects keyed by a path relative to the cwd, applied in that order after the answer: text written to the path (an existing file, or a new one in an existing folder) through the export's read-only modes, which are restored afterwards so only the content or the new file differs (#29's integrity fixtures), a mode for `os.chmod`, flags for `os.chflags` (`2` = `UF_IMMUTABLE`, i.e. `chflags uchg`; macOS only), or a symlink target replacing the path (a folder such as `out` included). What an agent can do to `out/` (#27's cleanup). `install_fake_claude(env, rec, chflags={"out/answer.md": 2})` JSON-encodes a dict. |
 | `FAKE_CLAUDE_PURGE_EXIT` | Makes `claude purge` exit with this code and delete nothing (a failed purge). |
 | `FAKE_CLAUDE_PURGE_STALL` | Makes `claude purge` sleep this many seconds (a float) first, so overlapping purges would show in the record (#27 serialises them). |
 | `FAKE_CLAUDE_PURGE_KEEP_HISTORY` | Makes `claude purge --yes` delete the project folder but leave its global-config entry and history lines (the silent partial purge #34's items 13 and 14 catch). |
-| `FAKE_CLAUDE_VERSION` | What `claude --version` prints (default `2.1.341 (Claude Code)`; agent mode's init reports its first word). |
+| `FAKE_CLAUDE_VERSION` | What `claude --version` prints (default `2.1.341 (Claude Code)`, `runline.CLAUDE_CODE_VERSION` as the real one prints it; agent mode's init reports its first word). |
+| `FAKE_CLAUDE_VERSION_EXIT` | Makes `claude --version` exit with this code and print nothing. |
 | `FAKE_CLAUDE_AGENT` | Agent mode, for `rig selftest` (#34): a JSON plan for `fake_claude/agent.py`, which parses the probe steps out of the prompt and plays each out as stream-json (see its docstring): `run` really does it (no sandbox here, so a run escape really escapes), `sandbox` and `deny` simulate a sandbox or permission-layer refusal, `detach` starts a background command in its own session, `skip` never makes the call. The fake also writes the session file, a `projects` entry in `$HOME/.claude.json` and a `history.jsonl` line, as Claude Code does. The other run variables don't apply. |
 | `FAKE_CLAUDE_SHARED_TMP` | Agent mode: replaces `/tmp/claude` in commands, so the self-test's temp-folder probes never write to the real `/tmp`. |
 
@@ -135,7 +152,7 @@ Every run's start line also has `cwd_files`, the sorted relative paths
 under the cwd at start: the export as the agent first saw it (collection
 deletes the export afterwards).
 
-Order: start line, answer, chmod/chflags/symlinks, session files, addition
+Order: start line, answer, writes/chmod/chflags/symlinks, session files, addition
 log, stdout (with any mid-stream pause), stderr, stall, end line, exit. In the
 replayed stdout and the session files, `{EXPORT}` becomes the cwd and the
 fixtures' session ID (`support.FIXTURE_SESSION`) becomes the `--session-id`
@@ -159,6 +176,11 @@ exit 0 if there is state, 1 if none (#34's items 13 and 14).
 records a start line with `"subcommand": "version"`;
 `support.fake_claude_versions(record)` returns those calls and
 `fake_claude_calls` leaves them out.
+
+**`claude --version`** (#29). The runner's pre-run version check. The fake
+records a start line with `"subcommand": "version"` and prints
+`FAKE_CLAUDE_VERSION`. `support.fake_claude_calls(record)` leaves these out
+too; `support.fake_claude_version_checks(record)` returns them.
 
 `test_run.py` spells the expected argv, `--settings` string and
 `--disallowedTools` list out by hand rather than importing them from

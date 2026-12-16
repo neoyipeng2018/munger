@@ -155,6 +155,12 @@ class TranscriptFixtures(unittest.TestCase):
         for path in support.STREAM_JSON.glob("*.jsonl"):
             with self.subTest(path=path.name):
                 events = support.read_jsonl(path, export=self.export)
+                # Claude Code 2.1.341 emits SessionStart hook events (with
+                # --include-hook-events) before system/init.
+                hooks = ("hook_started", "hook_response")
+                while events[0]["type"] == "system" and events[0]["subtype"] in hooks:
+                    self.assertEqual(events[0]["hook_event"], "SessionStart")
+                    events = events[1:]
                 self.assertEqual((events[0]["type"], events[0]["subtype"]), ("system", "init"))
                 self.assertEqual(events[0]["cwd"], self.export)
                 self.assertEqual(events[-1]["type"], "result")
