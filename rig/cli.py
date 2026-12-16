@@ -112,7 +112,8 @@ def cmd_run(args):
     from rig import export, runner
     timeout = runner.RUN_TIMEOUT_SECONDS if args.timeout is None else args.timeout
     try:
-        res = runner.run(args.case, args.branch, repo=args.repo, timeout=timeout)
+        res = runner.run(args.case, args.branch, repo=args.repo, timeout=timeout,
+                         commit=args.commit)
     except (runner.RunError, export.ExportError) as exc:
         print("rig run: refused: %s" % exc, file=sys.stderr)
         return 1
@@ -168,8 +169,12 @@ def build_parser():
     p = sub.add_parser("run", help="export a case with a branch's harness and run claude on the "
                                    "run line; print the run directory")
     p.add_argument("case", help="case ID (cases/<case>/ in the case repo)")
-    p.add_argument("--branch", required=True,
-                   help="local branch of the public repo whose harness the run gets")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--branch", default=None,
+                       help="local branch of the public repo whose harness the run gets")
+    which.add_argument("--commit", default=None,
+                       help="full commit SHA of the public repo whose harness the run gets "
+                            "(the record's branch is then null)")
     p.add_argument("--repo", default=None,
                    help="the public repo (default: the git repo of the current folder)")
     p.add_argument("--timeout", type=_positive_seconds, default=None,

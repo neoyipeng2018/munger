@@ -446,6 +446,64 @@ class ExportRootUnderADeniedPath(RunBase):
         self.assertFalse(os.path.lexists(os.path.dirname(root)))
 
 
+class HarnessByCommit(RunBase):
+    """``--commit <full sha>`` (``runner.run(..., commit=)``) instead of ``--branch``:
+    #41 runs the baseline on ``main``'s commit at lock time, not on ``main``."""
+
+    def read_record(self, run_dir):
+        return json.loads((Path(run_dir) / "record.json").read_text(encoding="utf-8"))
+
+    def rig_commit(self, *args):
+        return support.run_rig(["run", "C01", "--repo", str(self.repo)] + list(args), self.env,
+                               timeout=60)
+
+    def test_cli_runs_on_a_commit_and_records_no_branch(self):
+        # main moves on after the lock; the run still gets the locked commit's harness.
+        (self.repo / "CLAUDE.md").write_text("# later\n", encoding="utf-8")
+        support.git(self.repo, "add", "-A", env=self.env)
+        support.git(self.repo, "commit", "-q", "-m", "later", env=self.env)
+        res = self.rig_commit("--commit", self.sha)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        record = self.read_record(res.stdout.strip())
+        self.assertIsNone(record["branch"])
+        self.assertEqual(record["harness_commit"], self.sha)
+        self.assertFalse((Path(self.one_call()["cwd"]) / "CLAUDE.md").exists())
+
+    def test_branch_run_records_both(self):
+        record = self.read_record(self.ok_run())
+        self.assertEqual(record["branch"], "main")
+        self.assertEqual(record["harness_commit"], self.sha)
+
+    def test_in_process_commit_is_keyword_only(self):
+        from rig import runner
+        res = runner.run("C01", commit=self.sha, repo=str(self.repo), env=self.env)
+        self.assertEqual(res.exit_code, 0)
+        self.assertIsNone(self.read_record(res.run_dir)["branch"])
+        with self.assertRaises(TypeError):
+            runner.run("C01", None, str(self.repo), self.env, 60, self.sha)
+
+    def test_exactly_one_of_branch_and_commit(self):
+        from rig import runner
+        for kw in ({}, {"branch": "main", "commit": self.sha}):
+            with self.subTest(kw=sorted(kw)):
+                with self.assertRaises(runner.RunError):
+                    runner.run("C01", repo=str(self.repo), env=self.env, **kw)
+        self.assertEqual(self.calls(), [])
+        res = self.rig_commit("--branch", "main", "--commit", self.sha)
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("not allowed with", res.stderr)
+        res = self.rig_commit()
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_commit_must_be_a_full_known_sha(self):
+        for bad in (self.sha[:12], "main", "0" * 40, self.sha.upper()):
+            with self.subTest(commit=bad):
+                res = self.rig_commit("--commit", bad)
+                self.assert_refused(res, "commit")
+        self.assertEqual(self.exports(), [])
+
+
 class Refusals(RunBase):
     def test_unknown_branch(self):
         res = self.rig_run(branch="no-such-branch")
@@ -588,6 +646,75 @@ class FakeClaudeProtocol(unittest.TestCase):
             self.assertEqual(res.returncode, 98, res.stderr)
             self.assertIn("real home", res.stderr)
 
+    def test_each_call_records_start_and_end_times(self):
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            support.install_fake_claude(env, tmp / "rec.jsonl", exit=4, stall="0.3")
+            before = time.time()
+            res = self.run_fake(env, tmp)
+            after = time.time()
+            self.assertEqual(res.returncode, 4)
+            (call,) = support.fake_claude_calls(tmp / "rec.jsonl")
+            self.assertLessEqual(before, call["started"])
+            self.assertGreaterEqual(call["ended"] - call["started"], 0.3)
+            self.assertLessEqual(call["ended"], after)
+            self.assertEqual(call["exit_code"], 4)
+
+    def test_a_terminated_call_records_its_end(self):
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            support.install_fake_claude(env, tmp / "rec.jsonl", stall="forever")
+            proc = subprocess.Popen([str(support.FAKE_CLAUDE), "-p", "x"], env=env, cwd=str(tmp),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if support.fake_claude_calls(tmp / "rec.jsonl"):
+                    break
+                time.sleep(0.05)
+            proc.terminate()
+            proc.wait(10)
+            (call,) = support.fake_claude_calls(tmp / "rec.jsonl")
+            self.assertEqual(call["pid"], proc.pid)
+            self.assertIsNotNone(call["ended"])
+            self.assertEqual(call["exit_code"], -15)
+
+    def test_max_concurrent_counts_overlapping_calls(self):
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            support.install_fake_claude(env, tmp / "rec.jsonl", stall="1")
+            procs = [subprocess.Popen([str(support.FAKE_CLAUDE), "-p", "x"], env=env, cwd=str(tmp),
+                                      stdin=subprocess.DEVNULL) for _ in range(3)]
+            for p in procs:
+                p.wait(30)
+            calls = support.fake_claude_calls(tmp / "rec.jsonl")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(support.fake_claude_max_concurrent(calls), 3)
+            support.install_fake_claude(env, tmp / "seq.jsonl", stall=None)
+            for _ in range(3):
+                self.run_fake(env, tmp)
+            self.assertEqual(support.fake_claude_max_concurrent(
+                support.fake_claude_calls(tmp / "seq.jsonl")), 1)
+
+    def test_stall_after_line_pauses_mid_stream(self):
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            support.install_fake_claude(env, tmp / "rec.jsonl", fixture="read_all",
+                                        stall_after_line=2, stall_seconds=1)
+            start = time.monotonic()
+            proc = subprocess.Popen([str(support.FAKE_CLAUDE), "-p", "x"], env=env, cwd=str(tmp),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+            first = [proc.stdout.readline(), proc.stdout.readline()]
+            early = time.monotonic() - start
+            third = proc.stdout.readline()
+            late = time.monotonic() - start
+            rest = proc.stdout.read()
+            proc.wait(30)
+            fixture = (support.STREAM_JSON / "read_all.jsonl").read_text(encoding="utf-8")
+            self.assertEqual("".join(first + [third]) + rest, fixture.replace("{EXPORT}", str(tmp)))
+            self.assertLess(early, 0.9)
+            self.assertGreaterEqual(late - early, 0.9)
+
+
     def test_exit_code_and_record(self):
         with support.TempDir() as tmp:
             env = support.base_env(tmp)
@@ -598,6 +725,22 @@ class FakeClaudeProtocol(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]["argv"], ["-p", "x"])
             self.assertEqual(calls[0]["cwd"], str(tmp))
+
+
+class StallMidStream(RunBase):
+    """#29's stall rule: the transcript stops after line K while claude still runs."""
+
+    def test_runner_timeout_keeps_the_lines_before_the_stall(self):
+        support.install_fake_claude(self.env, self.record, fixture="read_all",
+                                    stall_after_line=1, stall_seconds=600)
+        res = self.rig_run("--timeout", "2", timeout=60)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        run_dir = Path(res.stdout.strip())
+        lines = (run_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["type"], "system")
+        record = json.loads((run_dir / "record.json").read_text(encoding="utf-8"))
+        self.assertIs(record["timed_out"], True)
 
 
 if __name__ == "__main__":

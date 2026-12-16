@@ -6,11 +6,17 @@ so the rig runs it instead of the real Claude Code. The protocol (also in
 ``tests/README.md``), driven by environment variables:
 
 ``FAKE_CLAUDE_RECORD`` (required)
-    A JSON-lines file. Each invocation appends one line:
-    ``{"argv": [...], "env": {...}, "cwd": "...", "stdin": "...",
-    "stdin_is_dev_null": bool, "pid": n}``. ``argv`` excludes argv[0].
-    Written first, so a failing or stalling run is recorded too. Without
-    this variable the fake prints an error and exits 98.
+    A JSON-lines file. Each invocation appends a start line first thing:
+    ``{"event": "start", "argv": [...], "env": {...}, "cwd": "...",
+    "stdin": "...", "stdin_is_dev_null": bool, "pid": n, "started": t}``
+    (``argv`` excludes argv[0]; ``t`` is ``time.time()``), so a failing or
+    stalling run is recorded too; and an end line when it ends:
+    ``{"event": "end", "pid": n, "ended": t, "exit_code": c}``. The end
+    line is written on a normal exit and on SIGTERM, SIGINT or SIGHUP
+    (``exit_code`` is then minus the signal number, and the fake dies of
+    that signal); a SIGKILL leaves none. ``support.fake_claude_calls``
+    merges the two by pid. Without this variable the fake prints an error
+    and exits 98.
 
 ``FAKE_CLAUDE_FIXTURE``
     A stream-json transcript replayed to stdout: a name under
@@ -38,6 +44,11 @@ so the rig runs it instead of the real Claude Code. The protocol (also in
 ``FAKE_CLAUDE_STDERR``
     Text written to stderr.
 
+``FAKE_CLAUDE_STALL_AFTER_LINE`` and ``FAKE_CLAUDE_STALL_SECONDS``
+    Pause the replay mid-stream: after line K of the fixture (1-based,
+    flushed), sleep N seconds, then replay the rest. Set both or neither.
+    Models a run that goes quiet partway through (#29's stall rule).
+
 ``FAKE_CLAUDE_STALL``
     Seconds to sleep after everything else, before exiting (``forever`` for
     a day). Models a hung run; the runner's timeout must kill it.
@@ -45,7 +56,8 @@ so the rig runs it instead of the real Claude Code. The protocol (also in
 ``FAKE_CLAUDE_EXIT``
     Exit code (default 0).
 
-Order: record, answer, session files, stdout, stderr, stall, exit.
+Order: start line, answer, session files, stdout (with any mid-stream
+pause), stderr, stall, end line, exit.
 """
 
 import fcntl
@@ -53,6 +65,7 @@ import json
 import os
 import pwd
 import re
+import signal
 import sys
 import time
 
@@ -136,21 +149,62 @@ def write_session(scenario, cwd, session):
                 fh.write(substitute(text, cwd, session))
 
 
+def append(record, data):
+    with open(record, "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.write(json.dumps(data, sort_keys=True) + "\n")
+        fh.flush()
+
+
+def record_end(record, code):
+    append(record, {"event": "end", "pid": os.getpid(), "ended": time.time(), "exit_code": code})
+
+
+def on_signal(record):
+    def handler(signum, _frame):
+        record_end(record, -signum)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    return handler
+
+
+def replay(text):
+    after = os.environ.get("FAKE_CLAUDE_STALL_AFTER_LINE", "").strip()
+    seconds = os.environ.get("FAKE_CLAUDE_STALL_SECONDS", "").strip()
+    if bool(after) != bool(seconds):
+        die("set both FAKE_CLAUDE_STALL_AFTER_LINE and FAKE_CLAUDE_STALL_SECONDS, or neither")
+    lines = text.splitlines(True)
+    k = int(after) if after else len(lines)
+    sys.stdout.write("".join(lines[:k]))
+    sys.stdout.flush()
+    if after:
+        time.sleep(float(seconds))
+        sys.stdout.write("".join(lines[k:]))
+        sys.stdout.flush()
+
+
 def main():
-    argv = sys.argv[1:]
-    cwd = os.getcwd()
     record = os.environ.get("FAKE_CLAUDE_RECORD", "").strip()
     if not record:
         die("FAKE_CLAUDE_RECORD is not set")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal(record))
+    try:
+        code = run(record)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    record_end(record, code)
+    sys.exit(code)
+
+
+def run(record):
+    argv = sys.argv[1:]
+    cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
-    line = json.dumps({
-        "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
-        "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(),
-    }, sort_keys=True)
-    with open(record, "a", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        fh.write(line + "\n")
-        fh.flush()
+    append(record, {
+        "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
+        "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
+    })
 
     session = arg_value(argv, "--session-id")
     answer = os.environ.get("FAKE_CLAUDE_ANSWER")
@@ -163,8 +217,8 @@ def main():
     fixture = os.environ.get("FAKE_CLAUDE_FIXTURE", "").strip()
     if fixture:
         with open(fixture_path(fixture, "stream-json", ".jsonl"), encoding="utf-8") as fh:
-            sys.stdout.write(substitute(fh.read(), cwd, session))
-        sys.stdout.flush()
+            text = fh.read()
+        replay(substitute(text, cwd, session))
     err = os.environ.get("FAKE_CLAUDE_STDERR")
     if err:
         sys.stderr.write(err)
@@ -172,7 +226,7 @@ def main():
     stall = os.environ.get("FAKE_CLAUDE_STALL", "").strip()
     if stall:
         time.sleep(86400 if stall == "forever" else float(stall))
-    sys.exit(int(os.environ.get("FAKE_CLAUDE_EXIT", "0") or "0"))
+    return int(os.environ.get("FAKE_CLAUDE_EXIT", "0") or "0")
 
 
 if __name__ == "__main__":

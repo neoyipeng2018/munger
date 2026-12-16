@@ -103,15 +103,17 @@ Protocol (environment variables the rig passes through):
 
 | Variable | Effect |
 |---|---|
-| `FAKE_CLAUDE_RECORD` | **Required.** JSON-lines file; each invocation appends `{"argv", "env", "cwd", "stdin", "stdin_is_dev_null", "pid"}` (`argv` without argv[0]). Written first, so failing and stalling runs are recorded. Unset: exit 98. Read it with `support.fake_claude_calls(record)`. |
+| `FAKE_CLAUDE_RECORD` | **Required.** JSON-lines file. Each invocation appends a start line first thing, `{"event": "start", "argv", "env", "cwd", "stdin", "stdin_is_dev_null", "pid", "started"}` (`argv` without argv[0]; `started` is `time.time()`), so failing and stalling runs are recorded; and an end line when it ends, `{"event": "end", "pid", "ended", "exit_code"}`. The end line is written on a normal exit and on SIGTERM, SIGINT or SIGHUP (`exit_code` = minus the signal number; the fake then dies of that signal); a SIGKILL leaves none. Unset: exit 98. Read it with `support.fake_claude_calls(record)`: one dict per call, oldest first, the start line plus `ended` and `exit_code` from its end line (`None` while running or after a SIGKILL). `support.fake_claude_max_concurrent(calls)` is the most calls that were running at once (a call without an end counts as running until now), for #41's limit of 3. |
 | `FAKE_CLAUDE_FIXTURE` | Stream-json replayed to stdout: a name in `fixtures/transcripts/stream-json/` (`read_all`) or an absolute path. |
 | `FAKE_CLAUDE_ANSWER` | Text written to `<cwd>/out/answer.md`. |
 | `FAKE_CLAUDE_SESSION` | Session scenario: a folder in `fixtures/transcripts/session-jsonl/` (`read_all`) or an absolute path. Written as `<session-id>.jsonl` and `<session-id>/subagents/*.jsonl` under `<claude home>/projects/<slug>/`: `<claude home>` is `$CLAUDE_CONFIG_DIR` or `$HOME/.claude` (so `$MUNGER_CLAUDE_HOME` in a world), `<slug>` the cwd with every non-alphanumeric character replaced by `-` (`paths.claude_project_dir`). Refuses (exit 98) to write under the real user's home. |
 | `FAKE_CLAUDE_STDERR` | Text written to stderr. |
+| `FAKE_CLAUDE_STALL_AFTER_LINE`, `FAKE_CLAUDE_STALL_SECONDS` | Mid-stream pause: after line K of the replayed fixture (1-based, flushed), sleep N seconds (a float), then replay the rest. Set both or neither (exit 98 otherwise). A run that goes quiet partway through, for #29's stall rule with a short timeout: `install_fake_claude(env, rec, fixture="read_all", stall_after_line=1, stall_seconds=600)` and `rig run --timeout 2` leave a one-line transcript. |
 | `FAKE_CLAUDE_STALL` | Seconds to sleep before exiting (`forever` = a day): a hung run, for the runner's timeout. |
 | `FAKE_CLAUDE_EXIT` | Exit code (default 0). |
 
-Order: record, answer, session files, stdout, stderr, stall, exit. In the
+Order: start line, answer, session files, stdout (with any mid-stream
+pause), stderr, stall, end line, exit. In the
 replayed stdout and the session files, `{EXPORT}` becomes the cwd and the
 fixtures' session ID (`support.FIXTURE_SESSION`) becomes the `--session-id`
 value, so the transcript matches the run.

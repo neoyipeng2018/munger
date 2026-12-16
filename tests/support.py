@@ -377,11 +377,43 @@ def install_fake_claude(env, record, **settings):
 
 
 def fake_claude_calls(record):
-    """Every invocation the fake recorded in ``record`` (a list, oldest first)."""
+    """Every invocation the fake recorded in ``record`` (a list, oldest first):
+    its start line plus ``ended`` and ``exit_code`` from its end line (``None``
+    while it runs, or if it was SIGKILLed)."""
     record = Path(record)
     if not record.exists():
         return []
-    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines() if line]
+    calls, running = [], {}
+    for line in record.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        data = json.loads(line)
+        if data.get("event") == "end":
+            call = running.pop(data["pid"], None)
+            if call is not None:
+                call.update(ended=data["ended"], exit_code=data["exit_code"])
+            continue
+        data.update(ended=None, exit_code=None)
+        running[data["pid"]] = data
+        calls.append(data)
+    return calls
+
+
+def fake_claude_max_concurrent(calls):
+    """The most fake-claude calls that were running at the same moment. A call
+    with no end (still running, or SIGKILLed) counts as running from then on."""
+    events = []
+    for c in calls:
+        events.append((c["started"], 1))
+        if c["ended"] is not None:
+            events.append((c["ended"], -1))
+    # At a tie, an end comes before a start: back-to-back calls don't overlap.
+    events.sort(key=lambda e: (e[0], e[1]))
+    peak = now = 0
+    for _t, delta in events:
+        now += delta
+        peak = max(peak, now)
+    return peak
 
 
 # -- fixtures ----------------------------------------------------------------

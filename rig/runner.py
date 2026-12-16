@@ -2,8 +2,12 @@
 
 Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
 
-1. resolve ``<branch>`` to a commit: it must be a local branch
-   (``refs/heads/<branch>``) of the public repo;
+1. resolve the harness commit, once: either ``--branch <branch>``, which
+   must be a local branch (``refs/heads/<branch>``) of the public repo, or
+   ``--commit <sha>``, a full 40-hex lowercase commit SHA in it (#41 runs the
+   baseline on ``main``'s commit at lock time, whatever ``main`` is now).
+   Exactly one of the two. The record keeps ``branch`` (``null`` with
+   ``--commit``) and ``harness_commit``;
 2. **export-root check**: ``MUNGER_EXPORT_ROOT`` must not be under a folder
    #18 denies (``/Users``: the file tools could not read the dossier, since
    no rule re-opens a deny); then (created ``0755`` if missing) it must be a
@@ -36,6 +40,7 @@ import collections
 import datetime
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -80,6 +85,22 @@ def branch_commit(repo, branch, env=None):
     if res.returncode != 0:
         raise RunError("%s is not a branch of the public repo %s" % (branch, repo))
     return res.stdout.strip()
+
+
+_FULL_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def full_commit(repo, commit, env=None):
+    """``commit`` itself, once checked to be a full SHA of a commit in ``repo``."""
+    if not isinstance(commit, str) or not _FULL_SHA.match(commit):
+        raise RunError("--commit must be a full 40-hex lowercase commit SHA, got %r" % (commit,))
+    res = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options",
+                          "%s^{commit}" % commit],
+                         cwd=str(repo), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                         env=None if env is None else dict(env))
+    if res.returncode != 0 or res.stdout.strip() != commit:
+        raise RunError("%s is not a commit of the public repo %s" % (commit, repo))
+    return commit
 
 
 def check_export_root(env=None):
@@ -182,13 +203,18 @@ def _kill_group(proc):
             continue
 
 
-def run(case_id, branch, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS):
-    """Export ``case_id`` with ``branch``'s harness and run ``claude`` on it.
+def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None):
+    """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
+    ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it.
+    Exactly one of the two must be given.
 
     Returns a :class:`RunResult` once ``claude`` has exited or been killed;
     raises :class:`RunError` (or ``export.ExportError``) if the run was
     refused, in which case nothing was invoked and no run directory exists.
     """
+    if (branch is None) == (commit is None):
+        raise RunError("give exactly one of a branch and a commit, got branch=%r commit=%r"
+                       % (branch, commit))
     parent_env = dict(os.environ if env is None else env)
     try:
         caseset.check_case_id(case_id)
@@ -196,7 +222,8 @@ def run(case_id, branch, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS):
         raise RunError(str(exc))
     claude = find_claude(parent_env)
     repo = export.repo_root(env=env) if repo is None else export.repo_root(repo, env)
-    commit = branch_commit(repo, branch, env)
+    commit = (branch_commit(repo, branch, env) if commit is None
+              else full_commit(repo, commit, env))
     root = check_export_root(env)
     check_parent_folders(root)
 

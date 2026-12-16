@@ -219,7 +219,7 @@ repo of the current folder.
   it refuses anything that is not a real `<16 hex>` folder directly under the
   export root.
 
-## Runner (`rig run <case> --branch <branch>`)
+## Runner (`rig run <case> --branch <branch> | --commit <sha>`)
 
 #26. `rig/runline.py` holds the **run line** as constants and builders;
 `rig/runner.py` runs it. Both are `RUNNER_FILES` modules.
@@ -283,8 +283,11 @@ repo of the current folder.
   `<run dir>/addition-log.jsonl` first). The login is the normal one. Stdin
   is `/dev/null`; cwd is the export.
 - **Pre-run checks** (refusal, exit 1, nothing invoked, no run directory):
-  the branch must be a local branch of the public repo (`--repo`, default the
-  current one); `claude` must be on `PATH`; the export root must not be
+  exactly one of `--branch <branch>` (a local branch of the public repo:
+  `--repo`, default the current one) and `--commit <sha>` (a full 40-hex
+  lowercase commit SHA in it; #41 runs the baseline on `main`'s commit at
+  lock time). The harness commit is resolved once; the record keeps
+  `branch` (`null` with `--commit`) and `harness_commit`. `claude` must be on `PATH`; the export root must not be
   under `/Users` (#18 denies the file tools there, and no rule re-opens a
   deny), and (created `0755` if missing) must be a real folder, with no symlink on its path, owned by
   the user and not writable by group or others; and no folder from the
@@ -303,8 +306,9 @@ repo of the current folder.
   exited non-zero or ran past `--timeout` seconds (default 3600; the whole
   process group is killed). Leftover processes in the group are killed
   either way.
-- **In-process API**: `runner.run(case_id, branch, repo=None, env=None,
-  timeout=...)` returns a `RunResult` (`run_id`, `run_dir`, `export`,
+- **In-process API**: `runner.run(case_id, branch=None, repo=None, env=None,
+  timeout=..., *, commit=None)` (exactly one of `branch` and the
+  keyword-only `commit`) returns a `RunResult` (`run_id`, `run_dir`, `export`,
   `session_id`, `exit_code`, `timed_out`) or raises `RunError` /
   `export.ExportError`. `paths.claude_project_dir(export)` is where Claude
   Code persists the run's session.
