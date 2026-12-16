@@ -33,6 +33,7 @@ enforces that.
 """
 
 import os
+import re
 from pathlib import Path
 
 PRIVATE = "MUNGER_PRIVATE"
@@ -118,17 +119,46 @@ def forbidden_harness_strings(env=None):
 
     Hooks run outside the sandbox, so a harness that names the private root
     or the home directory could reach them. Kept here so the exporter never
-    spells a root itself: the literal ``munger-private``, ``$HOME`` and
-    ``${HOME}``, ``~/``, the absolute home path and the resolved private root.
-    Answer-key strings come from the key loader; the repo paths from the
-    exporter.
+    spells a root itself: the literals ``munger-private`` and
+    ``munger-cases``; ``$HOME``, ``${HOME}`` and ``${HOME`` (``${HOME:-x}``),
+    likewise ``$USER`` and ``$LOGNAME``; ``~/``; the absolute home path, the
+    same without its leading ``/`` (``cd / && cat Users/x``) and its parent
+    folder (``/Users/``); and the resolved private root. The exporter matches
+    them ignoring case (macOS file systems do). Answer-key strings come from
+    the key loader; the repo paths from the exporter. See also
+    :func:`forbidden_harness_patterns`.
     """
     home = os.path.abspath(_home(env))
+    candidates = ["munger-private", "munger-cases", "$HOME", "${HOME}", "${HOME",
+                  "$USER", "${USER", "$LOGNAME", "${LOGNAME", "~/", home, home.lstrip("/")]
+    parent = os.path.dirname(home)
+    if parent != os.path.dirname(parent):  # not the file-system root
+        candidates.append(parent.rstrip("/") + "/")
+    candidates.append(str(private_root(env)))
     out = []
-    for s in ("munger-private", "$HOME", "${HOME}", "~/", home, str(private_root(env))):
-        if s not in out:
+    for s in candidates:
+        if s and s not in out:
             out.append(s)
     return out
+
+
+# Ways to reach the home directory without spelling it (bytes regexes, case-sensitive).
+_HARNESS_PATTERNS = (
+    ("a shell ~ or ~user", br"(?<![\w~])~(?:[A-Za-z_][\w.-]*)?(?=[\s/\"'`);|&:}\]]|\Z)"),
+    ("a home-directory lookup",
+     br"expanduser|Path\.home\b|\bhomedir\b|getpwuid|getpwnam|[\"']HOME[\"']|\bprintenv\b"),
+)
+
+
+def forbidden_harness_patterns():
+    """``[(description, compiled bytes regex)]`` no exported harness file may match.
+
+    Shell tilde expansion (``~``, ``~user``, ``$(echo ~)``) and the usual
+    home-directory lookups (``expanduser``, ``Path.home``, ``homedir``,
+    ``getpwuid``, ``environ["HOME"]``, ``printenv``). Not exhaustive: a
+    determined obfuscator cannot be stopped statically.
+    """
+    return [(desc, re.compile(rx)) for desc, rx in _HARNESS_PATTERNS]
 
 
 # -- derived paths (layout from spec #20) -------------------------------------

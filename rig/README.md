@@ -53,8 +53,12 @@ function takes an optional `env` mapping; an explicit `env` without `HOME`
 raises instead of falling back to the real home directory.
 
 The strings an exported harness file must never contain because they name a
-root (`munger-private`, `$HOME`, `${HOME}`, `~/`, the absolute home path, the
-resolved private root) also live in `rig/paths.py`: `paths.forbidden_harness_strings(env)`.
+root (`munger-private`, `munger-cases`, `$HOME`, `${HOME`, `$USER`, `$LOGNAME`,
+`~/`, the absolute home path with and without its leading `/`, its parent
+folder, the resolved private root) also live in `rig/paths.py`:
+`paths.forbidden_harness_strings(env)`, matched ignoring case; so do the
+patterns for `~`, `~user` and home-directory lookups (`expanduser`,
+`Path.home`, `environ["HOME"]`, ...): `paths.forbidden_harness_patterns()`.
 The exporter's static harness check (#25) imports them from there rather than
 spelling them; it adds the repo paths and the answer-key strings itself.
 
@@ -190,8 +194,12 @@ repo of the current folder.
 - **Refusals** (exit 1; the partial export is deleted): an unknown case or
   commit; a symlink or submodule anywhere in the case folder or the harness;
   anything outside the allowed set, in particular any `experiments` path
-  component; and the **static harness check**: a harness file containing a
-  `paths.forbidden_harness_strings` string (rule `root`), the public repo's
+  component; a harness that `git archive` changed or dropped (the commit's
+  `.gitattributes` `export-ignore`/`export-subst`, eol conversion or a filter:
+  every written file must have its blob's ID); and the **static harness
+  check**: a harness file whose path or bytes contain, ignoring case, a
+  `paths.forbidden_harness_strings` string or match a
+  `paths.forbidden_harness_patterns` pattern (rule `root`), the public repo's
   path (`repo_path`), the case repo's path (`case_repo_path`) or any
   `keys.answer_key_strings()` string (`answer_key`; fails closed). Each
   violation names the file and the rule.

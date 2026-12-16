@@ -460,5 +460,74 @@ class Cleanup(ExportBase):
         self.assertTrue(result.path.is_dir())
 
 
+class GitAttributes(ExportBase):
+    """``git archive`` applies the commit's ``.gitattributes`` (and git config filters).
+    The export must still hold exactly the harness blobs of the commit, or be refused."""
+
+    def refused_with(self, files, *needles):
+        repo, sha = self.harness_with(files, executable=self.executable)
+        self.assert_refused(self.rig_export(sha=sha, repo=repo), *needles)
+
+    def test_export_ignore_cannot_silently_drop_a_harness_file(self):
+        self.refused_with(dict(HARNESS, **{".gitattributes": ".claude/hooks/stop.py export-ignore\n"}),
+                          ".claude/hooks/stop.py")
+
+    def test_export_subst_cannot_rewrite_a_harness_file(self):
+        self.refused_with(dict(HARNESS, **{"CLAUDE.md": "Built from $Format:%H$ by $Format:%ae$\n",
+                                           ".gitattributes": "CLAUDE.md export-subst\n"}), "CLAUDE.md")
+
+    def test_eol_conversion_cannot_rewrite_a_harness_file(self):
+        self.refused_with(dict(HARNESS, **{".gitattributes": "*.py text eol=crlf\n"}),
+                          ".claude/hooks/stop.py")
+
+    def test_submodule_in_the_harness_is_refused(self):
+        repo, sha = self.harness_with(dict(HARNESS))
+        support.git(repo, "update-index", "--add", "--cacheinfo", "160000,%s,.claude/vendor" % sha,
+                    env=self.env)
+        support.git(repo, "commit", "-qm", "submodule", env=self.env)
+        sha = support.git(repo, "rev-parse", "HEAD", env=self.env)
+        self.assert_refused(self.rig_export(sha=sha, repo=repo), "submodule", ".claude/vendor")
+
+
+class StaticHarnessCheckVariants(ExportBase):
+    """Spellings of the forbidden strings that a plain, case-sensitive search misses."""
+
+    def refuse(self, rel, text, rule="root"):
+        repo, sha = self.harness_with(dict(HARNESS, **{rel: text}), executable=self.executable)
+        self.assert_refused(self.rig_export(sha=sha, repo=repo), rel, rule)
+
+    def test_matching_ignores_case(self):
+        # macOS file systems are case-insensitive: /USERS/X/Munger-Private opens the private root.
+        c01 = self.world.cases["C01"]
+        for text, rule in (("MUNGER-PRIVATE/keys", "root"), (str(self.world.home).upper(), "root"),
+                           (str(self.world.cases_repo).upper(), "case_repo_path"),
+                           (c01.reports[0][2].upper(), "answer_key")):
+            with self.subTest(text=text):
+                self.refuse(".claude/hooks/stop.py", HOOK + "X = %r\n" % text, rule)
+
+    def test_file_names_are_checked_too(self):
+        self.refuse(".claude/skills/munger-private/SKILL.md", "# a skill\n")
+        self.refuse(".claude/skills/%s.md" % self.world.cases["C02"].secret_strings[0].replace("/", "_"),
+                    "# a skill\n", "answer_key")
+
+    def test_other_ways_to_reach_the_home_directory(self):
+        home = str(self.world.home)
+        for text in ('cat "${HOME:-/x}/f"', "cat /Users/$USER/x", "cat ${USER}/x", "ls $LOGNAME",
+                     "cd ~%s && ls" % os.path.basename(home), "D=$(echo ~)", "cd ~ && ls",
+                     "cd ~; ls", "p = Path.home() / 'x'", "os.path.expanduser('~x')",
+                     "os.environ['HOME']", 'os.getenv("HOME")', "require('os').homedir()",
+                     "cd / && cat %s/x" % home.lstrip("/"), "ls %s/" % os.path.dirname(home),
+                     "ls ../munger-cases/cases"):
+            with self.subTest(text=text):
+                self.refuse(".claude/hooks/stop.py", HOOK + "# %s\n" % text)
+
+    def test_ordinary_text_is_not_refused(self):
+        text = ("# Harness\n\nApprox ~10% of reports; ~~struck~~ text; the home page;\n"
+                "use a~b for ranges.\n")
+        repo, sha = self.harness_with(dict(HARNESS, **{"CLAUDE.md": text}))
+        res = self.rig_export(sha=sha, repo=repo)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

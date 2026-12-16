@@ -31,12 +31,18 @@ Refusals (:class:`ExportError`; any partial export is deleted first):
   link or anything but files and folders;
 * anything outside the allowed set was exported, in particular any path
   with an ``experiments`` component (#20 story 47);
+* ``git archive`` changed or dropped a harness file (the commit's
+  ``.gitattributes``: ``export-ignore``, ``export-subst``, eol conversion,
+  a filter): every written file must have the ID of its blob at the commit;
 * the **static harness check** fails. Hooks run outside the sandbox, so
-  every exported harness file is searched (as bytes) for:
+  every exported harness file's path and bytes are searched, ignoring
+  (ASCII) case, for:
 
   - ``root``: the strings of :func:`rig.paths.forbidden_harness_strings`
-    (the private root's name and path, the home variable, ``~/``, the home
-    path);
+    (the private and case roots' names, the private path, the home, user
+    and logname variables, ``~/``, the home path and its parent), and the
+    patterns of :func:`rig.paths.forbidden_harness_patterns` (``~``,
+    ``~user``, home-directory lookups; these match case-sensitively);
   - ``repo_path``: the absolute path of the public repo;
   - ``case_repo_path``: the absolute path of the case repo;
   - ``answer_key``: every answer-key string of every case
@@ -184,10 +190,15 @@ def _safe_rel(name):
 
 
 def _export_harness(repo, commit, dest, env):
-    """Write the harness files at ``commit`` into ``dest``; return their relative paths."""
-    listing = _git(repo, ["ls-tree", "-z", "--name-only", commit, "--"] + list(HARNESS_PATHS),
-                   env, "the public repo").decode("utf-8")
-    present = sorted(n for n in listing.split("\0") if n in HARNESS_PATHS)
+    """Write the harness files at ``commit`` into ``dest``; return their relative paths.
+
+    ``git archive`` applies the commit's ``.gitattributes`` (``export-ignore``,
+    ``export-subst``, ``ident``, eol conversion) and git-config filters (LFS),
+    so the written files are checked against the commit's blobs: the same
+    paths and the same object IDs, or the export is refused.
+    """
+    blobs = _harness_blobs(repo, commit, env)
+    present = sorted({rel.split("/")[0] for rel in blobs})
     if not present:
         return []
     data = _git(repo, ["archive", "--format=tar", commit, "--"] + present, env, "the public repo")
@@ -208,7 +219,49 @@ def _export_harness(repo, commit, dest, env):
             else:
                 raise ExportError("the harness at %s holds %s, which is not a file or folder"
                                   % (commit[:12], rel))
+    problems = ["%s: in the commit but not in git archive's output (export-ignore?)" % rel
+                for rel in sorted(set(blobs) - set(written))]
+    problems += ["%s: in git archive's output but not a file in the commit" % rel
+                 for rel in sorted(set(written) - set(blobs))]
+    problems += ["%s: git archive changed it (export-subst, ident, eol or a filter?)" % rel
+                 for rel in sorted(set(written) & set(blobs))
+                 if _object_id((dest / rel).read_bytes(), blobs[rel]) != blobs[rel]]
+    if problems:
+        raise ExportError("the exported harness differs from commit %s (.gitattributes or git "
+                          "config)" % commit[:12], problems)
     return sorted(written)
+
+
+def _harness_blobs(repo, commit, env):
+    """``{relative path: blob ID}`` of the harness at ``commit``; refuses links and submodules."""
+    raw = _git(repo, ["ls-tree", "-r", "-z", "--full-tree", commit, "--"] + list(HARNESS_PATHS),
+               env, "the public repo")
+    blobs, bad = {}, []
+    for entry in filter(None, raw.split(b"\0")):
+        meta, name = entry.split(b"\t", 1)
+        mode, kind, oid = meta.decode("ascii").split()
+        try:
+            rel = name.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ExportError("the harness at %s has a path that is not UTF-8: %r" % (commit[:12], name))
+        if rel.split("/")[0] not in HARNESS_PATHS:
+            continue
+        if mode == _GIT_SUBMODULE or kind != "blob":
+            bad.append("%s (submodule)" % rel)
+        elif mode == _GIT_SYMLINK:
+            bad.append("%s (symlink)" % rel)
+        else:
+            blobs[rel] = oid
+    if bad:
+        raise ExportError("the harness at %s holds a symlink or submodule, which the static check "
+                          "cannot follow" % commit[:12], bad)
+    return blobs
+
+
+def _object_id(data, like):
+    """The git blob ID of ``data``, in the hash of ``like`` (SHA-1 or SHA-256 repos)."""
+    algo = "sha256" if len(like) == 64 else "sha1"
+    return hashlib.new(algo, b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def _export_case(case_id, commit, dest, env):
@@ -315,15 +368,23 @@ def forbidden_strings(repo, env=None):
 
 
 def _static_check(path, harness, forbidden):
+    """Search each harness file's path and bytes: strings ignoring (ASCII) case, then patterns."""
+    needles = [(rule, s, s.encode("utf-8").lower()) for rule, s in forbidden]
+    patterns = paths.forbidden_harness_patterns()
     violations = []
     for rel in harness:
-        data = (path / rel).read_bytes()
-        hits = {}
-        for rule, s in forbidden:
-            if s.encode("utf-8") in data:
-                hits.setdefault(rule, []).append(s)
-        for rule, strings in hits.items():
-            violations.append("%s: [%s] contains %s" % (rel, rule, ", ".join(repr(s) for s in strings)))
+        for where, data in (("its path ", rel.encode("utf-8")), ("", (path / rel).read_bytes())):
+            low = data.lower()
+            hits = collections.OrderedDict()
+            for rule, s, needle in needles:
+                if needle in low:
+                    hits.setdefault(rule, []).append(repr(s))
+            for desc, rx in patterns:
+                m = rx.search(data)
+                if m:
+                    hits.setdefault("root", []).append("%s (%r)" % (desc, m.group(0).decode("utf-8", "replace")))
+            for rule, strings in hits.items():
+                violations.append("%s: [%s] %scontains %s" % (rel, rule, where, ", ".join(strings)))
     if violations:
         raise ExportError("static harness check failed (hooks run outside the sandbox)", violations)
 
