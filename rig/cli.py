@@ -13,11 +13,12 @@ import argparse
 import json
 import sys
 
-from rig import cases, paths, version
+from rig import cases, experiment, paths, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
+# Implemented: render, set-version (#23, rig/cases.py); init (#39, rig/experiment.py).
 STUBS = (
     ("check", "run the case check script on a case", "#24"),
     ("key", "validate answer keys (key check <case>)", "#22"),
@@ -26,7 +27,6 @@ STUBS = (
     ("score", "score runs from their transcripts", "#31"),
     ("selftest", "run the sandbox probe kit self-test", "#34"),
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
-    ("init", "start an experiment and write its PREREG skeleton", "#39"),
     ("lock", "lock PREREG.md or FREEZE.md into the private ledger", "#40"),
     ("run-arm", "run an experiment arm (baseline or treatment)", "#41"),
 )
@@ -95,6 +95,9 @@ def build_parser():
     p.set_defaults(func=cmd_render)
     p = sub.add_parser("set-version", help="print the case-set version for cases/SET at MUNGER_CASES_REF")
     p.set_defaults(func=cmd_set_version)
+    p = sub.add_parser("init", help="start an experiment and write its PREREG skeleton")
+    experiment.configure(p)
+    p.set_defaults(func=experiment.run)
     p = sub.add_parser("paths", help="print the resolved roots (env overrides applied) as JSON")
     p.set_defaults(func=cmd_paths)
     p = sub.add_parser("runner-version", help="print RUNNER_VERSION")
