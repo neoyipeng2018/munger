@@ -37,7 +37,8 @@ class RunnerVersion(unittest.TestCase):
     def test_covers_exporter_runner_run_line_and_validity(self):
         self.assertEqual(
             sorted(RUNNER_FILES),
-            ["rig/caseset.py", "rig/collect.py", "rig/export.py", "rig/keys.py", "rig/paths.py", "rig/runline.py", "rig/runner.py",
+            ["rig/caseset.py", "rig/collect.py", "rig/export.py", "rig/keys.py", "rig/lock.py",
+             "rig/paths.py", "rig/runline.py", "rig/runner.py",
              "rig/validity.py", "rig/verdict.py", "rig/yaml_subset.py"],
         )
 

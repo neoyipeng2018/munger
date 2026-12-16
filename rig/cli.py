@@ -20,11 +20,10 @@ EXIT_NOT_IMPLEMENTED = 3
 # (name, one-line help, ticket that implements it)
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
-# score (#31, rig/score.py); run (#26, rig/runner.py).
+# score (#31, rig/score.py); run (#26, rig/runner.py); lock (#40, rig/lock.py).
 STUBS = (
     ("selftest", "run the sandbox probe kit self-test", "#34"),
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
-    ("lock", "lock PREREG.md or FREEZE.md into the private ledger", "#40"),
     ("run-arm", "run an experiment arm (baseline or treatment)", "#41"),
 )
 
@@ -142,6 +141,20 @@ def cmd_run(args):
     return 1 if failed else 0
 
 
+def _configure_lock(parser):
+    # rig/lock.py is a RUNNER_FILES module: imported when needed, as in cmd_export.
+    parser.add_argument("kind", choices=("freeze", "prereg"), help="which file to lock")
+    parser.add_argument("experiment", help="the experiment, NNN-<slug>")
+    parser.add_argument("--repo", default=None,
+                        help="the public repo (default: the git repo of the current folder)")
+
+
+def cmd_lock(args):
+    """Lock experiments/<exp>/PREREG.md or FREEZE.md into the ledger (rig/lock.py)."""
+    from rig import lock
+    return lock.run(args)
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -205,6 +218,10 @@ def build_parser():
     p = sub.add_parser("init", help="start an experiment and write its PREREG skeleton")
     experiment.configure(p)
     p.set_defaults(func=experiment.run)
+    p = sub.add_parser("lock", help="lock PREREG.md or FREEZE.md (committed and pushed) into "
+                                    "the private ledger")
+    p.set_defaults(func=cmd_lock)
+    _configure_lock(p)
     p = sub.add_parser("paths", help="print the resolved roots (env overrides applied) as JSON")
     p.set_defaults(func=cmd_paths)
     p = sub.add_parser("runner-version", help="print RUNNER_VERSION")
