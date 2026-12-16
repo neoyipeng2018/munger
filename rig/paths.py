@@ -51,6 +51,10 @@ DEFAULTS = {
 
 PATH_VARS = (PRIVATE, CASES, EXPORT_ROOT, CLAUDE_HOME)
 
+# Name of the experiments folder, both in the public repo and in the private
+# root. Never exported into a run (#20 story 47).
+EXPERIMENTS = "experiments"
+
 
 def _raw(name, env):
     env = os.environ if env is None else env
@@ -153,7 +157,17 @@ def run_dir(run_id, env=None):
 
 
 def private_experiments_dir(env=None):
-    return private_root(env) / "experiments"
+    return private_root(env) / EXPERIMENTS
+
+
+def private_experiment_dir(name, env=None):
+    """The private twin of experiment ``NNN-<slug>``."""
+    return private_experiments_dir(env) / name
+
+
+def public_experiments_dir(repo_root):
+    """``experiments/`` in the public repo working copy at ``repo_root``."""
+    return Path(os.path.abspath(str(repo_root))) / EXPERIMENTS
 
 
 def ledger_file(env=None):

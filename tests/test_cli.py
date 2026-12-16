@@ -8,6 +8,9 @@ RIG_SUBCOMMANDS = (
     "render", "check", "set-version", "key", "export", "run", "score",
     "selftest", "shakedown", "init", "lock", "run-arm",
 )
+# Subcommands whose ticket has landed; the rest must still be stubs.
+IMPLEMENTED = ("init",)
+STUB_SUBCOMMANDS = tuple(n for n in RIG_SUBCOMMANDS if n not in IMPLEMENTED)
 REPORT_STAGES = ("freeze", "confirm", "final")
 EXIT_NOT_IMPLEMENTED = 3
 
@@ -30,7 +33,7 @@ class RigCli(unittest.TestCase):
             self.assertIn(name, res.stdout)
 
     def test_stubs_exit_non_zero_with_not_implemented(self):
-        for name in RIG_SUBCOMMANDS:
+        for name in STUB_SUBCOMMANDS:
             for extra in ([], ["C01", "--sha", "abc123", "-x"]):
                 with self.subTest(name=name, extra=extra):
                     res = support.run_rig([name] + extra, self.env)
@@ -41,7 +44,7 @@ class RigCli(unittest.TestCase):
 
     def test_stubs_refuse_with_not_implemented_when_options_come_first(self):
         # e.g. `rig export --sha <commit> <case>` or `rig run-arm --arm baseline`
-        for name in RIG_SUBCOMMANDS:
+        for name in STUB_SUBCOMMANDS:
             with self.subTest(name=name):
                 res = support.run_rig([name, "--sha", "abc123", "C01"], self.env)
                 self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED, res.stderr)
