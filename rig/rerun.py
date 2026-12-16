@@ -96,7 +96,13 @@ def run_slot(case_id, branch=None, repo=None, env=None, *, prior=(), **run_kwarg
     ``timeout``, ``experiment``, ``arm``, ``run_number``, ``stall_seconds``)
     go to every ``runner.run`` call unchanged. Returns a :class:`SlotResult`;
     raises :class:`RerunError` for a bad ``prior`` (before running anything)
-    and lets ``runner.RunError`` and ``export.ExportError`` through."""
+    and lets ``runner.RunError`` and ``export.ExportError`` through.
+
+    Whatever an attempt raises (a refusal, ``KeyboardInterrupt``, ...)
+    propagates as is, with ``attempts`` set on it: the slot's
+    :class:`Attempt` list so far, ``prior`` ones included, oldest first
+    (``[]`` if none). A ``RunError`` for a ``claude`` that could not start
+    names its own run directory; that run is not in the list."""
     attempts = []
     if prior:
         latest = index.latest(env)
@@ -122,16 +128,25 @@ def run_slot(case_id, branch=None, repo=None, env=None, *, prior=(), **run_kwarg
     if attempts and attempts[-1].disposition == VALID:
         return SlotResult(attempts[-1], attempts, False, [])
     runs = []
-    while len(attempts) < MAX_ATTEMPTS:
-        replaces = {}
-        if attempts:
-            replaces = {"replaces_run_id": attempts[-1].run_id,
-                        "replaces_reason": reason(attempts[-1])}
-        res = runner.run(case_id, branch, repo=repo, env=env, **dict(run_kwargs, **replaces))
-        runs.append(res)
-        attempt = Attempt(res.run_id, res.run_dir, res.disposition, list(res.failed_checks),
-                          replaces.get("replaces_run_id"))
-        attempts.append(attempt)
-        if attempt.disposition == VALID:
-            return SlotResult(attempt, attempts, False, runs)
+    try:
+        while len(attempts) < MAX_ATTEMPTS:
+            replaces = {}
+            if attempts:
+                replaces = {"replaces_run_id": attempts[-1].run_id,
+                            "replaces_reason": reason(attempts[-1])}
+            res = runner.run(case_id, branch, repo=repo, env=env, **dict(run_kwargs, **replaces))
+            runs.append(res)
+            attempt = Attempt(res.run_id, res.run_dir, res.disposition, list(res.failed_checks),
+                              replaces.get("replaces_run_id"))
+            attempts.append(attempt)
+            if attempt.disposition == VALID:
+                return SlotResult(attempt, attempts, False, runs)
+    except BaseException as exc:
+        # Part-way through the slot (a refusal, an interrupt, a crash): the
+        # caller still learns the attempts made so far, to record or resume.
+        try:
+            exc.attempts = list(attempts)
+        except Exception:  # an exception type that takes no attributes
+            pass
+        raise
     return SlotResult(None, attempts, True, runs)

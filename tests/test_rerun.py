@@ -127,6 +127,55 @@ class ReplacesADiscardedRun(RerunBase):
         self.assertEqual(c["replaces_reason"]["disposition"], "unclean")
 
 
+class RefusedPartWay(RerunBase):
+    """A refusal after the slot's first attempt: the attempts already made
+    are not lost (#41 records them in the arm's run list)."""
+
+    # The second `claude --version` (the second attempt's pre-run check)
+    # reports another version: that attempt is refused before it runs.
+    SECOND_REFUSED = [None, "9.9.9 (Claude Code)"]
+
+    def test_rig_run_names_the_earlier_attempts_before_the_refusal(self):
+        self.install(sequence=[INFRA], version_sequence=self.SECOND_REFUSED)
+        res = self.rerun()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        (a,) = self.records()
+        self.assertEqual(a["disposition"], "infra_failed")
+        self.assertEqual(res.stdout, "")
+        named = res.stderr.find(a["run_id"])
+        self.assertNotEqual(named, -1, res.stderr)
+        self.assertIn("discarded", res.stderr)
+        self.assertLess(named, res.stderr.index("refused"), res.stderr)
+
+    def test_run_slot_attaches_the_attempts_to_the_error(self):
+        from rig import rerun, runner
+        self.install(sequence=[INFRA], version_sequence=self.SECOND_REFUSED)
+        with self.assertRaises(runner.RunError) as cm:
+            rerun.run_slot("C01", "main", repo=self.repo, env=self.env)
+        (a,) = self.records()
+        self.assertEqual([t.run_id for t in cm.exception.attempts], [a["run_id"]])
+        self.assertEqual(cm.exception.attempts[0].disposition, "infra_failed")
+
+    def test_prior_attempts_are_attached_too(self):
+        from rig import rerun, runner
+        # Version calls: a's own run, then the resumed slot's first attempt (b), then c.
+        self.install(sequence=[INFRA, INFRA], version_sequence=[None, None, "9.9.9 (Claude Code)"])
+        self.rig_run()
+        (a,) = self.records()
+        with self.assertRaises(runner.RunError) as cm:
+            rerun.run_slot("C01", "main", repo=self.repo, env=self.env, prior=[a["run_id"]])
+        a, b = self.records()
+        self.assertEqual([t.run_id for t in cm.exception.attempts], [a["run_id"], b["run_id"]])
+
+    def test_a_refusal_before_any_attempt_carries_none(self):
+        from rig import rerun, runner
+        self.install(version="9.9.9 (Claude Code)")
+        with self.assertRaises(runner.RunError) as cm:
+            rerun.run_slot("C01", "main", repo=self.repo, env=self.env)
+        self.assertEqual(cm.exception.attempts, [])
+
+
 class GivesUp(RerunBase):
     def test_three_failures_stop_the_slot_with_a_clear_report(self):
         self.install(sequence=[INFRA, INFRA, INFRA, {}])

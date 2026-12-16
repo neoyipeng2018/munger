@@ -118,16 +118,14 @@ def cmd_run(args):
         else:
             slot = rerun.run_slot(args.case, args.branch, **kwargs)
     except (runner.RunError, export.ExportError) as exc:
+        # A slot refused part-way: its attempts so far first (rig/rerun.py).
+        _report_discarded(getattr(exc, "attempts", []))
         print("rig run: refused: %s" % exc, file=sys.stderr)
         return 1
     if not args.rerun:
         print(res.run_dir)
         return 1 if _report_run(res, timeout, stall) else 0
-    for n, attempt in enumerate(slot.attempts, 1):
-        if attempt.disposition != rerun.VALID:
-            print("rig run: attempt %d of %d discarded: %s %s: %s"
-                  % (n, rerun.MAX_ATTEMPTS, attempt.run_dir, attempt.disposition,
-                     ", ".join(attempt.failed_checks)), file=sys.stderr)
+    _report_discarded(slot.attempts)
     if slot.exhausted:
         print("rig run: %s: no valid run after %d attempts; giving up on this slot (%s)"
               % (args.case, rerun.MAX_ATTEMPTS, ", ".join(a.run_id for a in slot.attempts)),
@@ -138,6 +136,16 @@ def cmd_run(args):
         print("rig run: %s replaces %s" % (slot.valid.run_id, slot.valid.replaces_run_id),
               file=sys.stderr)
     return 1 if _report_run(slot.runs[-1], timeout, stall) else 0
+
+
+def _report_discarded(attempts):
+    """Name each discarded attempt of a slot (rig/rerun.py) on stderr."""
+    from rig import rerun
+    for n, attempt in enumerate(attempts, 1):
+        if attempt.disposition != rerun.VALID:
+            print("rig run: attempt %d of %d discarded: %s %s: %s"
+                  % (n, rerun.MAX_ATTEMPTS, attempt.run_dir, attempt.disposition,
+                     ", ".join(attempt.failed_checks)), file=sys.stderr)
 
 
 def _report_run(res, timeout, stall):

@@ -821,6 +821,11 @@ one place in a schedule that needs a valid run (a case, an arm, a run number).
 - **Refusals stop the slot**: `runner.RunError` and `export.ExportError` are
   raised as is (nothing ran, and running again wouldn't help). So is the
   `RunError` for a `claude` that could not start; that run is on disk.
+  Whatever an attempt raises (a refusal, `KeyboardInterrupt`, a crash)
+  carries `exc.attempts`: the slot's `Attempt`s so far, `prior` ones
+  included, oldest first (`[]` if none), so the caller can record or resume
+  them. The run of a `claude` that could not start is not among them (its
+  directory is in the message).
 - **Resume** (#41): `prior` lists the slot's earlier attempts by run ID,
   oldest first. They count towards the 3, the next attempt replaces the last
   of them, and a valid last one fills the slot without running anything. Each
@@ -840,7 +845,8 @@ on stderr (`attempt N of 3 discarded: <run dir> <disposition>: <checks>`),
 then stdout gets the valid run's directory (its exit status as for a plain
 `rig run`), or, after 3 discarded attempts, nothing on stdout, `no valid run
 after 3 attempts; giving up on this slot (<run ids>)` on stderr, and exit 1.
-Without `--rerun`, `rig run` runs once.
+A refusal part-way names the discarded attempts so far the same way, then
+`refused: ...`, and exits 1. Without `--rerun`, `rig run` runs once.
 
 ## Pre-registration locks (`rig lock prereg|freeze <exp>`)
 
