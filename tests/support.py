@@ -100,6 +100,10 @@ def base_env(home):
     }
     env.update({
         "HOME": str(home),
+        # No test may reach the real Claude Code: the only `claude` on this PATH
+        # is the fake, which exits 98 unless a test installed it
+        # (install_fake_claude sets FAKE_CLAUDE_RECORD).
+        "PATH": fake_claude_path(),
         "PYTHONDONTWRITEBYTECODE": "1",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
@@ -318,6 +322,8 @@ class World:
             paths.CASES_REF: "main",
             paths.EXPORT_ROOT: str(self.export_root),
             paths.CLAUDE_HOME: str(self.claude_home),
+            # Claude Code's managed-settings folder, which `rig selftest` checks (#34).
+            paths.CLAUDE_MANAGED: str(tmp / "managed"),
         })
         for name in paths.PATH_VARS:
             assert_not_real(self.env[name])
@@ -360,16 +366,28 @@ def fake_claude_path():
     return os.pathsep.join(dirs)
 
 
-def install_fake_claude(env, record, **settings):
+SELFTEST_BYPASS = "RIG_SELFTEST_BYPASS"
+
+
+def install_fake_claude(env, record, selftest_bypass=True, **settings):
     """Point ``env`` at the fake claude; returns ``env`` (changed in place).
 
     ``PATH`` becomes :func:`fake_claude_path`; ``FAKE_CLAUDE_RECORD`` is
     ``record``; each keyword sets ``FAKE_CLAUDE_<KEY>`` (``fixture="read_all"``,
     ``answer="..."``, ``session="read_all"``, ``exit=3``, ``stall="forever"``,
     ``stderr="..."``). ``None`` removes it.
+
+    ``selftest_bypass`` (default true) sets ``RIG_SELFTEST_BYPASS=1``: the fake
+    has no ``rig selftest`` pass, so without it the runner's gate (#34) would
+    refuse every run; such runs are recorded ``selftest_bypassed: true``.
+    ``False`` removes it (the gate's own tests).
     """
     env["PATH"] = fake_claude_path()
     env["FAKE_CLAUDE_RECORD"] = str(record)
+    if selftest_bypass:
+        env[SELFTEST_BYPASS] = "1"
+    else:
+        env.pop(SELFTEST_BYPASS, None)
     for key, value in settings.items():
         name = "FAKE_CLAUDE_" + key.upper()
         if value is None:
@@ -384,9 +402,16 @@ def install_fake_claude(env, record, **settings):
 def fake_claude_calls(record):
     """Every run invocation the fake recorded in ``record`` (a list, oldest
     first): its start line plus ``ended`` and ``exit_code`` from its end line
-    (``None`` while it runs, or if it was SIGKILLed). ``claude purge`` calls
-    are left out: :func:`fake_claude_purges` has them."""
-    return [c for c in _fake_claude_invocations(record) if c.get("subcommand") != "purge"]
+    (``None`` while it runs, or if it was SIGKILLed). ``claude purge`` and
+    ``claude --version`` calls are left out: :func:`fake_claude_purges` and
+    :func:`fake_claude_versions` have them."""
+    return [c for c in _fake_claude_invocations(record)
+            if c.get("subcommand") not in ("purge", "version")]
+
+
+def fake_claude_versions(record):
+    """The ``claude --version`` invocations the fake recorded (the gate, #34)."""
+    return [c for c in _fake_claude_invocations(record) if c.get("subcommand") == "version"]
 
 
 def fake_claude_purges(record):

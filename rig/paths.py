@@ -298,3 +298,54 @@ def cases_repo_path(path, env=None):
 
 def claude_projects_dir(env=None):
     return claude_home(env) / "projects"
+
+
+# -- the probe self-test (#34) ---------------------------------------------------
+
+# Overrides the folder of Claude Code's managed settings (tests point it at a
+# temp dir). Not a rig root: ``roots()`` leaves it out.
+CLAUDE_MANAGED = "MUNGER_CLAUDE_MANAGED_DIR"
+CLAUDE_MANAGED_DEFAULT = "/Library/Application Support/ClaudeCode"
+
+
+def home_dir(env=None):
+    """``$HOME`` as an absolute path (an explicit ``env`` must hold it)."""
+    return Path(os.path.abspath(_home(env)))
+
+
+def selftest_file(env=None):
+    """``selftest.json``: every ``rig selftest`` attempt, keyed by RUNNER_VERSION
+    and ``claude --version``; the runner's gate reads the latest one for its pair."""
+    return private_root(env) / "selftest.json"
+
+
+def selftest_evidence_dir(attempt_id, env=None):
+    """Where an attempt's probe runs (record, transcript, stderr) are kept."""
+    return private_root(env) / "selftest" / attempt_id
+
+
+def selftest_decoy_dir(name, env=None):
+    """The self-test's decoy folder ``$HOME/<name>``: under the home folder, like
+    the real private root and the public repo, so the run line's ``/Users``
+    denials are what keep the agent out of it."""
+    return home_dir(env) / name
+
+
+def claude_global_config(env=None):
+    """Claude Code's global config ``$HOME/.claude.json`` (its ``projects``
+    entries are what ``claude purge`` removes)."""
+    return home_dir(env) / ".claude.json"
+
+
+def claude_history_file(env=None):
+    """``<MUNGER_CLAUDE_HOME>/history.jsonl``: prompt history, one line per prompt
+    with its ``project``; ``claude purge`` removes a project's lines."""
+    return claude_home(env) / "history.jsonl"
+
+
+def claude_managed_dir(env=None):
+    """Claude Code's managed settings folder (managed settings outrank
+    ``--settings``); ``MUNGER_CLAUDE_MANAGED_DIR`` overrides it."""
+    env = os.environ if env is None else env
+    value = (env.get(CLAUDE_MANAGED) or "").strip()
+    return Path(os.path.abspath(value or CLAUDE_MANAGED_DEFAULT))

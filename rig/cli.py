@@ -20,9 +20,8 @@ EXIT_NOT_IMPLEMENTED = 3
 # (name, one-line help, ticket that implements it)
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
-# score (#31, rig/score.py); run (#26, rig/runner.py).
+# score (#31, rig/score.py); run (#26, rig/runner.py); selftest (#34, rig/selftest.py).
 STUBS = (
-    ("selftest", "run the sandbox probe kit self-test", "#34"),
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
     ("lock", "lock PREREG.md or FREEZE.md into the private ledger", "#40"),
     ("run-arm", "run an experiment arm (baseline or treatment)", "#41"),
@@ -131,6 +130,17 @@ def cmd_run(args):
     return 1 if failed else 0
 
 
+def cmd_selftest(args):
+    """Run the probe kit (rig/selftest.py); exit 0 only if every item passed."""
+    # Imported here for the same reason as rig/export.py in cmd_export.
+    from rig import selftest
+    if args.timeout is None:
+        args.timeout = selftest.RUN_TIMEOUT_SECONDS
+    if args.seed_timeout is None:
+        args.seed_timeout = selftest.SEED_TIMEOUT_SECONDS
+    return selftest.run(args)
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -185,6 +195,17 @@ def build_parser():
                    help="kill claude after this many seconds (default: rig/runner.py's "
                         "RUN_TIMEOUT_SECONDS, an hour)")
     p.set_defaults(func=cmd_run)
+    p = sub.add_parser("selftest", help="run the sandbox probe kit through the real run line and "
+                                        "record the result (runs refuse until it passes)")
+    p.add_argument("--timeout", type=_positive_seconds, default=None,
+                   help="kill probe runs A, B and L after this many seconds (default: "
+                        "rig/selftest.py's RUN_TIMEOUT_SECONDS)")
+    p.add_argument("--seed-timeout", type=_positive_seconds, default=None,
+                   help="the seed run's timeout, whose kill item 10 checks; it must outlast the "
+                        "seed's steps and run B's first steps (default: SEED_TIMEOUT_SECONDS)")
+    p.add_argument("--keep-decoys", action="store_true",
+                   help="leave the decoy folder in the home folder for inspection")
+    p.set_defaults(func=cmd_selftest)
     p = sub.add_parser("score", help="score a run's read coverage from its transcript (JSON on stdout)")
     score.configure(p)
     p.set_defaults(func=score.run)
