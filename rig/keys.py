@@ -197,7 +197,8 @@ def _parse(data, case_id):
 
     if "hiding_report" in data:
         hiding = data["hiding_report"]
-        listed = [r.get("file") for r in data.get("reports") or [] if isinstance(r, dict)]
+        reports = data.get("reports")
+        listed = [r.get("file") for r in reports if isinstance(r, dict)] if isinstance(reports, list) else []
         if hiding in listed and _is_plain_file_name(hiding):
             key["hiding_report"] = hiding
         else:
@@ -293,8 +294,8 @@ def list_keys(env=None):
 
     Other files in ``keys/`` (the ``.md`` notes, dotfiles) are ignored. Raises
     :class:`AnswerKeyError` if ``keys/`` does not exist, or a ``.yaml`` file's
-    stem is not a valid case ID, or a ``.yml`` file is present (it would be
-    silently skipped otherwise).
+    stem is not a valid case ID, or a ``.yml`` file or a suffix in another
+    case (``.YAML``) is present (it would be silently skipped otherwise).
     """
     kdir = paths.keys_dir(env)
     if not kdir.is_dir():
@@ -304,7 +305,9 @@ def list_keys(env=None):
         name = path.name
         if name.startswith("."):
             continue
-        if name.endswith(".yml"):
+        # Any case of .yml/.yaml other than exactly .yaml would be skipped here,
+        # yet on a case-insensitive file system load_key would still read it.
+        if name.lower().endswith((".yml", ".yaml")) and not name.endswith(KEY_SUFFIX):
             raise AnswerKeyError("%s: answer keys are named <case_id>%s" % (path, KEY_SUFFIX))
         if name.endswith(KEY_SUFFIX):
             stem = name[: -len(KEY_SUFFIX)]
@@ -383,7 +386,12 @@ def all_key_notes(env=None):
 # -- rig key check ----------------------------------------------------------------------
 
 def _documents(case_id, commit, env):
-    """``[file name]`` of the files directly in ``cases/<id>/documents/`` at ``commit``, sorted."""
+    """``(files, others)`` directly in ``cases/<id>/documents/`` at ``commit``, each sorted.
+
+    ``files`` are the regular files' names; ``others`` the names of every
+    other entry (subdirectory, symlink, submodule), which the export would
+    carry but no key can list.
+    """
     rel = paths.cases_repo_path(paths.documents_dir(case_id, env), env)
     try:
         res = subprocess.run(["git", "ls-tree", "-z", "--full-tree", commit, "--", rel + "/"],
@@ -393,12 +401,33 @@ def _documents(case_id, commit, env):
         raise CaseError("cannot run git in the case repo: %s" % exc)
     if res.returncode != 0:
         raise CaseError("git ls-tree failed: %s" % res.stderr.decode("utf-8", "replace").strip())
-    names = []
+    names, others = [], []
     for entry in filter(None, res.stdout.decode("utf-8").split("\0")):
         meta, path = entry.split("\t", 1)
-        if meta.split()[1] == "blob":
-            names.append(path.rsplit("/", 1)[-1])
-    return sorted(names)
+        mode, kind = meta.split()[:2]
+        name = path.rsplit("/", 1)[-1]
+        if kind == "blob" and mode in ("100644", "100755"):
+            names.append(name)
+        else:
+            others.append(name)
+    return sorted(names), sorted(others)
+
+
+def _case_texts(case_id, commit, env):
+    """``[(label, text)]`` for the documents and ``TASK.md`` of a case at ``commit``.
+
+    Unreadable files raise :class:`CaseError`; absent ones are skipped.
+    """
+    files, _ = _documents(case_id, commit, env)
+    out = []
+    for name in files:
+        text = read_at(commit, paths.documents_dir(case_id, env) / name, env)
+        if text is not None:
+            out.append(("cases/%s/documents/%s" % (case_id, name), text))
+    task = read_at(commit, paths.task_file(case_id, env), env)
+    if task is not None:
+        out.append(("cases/%s/TASK.md" % case_id, task))
+    return out
 
 
 def check_key(case_id, env=None, commit=None):
@@ -416,7 +445,12 @@ def check_key(case_id, env=None, commit=None):
     * no document and no ``TASK.md`` contains another key's sensor or any
       key's ``secret_strings`` entry (that would make every run of the case
       unclean). Another key that does not load is itself a violation, since
-      it can't be checked against.
+      it can't be checked against;
+    * in the other direction, no other keyed case's documents or ``TASK.md``
+      at that commit contain this key's sensors or ``secret_strings`` (that
+      would make every run of that case unclean);
+    * ``documents/`` holds only regular files (no subdirectory, symlink or
+      submodule the key could not list).
 
     Each violation is one string. An invalid case ID is one violation.
     """
@@ -433,10 +467,13 @@ def check_key(case_id, env=None, commit=None):
     try:
         commit = commit or resolve_ref(env)
         tree = case_tree_hash(case_id, env, commit=commit)
-        files = _documents(case_id, commit, env)
+        files, non_files = _documents(case_id, commit, env)
     except CaseError as exc:
         return violations + [str(exc)]
     at = "%s=%s (%s)" % (paths.CASES_REF, paths.cases_ref(env), commit[:12])
+    for name in non_files:
+        violations.append("documents/%s is not a regular file (a subdirectory, symlink or submodule) "
+                          "at %s; documents/ must hold only the reports" % (name, at))
 
     if key.get("case_tree") and key["case_tree"] != tree:
         violations.append("case_tree %s does not match cases/%s at %s, whose tree is %s: the case "
@@ -481,6 +518,9 @@ def check_key(case_id, env=None, commit=None):
 
     # Strings that must not appear anywhere in this case's exported text.
     forbidden = [(s, "secret_strings entry %r of %s" % (s, case_id)) for s in key.get("secret_strings") or []]
+    # This key's strings that must not appear in any other keyed case's text.
+    own = [(r["sensor"], "%s's sensor for %s" % (case_id, r["file"])) for r in key.get("reports") or []]
+    own += forbidden
     try:
         others = [c for c in list_keys(env) if c != case_id]
     except AnswerKeyError as exc:
@@ -495,6 +535,17 @@ def check_key(case_id, env=None, commit=None):
             continue
         forbidden += [(r["sensor"], "%s's sensor for %s" % (other, r["file"])) for r in okey["reports"]]
         forbidden += [(s, "secret_strings entry %r of %s" % (s, other)) for s in okey["secret_strings"]]
+        # The other direction: this key's strings would make every run of
+        # ``other`` unclean, so they must not appear in its text either.
+        try:
+            other_texts = _case_texts(other, commit, env)
+        except CaseError as exc:
+            violations.append("cannot check this key's strings against case %s: %s" % (other, exc))
+            continue
+        for label, text in other_texts:
+            for s, what in own:
+                if s in text:
+                    violations.append("%s contains %s" % (label, what))
     try:
         task = read_at(commit, paths.task_file(case_id, env), env)
     except CaseError as exc:

@@ -323,6 +323,39 @@ class Violations(WorldTest):
         self.edit_key(case_tree=git(self.world, "rev-parse", "main:cases/C01"))
         self.assert_violation("C02", self.files()[0])
 
+    def test_reports_that_is_a_scalar_is_a_violation_not_a_crash(self):
+        for bad in (5, True, 1.5):
+            with self.subTest(bad=bad):
+                key = self.key()
+                key["reports"] = bad
+                self.key_path().write_text(dumps(key), encoding="utf-8")
+                self.assert_violation("reports", "non-empty list")
+                with self.assertRaises(keys.AnswerKeyError):
+                    keys.load_key("C01", self.env)
+                with self.assertRaises(keys.AnswerKeyError):
+                    keys.answer_key_strings(env=self.env)
+
+    def test_this_keys_secret_string_found_in_another_case(self):
+        # C01's secret would make every run of C02 unclean, so C01's check says so.
+        self.edit_key(secret_strings=["Example Holdings C02"])
+        self.assert_violation("C02", "Example Holdings C02", self.world.cases["C02"].reports[0][0], "TASK.md")
+
+    def test_this_keys_sensor_found_in_another_case(self):
+        c01_sensor = self.world.cases["C01"].reports[1][2]
+        path = self.doc(self.files("C02")[2], "C02")
+        path.write_text("Quoting: %s\n\n" % c01_sensor + path.read_text(encoding="utf-8"), encoding="utf-8")
+        commit(self.world)
+        self.edit_key("C02", case_tree=git(self.world, "rev-parse", "main:cases/C02"))
+        self.assert_violation("C02", self.files("C02")[2], self.files()[1])
+
+    def test_a_subdirectory_in_documents_is_a_violation(self):
+        extra = self.world.cases_repo / "cases" / "C01" / "documents" / "extra"
+        extra.mkdir()
+        (extra / "10_broker_note.md").write_text("A note.\nRef 1.\n", encoding="utf-8")
+        commit(self.world)
+        self.edit_key(case_tree=git(self.world, "rev-parse", "main:cases/C01"))
+        self.assert_violation("documents/extra", "not a regular file")
+
     def test_another_key_that_does_not_load_is_reported(self):
         self.key_path("C02").write_text("case_id: [\n", encoding="utf-8")
         self.assert_violation("C02", "rig key check C02")
@@ -371,7 +404,9 @@ class Loader(WorldTest):
         self.assertEqual(keys.list_keys(self.env), ["C01", "C02", "D01"])
 
     def test_list_keys_refuses_a_bad_file_name(self):
-        for name in ("bad id.yaml", "C03.yml"):
+        # A key whose suffix differs only in case would be skipped, and on a
+        # case-insensitive file system load_key("C03") would still read it.
+        for name in ("bad id.yaml", "C03.yml", "C03.YAML", "C03.Yml"):
             with self.subTest(name=name):
                 path = self.world.private / "keys" / name
                 path.write_text("x: 1\n", encoding="utf-8")
