@@ -56,6 +56,8 @@ class _Line:
 _INT = re.compile(r"[-+]?[0-9]+\Z")
 _FLOAT = re.compile(r"[-+]?([0-9]+\.[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?\Z")
 _SPECIAL_FLOAT = re.compile(r"[-+]?\.(inf|nan)\Z", re.IGNORECASE)
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_PLAIN_COMMENT = re.compile(r"[ \t]#")
 _NULLS = {"null", "Null", "NULL", "~"}
 _TRUES = {"true", "True", "TRUE"}
 _FALSES = {"false", "False", "FALSE"}
@@ -75,9 +77,11 @@ class _Parser:
         self.lines = []
         if text.startswith("﻿"):
             text = text[1:]
-        for no, raw in enumerate(text.splitlines(), start=1):
+        # Only CR, LF and CRLF break lines (YAML 1.2); str.splitlines would also
+        # split on NEL, U+2028, form feed and others, which are scalar content.
+        for no, raw in enumerate(_LINE_BREAK.split(text), start=1):
             stripped = raw.lstrip(" \t")
-            body = stripped.rstrip()
+            body = stripped.rstrip(" \t")
             if not body or body.startswith("#"):
                 continue
             lead = raw[: len(raw) - len(stripped)]
@@ -208,7 +212,7 @@ class _Parser:
         else:
             colon = None
             for idx, ch in enumerate(text):
-                if ch == "#" and idx > 0 and text[idx - 1] == " ":
+                if ch == "#" and idx > 0 and text[idx - 1] in " \t":
                     break
                 if ch == ":" and (idx + 1 == len(text) or text[idx + 1] == " "):
                     colon = idx
@@ -292,10 +296,10 @@ class _Parser:
             if tail.strip() and not (tail[0] == " " and tail.lstrip(" ").startswith("#")):
                 self.fail(line, "unexpected text after quoted scalar")
             return value
-        cut = text.find(" #")
-        if cut != -1:
-            text = text[:cut]
-        text = text.rstrip()
+        comment = _PLAIN_COMMENT.search(text)
+        if comment is not None:
+            text = text[:comment.start()]
+        text = text.rstrip(" \t")
         self.check_scalar_start(line, text)
         if _is_item(text):
             self.fail(line, "a list cannot be the inline value of a key")

@@ -275,6 +275,33 @@ class FilesAndDumping(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     dumps(bad)
 
+    def test_dumps_round_trips_unicode_line_and_paragraph_separators(self):
+        # Only CR and LF break lines in YAML 1.2; NEL, U+2028 and U+2029 are content.
+        for s in ("a\x85b", "a b", "a b", "end "):
+            with self.subTest(s=s):
+                self.assertEqual(loads(dumps({"sensor": s})), {"sensor": s})
+
+
+class Whitespace(unittest.TestCase):
+    """YAML white space is space and tab only; other characters are content."""
+
+    def test_non_yaml_line_breaks_inside_scalars_are_content(self):
+        for ch in ("\x85", " ", " ", "\x0b", "\x0c", "\x1c"):
+            with self.subTest(ch=ch):
+                self.assertEqual(loads('a: "x%sy"\nb: 1\n' % ch), {"a": "x%sy" % ch, "b": 1})
+                self.assertEqual(loads("a: x%sy\nb: 1\n" % ch), {"a": "x%sy" % ch, "b": 1})
+
+    def test_trailing_non_breaking_spaces_are_kept(self):
+        for ch in (" ", "　", " "):
+            with self.subTest(ch=ch):
+                self.assertEqual(loads("sensor: Ends here%s\n" % ch), {"sensor": "Ends here%s" % ch})
+                self.assertEqual(loads("- Ends here%s\n" % ch), ["Ends here%s" % ch])
+
+    def test_tab_before_hash_starts_a_comment(self):
+        self.assertEqual(loads("a: x\t# note\nb: 1\n"), {"a": "x", "b": 1})
+        self.assertEqual(loads("- x\t# note\n"), ["x"])
+        self.assertEqual(loads("a: 5\t# note\n"), {"a": 5})
+
 
 if __name__ == "__main__":
     unittest.main()
