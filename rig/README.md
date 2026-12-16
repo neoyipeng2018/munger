@@ -1368,8 +1368,8 @@ written); 2 usage. Details in the module docstring.
   starts a new RESULT.md with the human sections Interpretation, Next step,
   Merge line and Kept-addition tag); `update_private_results(name, stage,
   data)`; `opaque_ids(cases)` (the frozen cases, sorted, as `C01`...). Check
-  every public text with `leak.check_text` before writing anything, then
-  write each with `leak.write_public`.
+  every public text before writing anything (`report.check_public`, which
+  runs `leak.check_text` on each), then write each with `leak.write_public`.
 
 ## Confirm (`experiment_report.py confirm <exp>`)
 
@@ -1422,7 +1422,74 @@ confirmations) are recorded; 1 on a refusal or an incomplete confirmation
   opaque ID, report, treatment reads of runs, run IDs), `confirmations`
   (case, opaque ID, report, reads/totals per side, `p`, `confirmed`) and
   `confirmation_runs` (per case and arm). `PRIVATE.md` gets a generated
-  `confirm` section. Nothing public: #47 publishes the veto (opaque IDs).
+  `confirm` section. Nothing public: `final` publishes the veto (opaque IDs).
+
+## Final (`experiment_report.py final <exp>`)
+
+#47, `rig/final.py` (not a `RUNNER_FILES` module). Run in the public repo
+with the experiment branch checked out (or `--repo`), after `confirm` has
+completed. It holds the rig's run lock while it reads and checks the runs.
+Exit 0 when the outcome is written; 1 on a refusal (on stderr; nothing
+written, public or private); 2 usage. Details in the module docstring.
+
+- **The runs.** The main test uses run numbers 1..`runs_per_case` of every
+  frozen case only: the baseline's through `arm.baseline_runs` (reused runs
+  included), the treatment's through `arm.treatment_runs`. No case is
+  dropped and nothing stops early. Confirmation runs only decide the veto.
+- **The veto** is `results.json["confirm"]["confirmed_regression"]`.
+  Refused if `confirm` is missing or not `complete`, or if the entry is not
+  what the runs give now: the flags, the Fisher confirmations (on the valid
+  run ending each confirmation slot's chain), the confirmation run IDs and
+  the stable-read lists are recomputed (`confirm`'s own checks, including
+  retired valid runs on either arm and stray run numbers) and must match.
+- **Integrity checks** on every scored run (main runs of both arms, reused
+  baseline runs, confirmation runs): `lock_hashes` match the ledger
+  (`prereg_sha256` and `baseline_commit` of the run's own experiment,
+  `freeze_sha256` the FREEZE lock's; a baseline main run may predate the
+  freeze; `null` and a dict of nulls both mean "no locks" and never match);
+  after `git fetch origin <branch> main` the PREREG and FREEZE commits,
+  FREEZE's `treatment_commit` and the treatment's commit are on
+  `origin/<branch>` and `baseline_commit` on `origin/main`, and `origin` is
+  still the URL the locks recorded; one harness hash per arm
+  (`baseline_commit`'s; FREEZE's `treatment_harness_hash`); PREREG's
+  `case_set_version`; `settings` and `disallowed_tools` equal to the locked
+  PREREG.md's `## Run line` with the run's `{EXPORT}` and `{EXPORT_ROOT}`
+  filled in (`final.run_line_template`).
+- **Outcome** (`rule.OUTCOMES`): a confirmed regression is **Regression**;
+  else p < `rule.ALPHA` and mean lift >= `rule.LIFT_FLOOR` is **Win**; else
+  **Not shown**. Coverage per run is `read/total` as an exact fraction, so
+  case means, **flat** (difference exactly 0) and the floor (1/20) involve no
+  float rounding. p is `stats.sign_flip_p` on the per-case differences; the
+  interval `stats.sign_flip_interval` at `rule.INTERVAL_LEVEL`. A baseline
+  that stopped at the ceiling already has its outcome from `freeze`:
+  `final` refuses.
+- **Variance** (story 28): run-to-run per arm (mean over cases of each
+  case's sample variance of its run scores) and between cases (sample
+  variance of the case means per arm, and of the differences).
+- **Slot resets.** Resets and retired runs per arm are published; any
+  treatment reset adds a **Selection risk** note to the outcome (resets
+  can select for valid runs if the addition makes runs unclean). Reasons
+  stay private.
+- **Public outputs.** `RESULT.md` generated sections `outcome`, `cases`
+  (per-case table by opaque ID, counts improved/worse/flat),
+  `regression-veto` (stable-read reports, flags and Fisher confirmations by
+  opaque ID and report position) and `variance`; `results.public.json`
+  (`stage: final`, `outcome`, `n`, `runs_per_case`, `mean_lift`, `p`,
+  `interval` (an unbounded side is `null`), `alpha`, `lift_floor`,
+  `interval_level`, `improved`/`worse`/`flat`, `cases`, the variances,
+  `regression` {`confirmed_regression`, rule values, `stable_read`
+  {case: [position]}, `regression_flags`, `confirmations`}, `slot_resets`,
+  the commits, harness hashes and run IDs, `confirmation_run_ids`). It
+  overwrites the file. Human sections of `RESULT.md` are never touched.
+- **Private outputs.** `results.json`'s `final` entry (per case and run:
+  run ID, read/total, reports read and unread; exact lift and differences;
+  slot resets with reasons; the scored runs) and `PRIVATE.md`'s `final`
+  section.
+- **Hooks for #48-#50.** `final.compute` returns everything read
+  (`records` of every scored run, `per_case`, `scored`, `resets`, `keys`);
+  a new RESULT.md section is a `(name, renderer)` pair in
+  `final.RESULT_SECTIONS`, a new public number a key in
+  `final.public_results` (and in `leak.PUBLIC_JSON_KEYS`, with a test).
 
 ## YAML subset
 

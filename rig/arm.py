@@ -489,6 +489,13 @@ def _resets(name, env):
     return out
 
 
+def slot_resets(name, env=None):
+    """Every slot reset of experiment ``name`` (``slot-resets.jsonl``), oldest
+    first: ``{ts, experiment, arm, case_id, run_number, retired_run_ids,
+    reason}``. For the final reporter (#47), which publishes the count per arm."""
+    return list(_resets(name, env))
+
+
 def retired_run_ids(name, arm, env=None):
     """Run IDs of ``arm``'s slots that a person reset (``--reset-slot``): they no
     longer belong to any slot's chain, so the slot starts a fresh chain."""

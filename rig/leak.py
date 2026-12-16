@@ -131,6 +131,13 @@ PUBLIC_JSON_KEYS = frozenset({
     "n_required", "cases_to_add", "stable_read_sha256", "improved", "worse", "flat",
     "run_to_run_variance", "between_case_variance", "regression", "regression_flags",
     "confirmed", "fisher_p",
+    # the regression veto, by opaque case ID and report position (#47; story 23)
+    "confirmed_regression", "stable_read", "stable_read_min_reads", "flag_max_reads",
+    "confirm_runs", "fisher_alpha", "confirmations", "treatment_reads", "treatment_runs",
+    "treatment_read", "treatment_total", "baseline_read", "baseline_total",
+    "confirmation_run_ids",
+    # slot resets per arm (#47; the selection risk of run-arm --reset-slot)
+    "slot_resets", "resets", "retired_runs",
     # per-case table (opaque IDs only) and arms
     "cases", "by_case", "case", "baseline_mean", "treatment_mean", "difference",
     "arms", "baseline", "treatment", "runs", "used", "reused", "discarded",

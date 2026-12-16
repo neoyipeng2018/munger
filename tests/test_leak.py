@@ -15,6 +15,8 @@ from pathlib import Path
 import support
 from test_run_record import RecordBase
 
+from rig import leak
+
 # A paragraph only C01's first report holds (dossier text, for the shingle rule).
 PROSE = ("The harbour crane contract was renegotiated in the spring after the "
          "lighthouse ferry operator withdrew its guarantee for the northern quay.")
@@ -63,6 +65,31 @@ CLEAN_JSON = {
         {"position": 1, "length_bucket": "<2k", "baseline": 0, "treatment": 0},
     ],
 }
+
+# The shape of the final reporter's results.public.json (#47).
+FINAL_JSON = dict(CLEAN_JSON, **{
+    "stage": "final", "n": 2, "runs_per_case": 5, "alpha": 0.05, "lift_floor": 0.05,
+    "interval_level": 0.9,
+    "harness_hash": {"baseline": "a" * 64, "treatment": "b" * 64},
+    "run_to_run_variance": {"baseline": 0.01, "treatment": 0.02},
+    "between_case_variance": {"baseline": 0.03, "treatment": 0.04, "difference": 0.05},
+    "regression": {
+        "confirmed_regression": True, "stable_read_min_reads": 5, "flag_max_reads": 1,
+        "confirm_runs": 10, "fisher_alpha": 0.05,
+        "stable_read": {"C01": [1, 2], "C02": []},
+        "regression_flags": [{"case": "C01", "position": 2, "treatment_reads": 1,
+                              "treatment_runs": 5}],
+        "confirmations": [{"case": "C01", "position": 2, "treatment_read": 3,
+                           "treatment_total": 10, "baseline_read": 9, "baseline_total": 10,
+                           "fisher_p": 0.0099, "confirmed": True}],
+    },
+    "slot_resets": {"baseline": {"resets": 0, "retired_runs": 0},
+                    "treatment": {"resets": 1, "retired_runs": 3}},
+    "baseline_run_ids": ["r20260101T000000Z-0000000a"],
+    "treatment_run_ids": ["r20260101T000000Z-0000000b"],
+    "confirmation_run_ids": {"baseline": ["r20260101T000000Z-0000000c"],
+                             "treatment": ["r20260101T000000Z-0000000d"]},
+})
 
 
 def c01_with_prose():
@@ -154,6 +181,19 @@ class CleanFiles(LeakBase):
 
     def test_a_clean_aggregate_json_file_is_written(self):
         self.assert_clean(json.dumps(CLEAN_JSON, indent=2, sort_keys=True) + "\n", ".json")
+
+    def test_the_final_reporters_keys_are_public(self):
+        # #47's results.public.json: the regression veto (stable-read reports,
+        # flags, Fisher confirmations) by opaque case ID and report position,
+        # the slot resets per arm and the confirmation runs.
+        self.assert_clean(json.dumps(FINAL_JSON, indent=2, sort_keys=True) + "\n", ".json")
+        for key in ("stable_read", "confirmations", "slot_resets", "confirmation_run_ids"):
+            with self.subTest(key=key):
+                self.assertIn(key, leak.PUBLIC_JSON_KEYS)
+        doc = json.loads(json.dumps(FINAL_JSON))
+        doc["regression"]["regression_flags"][0]["report"] = "first"
+        self.assert_refused(json.dumps(doc), "json_key", ".json",
+                            location="$.regression.regression_flags[0].report")
 
     def test_without_out_it_only_checks(self):
         draft = self.tmp / "check-only.md"
