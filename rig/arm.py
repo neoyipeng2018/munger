@@ -46,6 +46,17 @@ the next ``run-arm`` starts the slot on a fresh chain. A slot with a valid
 run, or fewer attempts, can't be reset; the case is never dropped and n never
 changes.
 
+**Reuse** (#42, rig/reuse.py). Before scheduling, a baseline slot with no
+index line of its own is filled by an earlier run when that run's last index
+line is a valid ``arm: baseline`` run of another locked experiment whose
+reuse key (harness hash, RUNNER_VERSION, case tree hash, model, effort,
+Claude Code version) and case-set version match; each miss is logged with
+the differing components. Reuses are recorded (``reuse.reuse_file``) before
+anything runs and are then final: every later ``run-arm`` of either arm
+reads them back, re-checked against the index, and the treatment's
+baseline-completeness check counts them (:func:`baseline_runs` is that
+check, for the reporters).
+
 **Stopping.** A refusal (``RunError``/``ExportError``/``RerunError``), an
 exhausted slot, a crash or a stop request (SIGINT or SIGTERM to ``rig
 run-arm``) stops the arm from starting
@@ -59,17 +70,23 @@ processes and ``MAX_PARALLEL_RUNS`` holds for the rig); a lock
 not in force or not matching (``read_locked``);
 FREEZE without a valid ``## Parameters`` block or with a frozen n below
 PREREG's; a case set that differs from PREREG's or has fewer than ``n``
-cases; a treatment while any baseline slot lacks a valid run (unrun,
-unclassified, discarded or given up); index lines of a slot that are not one
-chain; treatment runs on more than one commit.
+cases; a treatment while any baseline slot lacks a valid run, its own or
+reused (unrun, unclassified, discarded or given up); index lines of a slot
+that are not one chain; treatment runs on more than one commit; a recorded
+reuse that no longer holds (its run is no longer a valid baseline run of a
+locked experiment, of the slot's case and PREREG's case-set version), or a
+reused slot this arm has run too.
 
 **The run list** (``paths.arm_run_list_file``: ``<arm>-runs.json`` in the
 private experiment folder) is rewritten (atomically) as each slot ends:
 the design, the commit, and every slot in schedule order with its
 ``status`` (``valid``, ``exhausted``, ``refused``, ``error`` or
 ``pending``), the valid ``run_id`` and ``source`` (``run``: a run of this
-arm; #42 adds reused baseline runs), and every attempt. It is a report; the
-index decides what is done.
+arm; ``reused``: an earlier experiment's baseline run, with
+``reused_from``: its experiment, arm, case, run number, run ID and matched
+key), and every attempt; and ``reuse_misses``, the latest miss per
+candidate run. It is a report; the index (and, for reuses, the reuse
+record) decides what is done.
 
 Not a RUNNER_FILES module: it decides what to run, not how a run executes.
 """
@@ -87,7 +104,7 @@ import sys
 import tempfile
 import threading
 
-from rig import caseset, experiment, index, lock, paths, rule, runlock
+from rig import caseset, experiment, index, lock, paths, reuse, rule, runlock
 
 RUN_LIST_SCHEMA = 1
 POLL_SECONDS = 0.5  # how often the scheduler checks for a stop request
@@ -221,18 +238,27 @@ def plan(name, arm, repo, env, out=sys.stderr):
         raise ArmError(str(exc))
     lines = _slot_lines(latest, name, arm, runs, retired_run_ids(name, arm, env))
     chains = {s: _chain(lines.get(s, []), "%s %s" % (arm, _label(s))) for s in schedule}
+    locked = _locked(env)
+    reused = _recorded_reuse(latest, name, schedule, locked, prereg, env)
+    found = reuse.Found({}, [])
 
     if arm == "baseline":
         commit, branch = entry.get("baseline_commit"), experiment.BASELINE_BRANCH
         if not isinstance(commit, str) or not commit:
             raise ArmError("the ledger's prereg lock for %s has no baseline_commit" % name)
+        both = [_label(s) for s in schedule if s in reused and lines.get(s)]
+        if both:
+            raise ArmError("baseline %s: reused (%s) yet run by this arm too"
+                           % (", ".join(both), reuse.reuse_file(name, env)))
+        open_slots = [s for s in schedule if not lines.get(s) and s not in reused]
+        found = _find_reuse(latest, name, open_slots, reused, locked, repo, commit, prereg, env)
+        reused = {**reused, **found.hits}
     else:
         if freeze is None:
             raise ArmError("experiment %s has no FREEZE lock, so no treatment run: "
                            "rig lock freeze %s" % (name, name))
         branch = prereg["branch"]
-        base = _chains_of_arm(latest, name, "baseline", schedule, runs, env)
-        missing = [_label(s) for s in schedule if not base[s] or base[s][-1][1] != VALID]
+        _, missing = _baseline_filled(latest, name, schedule, runs, reused, env)
         if missing:
             raise ArmError("the baseline is incomplete, so no treatment run: no valid baseline "
                            "run for %s (rig run-arm %s baseline)" % (", ".join(missing), name))
@@ -270,7 +296,101 @@ def plan(name, arm, repo, env, out=sys.stderr):
         "done": {s: chains[s][-1] for s in schedule
                  if chains[s] and latest[chains[s][-1]].get("disposition") == VALID},
         "lines": {rid: latest[rid] for s in schedule for rid in chains[s]},
+        # Baseline slots filled by an earlier experiment's run (#42): the
+        # recorded ones plus ``reuse_new``, found now and not yet recorded.
+        "reused": reused if arm == "baseline" else {},
+        "reuse_new": found.hits, "reuse_misses": found.misses,
     }
+
+
+def _locked(env):
+    try:
+        return reuse.locked_experiments(lock.read_ledger(env))
+    except lock.LockError as exc:
+        raise ArmError(str(exc))
+
+
+def _recorded_reuse(latest, name, schedule, locked, prereg, env):
+    """``{Slot: entry}``: the baseline slots of the schedule that an earlier
+    ``run-arm`` filled by reuse, each re-checked against the index."""
+    try:
+        record = reuse.read(name, env)
+    except reuse.ReuseError as exc:
+        raise ArmError(str(exc))
+    out = {}
+    for entry in record["slots"]:
+        slot = Slot(entry.get("case_id"), entry.get("run_number"))
+        if slot not in schedule:
+            continue  # n only grows: a slot past it is not the arm's
+        if slot in out:
+            raise ArmError("baseline %s is reused twice in %s"
+                           % (_label(slot), reuse.reuse_file(name, env)))
+        problem = reuse.recheck(entry, latest, name, locked, prereg["case_set_version"])
+        if problem:
+            raise ArmError("baseline %s: %s (recorded in %s); it needs a person"
+                           % (_label(slot), problem, reuse.reuse_file(name, env)))
+        out[slot] = entry
+    return out
+
+
+def _find_reuse(latest, name, open_slots, reused, locked, repo, commit, prereg, env):
+    """New reuses for ``open_slots`` (baseline slots with no line of their own
+    and no recorded reuse) and the misses (rig/reuse.py)."""
+    cases = sorted(set(s.case_id for s in open_slots))
+    if not any(l.get("case_id") in cases and reuse.eligible(l, name, locked) is None
+               for l in latest.values()):
+        return reuse.Found({}, [])  # no candidate: skip computing the key
+    try:
+        want = reuse.wanted(repo, commit, cases, prereg["case_set_version"], env)
+    except reuse.ReuseError as exc:
+        raise ArmError("cannot compute the reuse key: %s" % exc)
+    found = reuse.find(latest, name, open_slots, want, locked,
+                       taken=[e["run_id"] for e in reused.values()])
+    return reuse.Found({Slot(*s): e for s, e in found.hits.items()}, found.misses)
+
+
+def baseline_runs(name, repo=None, env=None):
+    """``{(case_id, run_number): {"run_id", "source", "experiment"}}`` for
+    every baseline slot of experiment ``name`` at its current n; ``source``
+    is ``run`` (the arm's own valid run) or ``reused`` (an earlier
+    experiment's run, #42). ArmError if a slot has no valid run. The same
+    check the treatment makes; for the freeze reporter (#45) and anything
+    else that needs the baseline's run IDs."""
+    from rig import export
+    try:
+        repo = export.repo_root(repo, env)
+    except export.ExportError as exc:
+        raise ArmError(str(exc))
+    prereg, freeze, _ = _design(name, repo, env)
+    n = prereg["cases"] if freeze is None else freeze["cases"]
+    runs = prereg["runs_per_case"]
+    schedule = _schedule(_cases(prereg, n, env), runs)
+    try:
+        latest = index.latest(env)
+    except index.IndexFileError as exc:
+        raise ArmError(str(exc))
+    reused = _recorded_reuse(latest, name, schedule, _locked(env), prereg, env)
+    filled, missing = _baseline_filled(latest, name, schedule, runs, reused, env)
+    if missing:
+        raise ArmError("the baseline of %s is incomplete: no valid baseline run for %s"
+                       % (name, ", ".join(missing)))
+    return {tuple(s): v for s, v in filled.items()}
+
+
+def _baseline_filled(latest, name, schedule, runs, reused, env=None):
+    """``({Slot: {"run_id", "source", "experiment"}}, [label of each slot
+    with no valid run])``: the baseline's own valid runs, and reused ones."""
+    base = _chains_of_arm(latest, name, "baseline", schedule, runs, env)
+    filled, missing = {}, []
+    for s in schedule:
+        if s in reused:
+            filled[s] = {"run_id": reused[s]["run_id"], "source": "reused",
+                         "experiment": reused[s]["experiment"]}
+        elif base[s] and base[s][-1][1] == VALID:
+            filled[s] = {"run_id": base[s][-1][0], "source": "run", "experiment": name}
+        else:
+            missing.append(_label(s))
+    return filled, missing
 
 
 def _chains_of_arm(latest, name, arm, schedule, runs, env=None):
@@ -368,6 +488,37 @@ def reset_slot(name, arm, case_id, run_number, reason, repo=None, env=None):
 
 # -- the run list ------------------------------------------------------------------
 
+def _record_reuse(p, env, out):
+    """Log the plan's reuse hits and misses and record them (rig/reuse.py)
+    before anything runs; ``p["reuse_log"]`` becomes the run list's
+    ``reuse_misses``: the latest miss per candidate run not reused since."""
+    try:
+        record = reuse.read(p["experiment"], env)
+    except reuse.ReuseError as exc:
+        raise ArmError(str(exc))
+    for miss in p["reuse_misses"]:
+        print("rig run-arm: %s: %s" % (miss["case_id"], reuse.describe_miss(miss)), file=out)
+    for s in sorted(p["reuse_new"]):
+        print("rig run-arm: %s: %s" % (_label(s), reuse.describe_hit(p["reuse_new"][s])),
+              file=out)
+    hit_ids = set(e["run_id"] for e in p["reused"].values())
+    misses = [m for m in reuse.merge_misses(record["misses"], p["reuse_misses"])
+              if m.get("run_id") not in hit_ids]
+    p["reuse_log"] = misses
+    if p["reuse_new"] or misses != record["misses"]:
+        record["slots"] = record["slots"] + [p["reuse_new"][s] for s in sorted(p["reuse_new"])]
+        record["misses"] = misses
+        reuse.write(p["experiment"], record, env)
+
+
+def _reused_from(entry):
+    """A reused slot's source, as the run list shows it."""
+    return {"experiment": entry.get("experiment"), "arm": entry.get("arm"),
+            "case_id": entry.get("case_id"), "run_number": entry.get("source_run_number"),
+            "run_id": entry.get("run_id"), "key": entry.get("key"),
+            "reused_at": entry.get("reused_at")}
+
+
 def _attempt(a):
     return {"run_id": a.run_id, "disposition": a.disposition,
             "failed_checks": list(a.failed_checks), "replaces_run_id": a.replaces_run_id}
@@ -393,9 +544,10 @@ def _write_run_list(p, state, env):
     slots = []
     for s in p["schedule"]:
         st = state[s]
+        source = st.get("source") or ("run" if st["run_id"] else None)
         slots.append({"case_id": s.case_id, "run_number": s.run_number, "round": s.run_number,
-                      "status": st["status"], "run_id": st["run_id"],
-                      "source": "run" if st["run_id"] else None,
+                      "status": st["status"], "run_id": st["run_id"], "source": source,
+                      "reused_from": st.get("reused_from"),
                       "attempts": st["attempts"], "error": st["error"]})
     data = {
         "schema": RUN_LIST_SCHEMA, "experiment": p["experiment"], "arm": p["arm"],
@@ -404,7 +556,7 @@ def _write_run_list(p, state, env):
         "runs_per_case": p["runs_per_case"], "case_set_version": p["case_set_version"],
         "cases": p["cases"], "max_parallel_runs": rule.MAX_PARALLEL_RUNS,
         "complete": all(state[s]["status"] == VALID for s in p["schedule"]),
-        "updated_at": _utc(), "slots": slots,
+        "updated_at": _utc(), "slots": slots, "reuse_misses": p.get("reuse_log", []),
     }
     path = paths.arm_run_list_file(p["experiment"], p["arm"], env)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -456,6 +608,11 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
             state[s].update(status=VALID, run_id=run_id,
                             attempts=[_indexed_attempt(p["lines"][rid], env)
                                       for rid in p["chains"][s]])
+        if arm == "baseline":
+            _record_reuse(p, env, out)
+        for s, entry in p["reused"].items():  # filled by an earlier experiment's run (#42)
+            state[s].update(status=VALID, run_id=entry["run_id"], source="reused",
+                            reused_from=_reused_from(entry))
         path = _write_run_list(p, state, env)
         problems = []
 
@@ -505,7 +662,8 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
             for k in range(1, rounds + 1):
                 if stopped:
                     break
-                pending = [s for s in p["schedule"] if s.run_number == k and s not in p["done"]]
+                pending = [s for s in p["schedule"] if s.run_number == k
+                           and s not in p["done"] and s not in p["reused"]]
                 in_flight = {}
                 while pending or in_flight:
                     if stop is not None and stop.is_set() and not interrupted:

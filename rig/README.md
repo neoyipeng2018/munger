@@ -929,7 +929,8 @@ nothing.
   freeze` checks the file first (`freeze.check_lockable`, *Freeze* below):
   its `## Parameters` parse (`experiment.parse_freeze`); it names this
   experiment; its frozen n is not below PREREG's; every listed baseline run
-  is in the index (`index.latest`), collected, `arm: baseline`, `valid` and
+  is in the index (`index.latest`), collected, `arm: baseline`, `valid`, of
+  the experiment it names and, if its own (`source: run`, not `reused`),
   made under the locked PREREG (`lock_hashes.prereg_sha256`); no baseline
   run of the experiment is unfinished or unclassified, or made with the
   self-test gate bypassed; then the whole freeze is **recomputed** from the
@@ -1033,6 +1034,34 @@ resume).
   non-blank `--reason` it is a usage error (exit 2). The case is never
   dropped and n never changes. Fix the cause first (the attempts' failed
   checks are in the run list).
+- **Reuse** (#42, `rig/reuse.py`, not a `RUNNER_FILES` module). Before
+  scheduling, a baseline slot with no index line of its own is filled by
+  an earlier run instead of a new one. The run's **last** index line must
+  be `disposition: valid`, `arm: baseline`, not a self-test probe, of
+  another experiment that holds a PREREG lock in the ledger: so shakedown
+  runs (`experiment: shakedown`, `arm: null`), plain `rig run` runs and
+  treatment runs never qualify. Its **reuse key** must match: `harness_hash`
+  (of this experiment's `baseline_commit`: a docs-only commit to `main`
+  keeps it), `runner_version` (now), `case_tree` (at `MUNGER_CASES_REF`),
+  `requested_model`, `requested_effort` and `claude_code_version` (the run
+  line's), and its `case_set_version` must be PREREG's (both arms share one
+  case-set version). A candidate (a qualifying run of the slot's case) that
+  differs is a **miss**, logged on stderr naming every differing component
+  (`not reusing <run> (...): differs on harness_hash`); a hit says `reusing
+  <run> (...)`. Matching runs fill a case's open slots in run-number order,
+  oldest first; a run fills at most one slot of an experiment. Reuses are
+  recorded in `baseline-reuse.json` in the private experiment folder
+  (`reuse.reuse_file`: `slots`, each `{case_id, run_number, run_id,
+  experiment, arm, source_run_number, key, reused_at}`, and `misses`, the
+  latest per candidate run, `{case_id, run_id, experiment, run_number,
+  differs: {component: {want, got}}, checked_at}`) before anything runs,
+  and are final: every later `run-arm` of either arm reads them back (so a
+  later RUNNER_VERSION change does not undo a complete baseline, as it
+  does not undo the arm's own runs), re-checked against the index. The
+  reused run's own index lines are never touched: it stays its
+  experiment's run. `arm.baseline_runs(exp)` returns every baseline slot's
+  valid run with its `source` (`run` or `reused`), or refuses if one is
+  missing: the treatment's check, for the reporters.
 - **Stopping.** A refusal part-way, an exhausted slot, a crash or SIGINT /
   SIGTERM stops new slots from starting; the runs in flight finish and are
   recorded. A second signal does the same (dying would leave their `claude`,
@@ -1043,19 +1072,26 @@ resume).
   a lock missing or not matching; the FREEZE problems above; a
   different case set or fewer than n cases; treatment runs on more than one
   commit; and a **treatment while the baseline is incomplete**: any baseline
-  slot (n cases x runs) whose chain does not end in a valid run (unrun,
-  unclassified, discarded or given up), each named.
+  slot (n cases x runs) that is not reused and whose chain does not end in
+  a valid run (unrun, unclassified, discarded or given up), each named. A
+  recorded reuse that no longer holds (its run's last line no longer
+  qualifies, or is of another case or case-set version) refuses both arms,
+  as does a reused slot the arm has also run.
 - **Run list** (`paths.arm_run_list_file`: `<arm>-runs.json` in the
   private experiment folder), rewritten atomically as slots end: `schema`,
   `experiment`, `arm`, `branch`, `commit`, `baseline_commit`, `n`,
   `prereg_n`, `frozen_n`, `runs_per_case`, `case_set_version`, `cases`,
   `max_parallel_runs`, `complete`, `updated_at` and `slots`, in schedule
-  order: `{case_id, run_number, round, status, run_id, source, attempts,
-  error}`. `status` is `valid`, `exhausted`, `refused`, `error` or
+  order: `{case_id, run_number, round, status, run_id, source, reused_from,
+  attempts, error}`, and `reuse_misses` (the reuse record's misses; `[]`
+  for a treatment). `status` is `valid`, `exhausted`, `refused`, `error` or
   `pending`; `run_id` is the valid run; `source` is `run` (a run of this
-  arm; #42 adds reused baseline runs); `attempts` are `{run_id,
-  disposition, failed_checks, replaces_run_id}`, oldest first. It is a
-  report: the index decides what is done.
+  arm) or `reused` (an earlier experiment's baseline run, with
+  `reused_from`: `{experiment, arm, case_id, run_number, run_id, key,
+  reused_at}`, `key` the matched components as that run recorded them, and
+  no `attempts`); `attempts` are `{run_id, disposition, failed_checks,
+  replaces_run_id}`, oldest first. It is a report: the index and the reuse
+  record decide what is done.
 
 ## Case check (`rig check <case>`)
 
@@ -1239,15 +1275,19 @@ experiment stopped at the ceiling; 1 on a refusal (on stderr; nothing public
 written); 2 usage. Details in the module docstring.
 
 - **Inputs.** PREREG.md through `lock.read_locked`; the baseline's runs as
-  `rig run-arm` sees them (`arm.plan`: the valid run ending each slot's
-  chain, for PREREG's n cases x runs); each scored with `score.score_run`.
+  the treatment sees them (`arm.baseline_runs`: per slot of PREREG's n
+  cases x runs, the valid run ending its chain, or the earlier experiment's
+  run it reuses, #42); each scored with `score.score_run`.
   It holds the rig's run lock while it reads them.
 - **Refusals.** FREEZE.md already locked; another branch checked out; a
   `run-arm` or shakedown running; a baseline slot without a valid run; a
   baseline run of the experiment unfinished or unclassified; **any baseline
-  run of the experiment made with the self-test gate bypassed**; a used run
-  not collected, not valid, under another PREREG, harness commit, case or
-  case-set version; an answer key for another case tree; a leak.
+  run of the experiment made with the self-test gate bypassed** (these two
+  look at the experiment's own index lines only); a used run not collected,
+  not valid, made with the gate bypassed, of another case or case-set
+  version, or (its own runs only; a reused run ran under its own
+  experiment's PREREG and #42 matched its reuse key) under another PREREG or
+  harness commit; an answer key for another case tree; a leak.
 - **Ceiling.** Case score = mean of its runs' read coverage; the baseline
   mean = mean of the case scores. Above `rule.CEILING` (85%): outcome
   **Stopped at ceiling**, written to `RESULT.md`'s generated `outcome`
@@ -1283,8 +1323,9 @@ written); 2 usage. Details in the module docstring.
   `treatment_commit`, `treatment_harness_hash`, `mean_read_coverage`,
   `ceiling`, `stopped_at_ceiling` (false), `sigma2`, `target_lift`,
   `assumed_omega`, `z_alpha`, `z_beta`, `power`, `min_cases`, `n_required`,
-  `cases_to_add`, `stable_read_sha256`, `baseline_run_ids` (ordered by case,
-  then run number). The prose below is rendered from the same values: the
+  `cases_to_add`, `stable_read_sha256`, `baseline_runs` (ordered by case,
+  then run number; each `{run_id, source, experiment}`, `source` `run` for
+  the arm's own run or `reused` for one from an earlier experiment). The prose below is rendered from the same values: the
   ceiling result, the power inputs and result, the stable-read hash, the
   pin, the run IDs and the next steps. No case ID, report name or per-case
   number is public.

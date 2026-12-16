@@ -290,7 +290,7 @@ def parse_prereg(text):
 FREEZE = "FREEZE.md"
 
 
-_INT, _FLOAT, _STR, _BOOL, _IDS = "int", "float", "str", "bool", "ids"
+_INT, _FLOAT, _STR, _BOOL, _RUNS = "int", "float", "str", "bool", "runs"
 # FREEZE.md's ## Parameters block (#45): key -> type, in the order it is written.
 FREEZE_KEYS = (
     ("experiment", _STR),
@@ -314,8 +314,12 @@ FREEZE_KEYS = (
     ("n_required", _INT),
     ("cases_to_add", _INT),
     ("stable_read_sha256", _STR),
-    ("baseline_run_ids", _IDS),
+    ("baseline_runs", _RUNS),          # [{run_id, source: run|reused, experiment}]
 )
+# One item of baseline_runs: a baseline slot's run, the arm's own ("run") or
+# one reused from an earlier experiment ("reused", #42).
+FREEZE_RUN_KEYS = ("run_id", "source", "experiment")
+FREEZE_RUN_SOURCES = ("run", "reused")
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
@@ -330,7 +334,9 @@ def _type_ok(value, kind):
     if kind == _BOOL:
         return isinstance(value, bool)
     return (isinstance(value, list) and bool(value)
-            and all(isinstance(v, str) and v for v in value))
+            and all(isinstance(v, dict) and sorted(v) == sorted(FREEZE_RUN_KEYS)
+                    and all(isinstance(v[k], str) and v[k] for k in FREEZE_RUN_KEYS)
+                    and v["source"] in FREEZE_RUN_SOURCES for v in value))
 
 
 def parse_freeze(text):
@@ -339,7 +345,8 @@ def parse_freeze(text):
     The same YAML-subset block as PREREG's, holding exactly ``FREEZE_KEYS``
     (#45, written by ``experiment_report.py freeze``): ``cases`` is the
     frozen n (``rig run-arm``, #41, reads it for both arms),
-    ``baseline_run_ids`` the baseline runs the freeze was computed from,
+    ``baseline_runs`` the baseline runs the freeze was computed from (each
+    ``{run_id, source, experiment}``, ``source`` ``run`` or ``reused``),
     ``treatment_harness_hash`` the treatment harness every treatment run must
     have, and the ceiling and power re-check inputs and results. Floats are
     returned as floats (an integer-valued one may be written as an int).
@@ -368,7 +375,8 @@ def parse_freeze(text):
             raise ValueError("%s ## %s: %s must be %s" % (
                 FREEZE, PARAMETERS, key, {"int": "an integer", "float": "a number",
                                           "str": "a non-empty string", "bool": "true or false",
-                                          "ids": "a non-empty list of run IDs"}[kind]))
+                                          "runs": "a non-empty list of {run_id, source: run or reused, "
+                                                   "experiment}"}[kind]))
         if kind == _FLOAT:
             data[key] = float(data[key])
     for key in ("prereg_cases", "runs_per_case", "min_cases"):
@@ -383,8 +391,13 @@ def parse_freeze(text):
     for key in ("treatment_harness_hash", "stable_read_sha256"):
         if not _SHA256_RE.match(data[key]):
             raise ValueError("%s %s must be a sha256 hex digest" % (FREEZE, key))
-    if len(set(data["baseline_run_ids"])) != len(data["baseline_run_ids"]):
-        raise ValueError("%s baseline_run_ids lists a run twice" % FREEZE)
+    ids = [r["run_id"] for r in data["baseline_runs"]]
+    if len(set(ids)) != len(ids):
+        raise ValueError("%s baseline_runs lists a run twice" % FREEZE)
+    for r in data["baseline_runs"]:
+        if (r["source"] == "run") != (r["experiment"] == data["experiment"]):
+            raise ValueError("%s baseline_runs: run %s is source %s of experiment %s"
+                             % (FREEZE, r["run_id"], r["source"], r["experiment"]))
     return data
 
 

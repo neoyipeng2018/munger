@@ -173,7 +173,9 @@ class BelowCeiling(FreezeWorld):
         self.assertEqual((p["target_lift"], p["assumed_omega"], p["z_alpha"], p["z_beta"],
                           p["power"], p["min_cases"]), (0.10, 0.10, 1.645, 0.524, 0.7, 6))
         self.assertEqual((p["n_required"], p["cases_to_add"]), (6, 2))
-        self.assertEqual(p["baseline_run_ids"], self.baseline_ids())
+        self.assertEqual([r["run_id"] for r in p["baseline_runs"]], self.baseline_ids())
+        self.assertEqual({(r["source"], r["experiment"]) for r in p["baseline_runs"]},
+                         {("run", EXP)})
         self.assertEqual((p["case_set_version"], p["baseline_commit"]),
                          (self.csv, self.baseline_commit))
         self.assertEqual(p["treatment_commit"], tip)
@@ -265,7 +267,7 @@ class Refusals(FreezeWorld):
         self.experiment(cases=2, runs=2)
         res = self.freeze_report()
         self.assertEqual(res.returncode, 1)
-        self.assertIn("baseline is incomplete", res.stderr)
+        self.assertIn("incomplete", res.stderr)
         self.assertIn("C01 run 1", res.stderr)
         self.assert_no_outputs()
 
@@ -286,6 +288,9 @@ class LockChecks(FreezeWorld):
         res = self.freeze_report()
         self.assertEqual(res.returncode, 0, res.stderr)
         return (self.repo / FREEZE).read_text(encoding="utf-8")
+
+    def ids(self):
+        return [r["run_id"] for r in self.params()["baseline_runs"]]
 
     def refused_freeze(self, text, *needles):
         self.commit_freeze(text)
@@ -313,20 +318,21 @@ class LockChecks(FreezeWorld):
 
     def test_a_listed_run_that_is_not_a_valid_baseline_run_is_refused(self):
         text = self.frozen()
-        ids = self.params()["baseline_run_ids"]
+        ids = self.ids()
         self.refused_freeze(text.replace(ids[0], "r20200101T000000Z-0000abcd"),
                             "r20200101T000000Z-0000abcd", "not in the index")
 
     def test_a_missing_listed_run_is_refused(self):
         text = self.frozen()
-        ids = self.params()["baseline_run_ids"]
-        self.refused_freeze(text.replace("  - %s\n" % ids[-1], "", 1),
-                            "baseline_run_ids", ids[-1])
+        ids = self.ids()
+        item = "  - run_id: %s\n    source: run\n    experiment: \"%s\"\n" % (ids[-1], EXP)
+        self.assertIn(item, text)
+        self.refused_freeze(text.replace(item, "", 1), "baseline_runs", ids[-1])
 
     def test_an_unclassified_baseline_run_is_refused(self):
         text = self.frozen()
         latest = index.latest(self.env)
-        line = dict(latest[self.params()["baseline_run_ids"][0]])
+        line = dict(latest[self.ids()[0]])
         line.update(run_id="r20200101T000000Z-0000beef", disposition=None, run_number=99)
         with open(str(paths.runs_index(self.env)), "a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")

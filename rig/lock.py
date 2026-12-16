@@ -24,8 +24,8 @@ repo (or with ``--repo``), lock ``experiments/<exp>/PREREG.md`` or
    exist, and ``rig/freeze.py``'s ``check_lockable`` must accept the file
    (#45): its ``## Parameters`` parse (``experiment.parse_freeze``), the
    frozen n is not below PREREG's, every listed baseline run is a collected,
-   valid baseline run under the locked PREREG, no baseline run is unfinished
-   or unclassified, and the freeze recomputed from the runs equals the file
+   valid baseline run (its own ones under the locked PREREG), no baseline
+   run is unfinished or unclassified, and the freeze recomputed from the runs equals the file
    (so a hand-written FREEZE.md can't open the treatment early or leave
    ``run-arm`` stuck); the treatment pin is checked too. The check holds the
    rig's run lock (``rig/runlock.py``), so no run is in flight meanwhile;

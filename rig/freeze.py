@@ -4,8 +4,9 @@ and the checks ``rig lock freeze`` runs before it locks FREEZE.md.
 **When.** Once the baseline arm is complete (every slot of PREREG's n cases
 x runs has a valid run) and before any treatment run. It reads PREREG.md
 only through ``lock.read_locked`` and finds the baseline's runs exactly as
-``rig run-arm`` does (``arm.plan``): the valid run that ends each slot's
-chain of attempts.
+``rig run-arm`` does (``arm.baseline_runs``): the valid run that ends each
+slot's chain of attempts, or the earlier experiment's run the slot reuses
+(#42, ``baseline-reuse.json``).
 
 **Refusals** (exit 1, nothing written): FREEZE.md already locked; the
 working copy not on the experiment branch; another ``run-arm`` or
@@ -15,9 +16,10 @@ a baseline run of the experiment that is unfinished or unclassified
 (``disposition`` null and not replaced); **any baseline run of the
 experiment made with the self-test gate bypassed** (``selftest_bypassed``:
 the rig's own tests only); a used run whose index line or ``record.json``
-says it was not collected, not ``valid``, not ``arm: baseline``, under
-another PREREG (``lock_hashes.prereg_sha256``), on another harness commit,
-case or case-set version; an answer key written against another case tree
+says it was not collected, not ``valid``, not ``arm: baseline``, of
+another case or case-set version, or (for the arm's own runs, not reused
+ones) under another PREREG (``lock_hashes.prereg_sha256``) or on another
+harness commit; an answer key written against another case tree
 than the run's; and a public file the leak check refuses.
 
 **Ceiling** (story 9). Read coverage per run (``score.score_run``), case
@@ -55,7 +57,8 @@ differs, so the harness can't change once the baseline has been seen.
 
 **FREEZE.md** opens with a ``## Parameters`` YAML-subset block
 (``experiment.FREEZE_KEYS``, read with ``experiment.parse_freeze``): the
-frozen n, the baseline run IDs, the ceiling and power inputs and results,
+frozen n, the baseline runs with their source (``run``, or ``reused``
+from another experiment), the ceiling and power inputs and results,
 the stable-read hash and the treatment pin. The prose below it is generated
 from the same values. Everything public goes through ``leak.write_public``.
 
@@ -80,7 +83,6 @@ Not a RUNNER_FILES module: the run path never imports it.
 
 import collections
 import hashlib
-import io
 import json
 import math
 import subprocess
@@ -144,23 +146,27 @@ def compute(name, repo, env=None):
     if entries.get("freeze") is not None:
         raise FreezeError("FREEZE.md of %s is already locked (commit %s): the freeze can't "
                           "change" % (name, entries["freeze"].get("commit")))
+    if entries.get("prereg") is None:
+        raise FreezeError("PREREG.md of %s is not locked (rig lock prereg %s)" % (name, name))
     try:
-        p = arm.plan(name, "baseline", repo, env, out=io.StringIO())
-    except arm.ArmError as exc:
-        raise FreezeError(str(exc))
-    prereg = experiment.parse_prereg(
-        lock.read_locked(name, "prereg", repo, env).decode("utf-8"))
+        prereg = experiment.parse_prereg(
+            lock.read_locked(name, "prereg", repo, env).decode("utf-8"))
+    except (lock.LockError, ValueError) as exc:
+        raise FreezeError("PREREG.md of %s: %s" % (name, exc))
     prereg_entry = entries["prereg"]
-    base_commit = p["baseline_commit"]
-    runs_per_case = p["runs_per_case"]
+    base_commit = prereg_entry.get("baseline_commit")
+    if not base_commit:
+        raise FreezeError("the ledger's prereg lock for %s has no baseline_commit" % name)
+    runs_per_case = prereg["runs_per_case"]
     if runs_per_case < rule.MIN_RUNS_PER_CASE:
         raise FreezeError("the power re-check needs at least %d runs per case; PREREG.md has %d"
                           % (rule.MIN_RUNS_PER_CASE, runs_per_case))
-
-    missing = ["%s run %d" % s for s in p["schedule"] if s not in p["done"]]
-    if missing:
-        raise FreezeError("the baseline is incomplete: no valid baseline run for %s "
-                          "(rig run-arm %s baseline)" % (", ".join(missing), name))
+    # Every slot's valid run: the arm's own, or one reused from an earlier
+    # experiment (#42) -- the same check the treatment makes.
+    try:
+        filled = arm.baseline_runs(name, repo, env)
+    except arm.ArmError as exc:
+        raise FreezeError("%s (rig run-arm %s baseline)" % (exc, name))
     try:
         latest = index.latest(env)
     except index.IndexFileError as exc:
@@ -182,50 +188,64 @@ def compute(name, repo, env=None):
                           "(RIG_SELFTEST_BYPASS, for the rig's own tests only): they can't be "
                           "part of an experiment" % ", ".join(bypassed))
 
-    runs = collections.OrderedDict((c, []) for c in p["cases"])
+    runs = collections.OrderedDict((c, []) for c in sorted({c for c, _ in filled}))
+    sources = []
     key_of = {}
-    for slot in sorted(p["schedule"]):
-        rid = p["done"][slot]
+    for case_id, run_number in sorted(filled):
+        src = filled[(case_id, run_number)]
+        rid = src["run_id"]
+        own = src["source"] == "run"
         line = latest.get(rid) or {}
-        what = "baseline run %s (%s run %d)" % (rid, slot.case_id, slot.run_number)
+        what = "baseline run %s (%s run %d%s)" % (
+            rid, case_id, run_number, "" if own else ", reused from %s" % src["experiment"])
         if line.get("arm") != "baseline" or line.get("disposition") != "valid":
             raise FreezeError("%s is not a valid baseline run in the index" % what)
         if line.get("collection_ok") is not True:
             raise FreezeError("%s was not fully collected" % what)
+        if line.get("experiment") != src["experiment"]:
+            raise FreezeError("%s is in the index as a run of %s"
+                              % (what, line.get("experiment")))
         run_dir = paths.run_dir(rid, env)
         record = _read_record(run_dir)
         if record.get("selftest_bypassed") or record.get("selftest_probe"):
             raise FreezeError("%s was made with the self-test gate bypassed" % what)
-        hashes = record.get("lock_hashes") or {}
-        if hashes.get("prereg_sha256") != prereg_entry.get("sha256"):
-            raise FreezeError("%s ran under PREREG sha256 %s, not the locked %s"
-                              % (what, hashes.get("prereg_sha256"), prereg_entry.get("sha256")))
-        if record.get("harness_commit") != base_commit:
-            raise FreezeError("%s ran on %s, not baseline_commit %s"
-                              % (what, record.get("harness_commit"), base_commit))
-        if record.get("case_id") != slot.case_id:
+        if own:
+            # A reused run ran under its own experiment's PREREG, on a harness
+            # #42's reuse check matched; those checks are baseline-reuse.json's.
+            hashes = record.get("lock_hashes") or {}
+            if hashes.get("prereg_sha256") != prereg_entry.get("sha256"):
+                raise FreezeError("%s ran under PREREG sha256 %s, not the locked %s"
+                                  % (what, hashes.get("prereg_sha256"),
+                                     prereg_entry.get("sha256")))
+            if record.get("harness_commit") != base_commit:
+                raise FreezeError("%s ran on %s, not baseline_commit %s"
+                                  % (what, record.get("harness_commit"), base_commit))
+        if record.get("case_id") != case_id:
             raise FreezeError("%s is a run of case %s" % (what, record.get("case_id")))
         if record.get("case_set_version") != prereg["case_set_version"]:
             raise FreezeError("%s has case_set_version %s, not PREREG's %s"
                               % (what, record.get("case_set_version"),
                                  prereg["case_set_version"]))
-        if slot.case_id not in key_of:
+        if case_id not in key_of:
             try:
-                key_of[slot.case_id] = keys.load_key(slot.case_id, env)
+                key_of[case_id] = keys.load_key(case_id, env)
             except keys.AnswerKeyError as exc:
                 raise FreezeError(str(exc))
-        if key_of[slot.case_id]["case_tree"] != record.get("case_tree"):
+        if key_of[case_id]["case_tree"] != record.get("case_tree"):
             raise FreezeError("the answer key of %s was written against case tree %s, but %s "
                               "saw %s: fix the key (rig key check) first"
-                              % (slot.case_id, key_of[slot.case_id]["case_tree"], what,
+                              % (case_id, key_of[case_id]["case_tree"], what,
                                  record.get("case_tree")))
         try:
             s = score.score_run(run_dir, env=env)
         except score.ScoreError as exc:
             raise FreezeError("cannot score %s: %s" % (what, exc))
-        runs[slot.case_id].append({
-            "run_id": rid, "run_number": slot.run_number, "read_coverage": s["read_coverage"],
+        runs[case_id].append({
+            "run_id": rid, "run_number": run_number, "source": src["source"],
+            "experiment": src["experiment"], "read_coverage": s["read_coverage"],
             "reports_read": s["reports_read"], "reports_unread": s["reports_unread"]})
+        sources.append({"run_id": rid, "source": src["source"],
+                        "experiment": src["experiment"]})
 
     case_means = collections.OrderedDict(
         (c, score.case_score([r["read_coverage"] for r in rs])) for c, rs in runs.items())
@@ -236,6 +256,7 @@ def compute(name, repo, env=None):
         "runs_per_case": runs_per_case, "runs": runs, "case_means": case_means,
         "mean_read_coverage": mean, "at_ceiling": mean > rule.CEILING,
         "baseline_run_ids": [r["run_id"] for rs in runs.values() for r in rs],
+        "baseline_runs": sources,
     }
     if out["at_ceiling"]:
         return out
@@ -293,7 +314,7 @@ def parameters(result, treatment_commit, treatment_harness_hash):
         "n_required": result["power"]["n_required"],
         "cases_to_add": result["power"]["cases_to_add"],
         "stable_read_sha256": result["stable_read_sha256"],
-        "baseline_run_ids": list(result["baseline_run_ids"]),
+        "baseline_runs": [dict(r) for r in result["baseline_runs"]],
     }
 
 
@@ -367,7 +388,9 @@ def render_freeze(params, result):
         n_line = ("The power re-check needs %d cases; the baseline already has %d, so no case "
                   "is added. Frozen n = **%d**."
                   % (params["n_required"], params["prereg_cases"], params["cases"]))
-    runs = "\n".join("- `%s`" % r for r in params["baseline_run_ids"])
+    runs = "\n".join("- `%s`%s" % (r["run_id"], "" if r["source"] == "run" else
+                                     " (reused from `%s`)" % r["experiment"])
+                      for r in params["baseline_runs"])
     return """\
 # FREEZE: {name}
 
@@ -531,7 +554,8 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
         latest = index.latest(env)
     except index.IndexFileError as exc:
         raise FreezeError(str(exc))
-    for rid in params["baseline_run_ids"]:
+    for item in params["baseline_runs"]:
+        rid = item["run_id"]
         line = latest.get(rid)
         if line is None:
             raise FreezeError("FREEZE.md lists baseline run %s, which is not in the index" % rid)
@@ -543,6 +567,11 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
         if line.get("disposition") != "valid":
             raise FreezeError("FREEZE.md lists run %s, whose disposition is %s, not valid"
                               % (rid, line.get("disposition")))
+        if line.get("experiment") != item["experiment"]:
+            raise FreezeError("FREEZE.md lists run %s as a run of %s, but it is %s's"
+                              % (rid, item["experiment"], line.get("experiment")))
+        if item["source"] == "reused":
+            continue  # under its own experiment's PREREG; compute() checks the reuse
         hashes = _read_record(paths.run_dir(rid, env)).get("lock_hashes") or {}
         if hashes.get("prereg_sha256") != prereg_sha:
             raise FreezeError("FREEZE.md lists run %s, which ran under PREREG sha256 %s, not the "
@@ -556,9 +585,10 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
     if result["shortfall"]:
         raise FreezeError("the power re-check needs %d cases but cases/SET has %d"
                           % (result["frozen_n"], result["set_size"]))
-    listed, used = set(params["baseline_run_ids"]), set(result["baseline_run_ids"])
+    listed = {r["run_id"] for r in params["baseline_runs"]}
+    used = set(result["baseline_run_ids"])
     if listed != used:
-        raise FreezeError("FREEZE.md's baseline_run_ids are not the baseline's valid runs: "
+        raise FreezeError("FREEZE.md's baseline_runs are not the baseline's valid runs: "
                           "missing %s; not the baseline's %s"
                           % (", ".join(sorted(used - listed)) or "none",
                              ", ".join(sorted(listed - used)) or "none"))
