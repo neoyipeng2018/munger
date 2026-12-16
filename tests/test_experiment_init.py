@@ -1,0 +1,439 @@
+"""``rig init``: experiment folder, private twin, branch rule, PREREG.md (#39).
+
+Every test works in a throwaway public repo (a temp git repo) and a temp
+``MUNGER_PRIVATE``; nothing is written to this repo's own ``experiments/``.
+"""
+
+import io
+import json
+import os
+import re
+import statistics
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+import support
+
+from rig import cli, paths, rule, stats
+
+HYPOTHESIS = ("A Stop hook that blocks the stop until every report has been "
+              "read to its last line raises read coverage.")
+
+
+class InitWorld:
+    """A temp public repo (on ``main``, one commit) plus a temp private root."""
+
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.home = tmp / "home"
+        self.home.mkdir()
+        self.repo = tmp / "public"
+        self.repo.mkdir()
+        self.private = tmp / "private"
+        self.env = support.base_env(self.home)
+        self.env[paths.PRIVATE] = str(self.private)
+        self.env["PYTHONPATH"] = str(support.REPO_ROOT)
+        for p in (self.home, self.repo, self.private):
+            support.assert_not_real(p)
+        self.git("init", "-q")
+        (self.repo / "README.md").write_text("public repo\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "initial")
+
+    def git(self, *args):
+        return support.git(self.repo, *args, env=self.env)
+
+    def checkout_new(self, branch):
+        self.git("checkout", "-q", "-b", branch, "main")
+
+    def init(self, branch, slug, *extra, hypothesis=HYPOTHESIS, metric="read_coverage",
+             direction="up"):
+        args = ["init", "--branch", branch, "--slug", slug]
+        if metric is not None:
+            args += ["--metric", metric]
+        if direction is not None:
+            args += ["--direction", direction]
+        if hypothesis is not None:
+            args += ["--hypothesis", hypothesis]
+        return support.run_rig(args + list(extra), self.env, cwd=self.repo)
+
+    def prereg(self, name):
+        return (self.repo / "experiments" / name / "PREREG.md").read_text(encoding="utf-8")
+
+    def experiments(self):
+        d = self.repo / "experiments"
+        return sorted(os.listdir(str(d))) if d.is_dir() else []
+
+    def private_experiments(self):
+        d = self.private / "experiments"
+        return sorted(os.listdir(str(d))) if d.is_dir() else []
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = support.TempDir()
+        self.w = InitWorld(self._tmp.__enter__())
+
+    def tearDown(self):
+        self._tmp.__exit__(None, None, None)
+
+    def ok(self, res):
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def start_first(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        return self.ok(self.w.init("coverage-read-before-stop", "read-before-stop"))
+
+
+class CreatesExperiment(Base):
+    def test_first_experiment_creates_public_prereg_and_private_twin(self):
+        out = self.start_first()
+        name = "001-read-before-stop"
+        prereg = self.w.repo / "experiments" / name / "PREREG.md"
+        twin = self.w.private / "experiments" / name
+        self.assertTrue(prereg.is_file())
+        self.assertTrue(twin.is_dir())
+        self.assertEqual(out["experiment"], name)
+        self.assertEqual(out["branch"], "coverage-read-before-stop")
+        self.assertEqual(out["prereg"], str(prereg))
+        self.assertEqual(out["private"], str(twin))
+
+    def test_private_root_comes_from_munger_private(self):
+        # The twin follows MUNGER_PRIVATE, not a default under HOME.
+        self.start_first()
+        self.assertFalse((self.w.home / "munger-private").exists())
+        self.assertEqual(self.w.private_experiments(), ["001-read-before-stop"])
+
+    def test_prereg_is_committed_on_the_experiment_branch(self):
+        out = self.start_first()
+        path = "experiments/001-read-before-stop/PREREG.md"
+        self.assertEqual(self.w.git("rev-parse", "coverage-read-before-stop"), out["commit"])
+        self.assertEqual(self.w.git("show", "%s:%s" % (out["commit"], path)) + "\n",
+                         self.w.prereg("001-read-before-stop"))
+        changed = self.w.git("show", "--name-only", "--format=", out["commit"]).splitlines()
+        self.assertEqual(changed, [path])
+        self.assertEqual(self.w.git("status", "--porcelain"), "")
+        # main is untouched.
+        self.assertEqual(self.w.git("ls-tree", "-r", "--name-only", "main"), "README.md")
+
+    def test_commit_leaves_other_staged_work_alone(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        (self.w.repo / "notes.txt").write_text("wip\n", encoding="utf-8")
+        self.w.git("add", "notes.txt")
+        out = self.ok(self.w.init("coverage-read-before-stop", "read-before-stop"))
+        changed = self.w.git("show", "--name-only", "--format=", out["commit"]).splitlines()
+        self.assertEqual(changed, ["experiments/001-read-before-stop/PREREG.md"])
+        self.assertEqual(self.w.git("status", "--porcelain"), "A  notes.txt")
+
+
+class Numbering(Base):
+    def test_nnn_increments(self):
+        self.start_first()
+        self.w.checkout_new("exp/002-skill-reader")
+        out = self.ok(self.w.init("exp/002-skill-reader", "skill-reader"))
+        self.assertEqual(out["experiment"], "002-skill-reader")
+        self.assertTrue((self.w.repo / "experiments" / "002-skill-reader" / "PREREG.md").is_file())
+        self.assertEqual(self.w.private_experiments(), ["001-read-before-stop", "002-skill-reader"])
+
+    def test_private_twins_count_when_the_public_folder_is_on_another_branch(self):
+        # 001 was committed on its own branch; a new branch cut from main
+        # doesn't carry it, but its private twin still takes the number.
+        self.start_first()
+        self.w.checkout_new("exp/002-other")
+        self.assertEqual(self.w.experiments(), [])
+        out = self.ok(self.w.init("exp/002-other", "other"))
+        self.assertEqual(out["experiment"], "002-other")
+
+    def test_highest_number_wins_and_gaps_are_not_reused(self):
+        (self.w.private / "experiments" / "007-old").mkdir(parents=True)
+        (self.w.private / "experiments" / "notes").mkdir()
+        self.w.checkout_new("exp/008-next")
+        self.assertEqual(self.ok(self.w.init("exp/008-next", "next"))["experiment"], "008-next")
+
+    def test_a_slug_already_used_is_refused(self):
+        self.start_first()
+        self.w.checkout_new("exp/002-read-before-stop")
+        res = self.w.init("exp/002-read-before-stop", "read-before-stop")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("read-before-stop", res.stderr)
+        self.assertEqual(self.w.private_experiments(), ["001-read-before-stop"])
+
+
+class BranchRule(Base):
+    def assert_refused(self, res, expected_branch):
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn(expected_branch, res.stderr)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(self.w.experiments(), [])
+        self.assertEqual(self.w.private_experiments(), [])
+
+    def test_first_experiment_must_use_coverage_branch(self):
+        self.w.checkout_new("exp/001-read-before-stop")
+        res = self.w.init("exp/001-read-before-stop", "read-before-stop")
+        self.assert_refused(res, "coverage-read-before-stop")
+
+    def test_coverage_branch_belongs_only_to_read_before_stop(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        res = self.w.init("coverage-read-before-stop", "other-idea")
+        self.assert_refused(res, "exp/001-other-idea")
+
+    def test_later_experiments_need_exp_nnn_slug(self):
+        self.start_first()
+        for bad in ("exp/003-skill-reader", "exp/002-other", "exp/2-skill-reader",
+                    "skill-reader", "main", "coverage-read-before-stop"):
+            with self.subTest(branch=bad):
+                res = self.w.init(bad, "skill-reader")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("exp/002-skill-reader", res.stderr)
+        self.assertEqual(self.w.private_experiments(), ["001-read-before-stop"])
+
+    def test_must_be_on_the_branch(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        self.w.git("checkout", "-q", "main")
+        res = self.w.init("coverage-read-before-stop", "read-before-stop")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("check out", res.stderr)
+        self.assertEqual(self.w.experiments(), [])
+        self.assertEqual(self.w.private_experiments(), [])
+
+    def test_outside_a_git_repo_is_refused(self):
+        plain = self.w.tmp / "plain"
+        plain.mkdir()
+        res = support.run_rig(["init", "--branch", "coverage-read-before-stop",
+                               "--slug", "read-before-stop", "--metric", "read_coverage",
+                               "--direction", "up", "--hypothesis", HYPOTHESIS],
+                              self.w.env, cwd=plain)
+        self.assertEqual(res.returncode, 1)
+        self.assertFalse((plain / "experiments").exists())
+        self.assertEqual(self.w.private_experiments(), [])
+
+
+class Usage(Base):
+    def setUp(self):
+        super().setUp()
+        self.w.checkout_new("coverage-read-before-stop")
+
+    def test_bad_metric_direction_or_slug_is_a_usage_error(self):
+        for kw in ({"metric": "verdict_hit"}, {"metric": None}, {"direction": "sideways"},
+                   {"direction": None}, {"hypothesis": None}):
+            with self.subTest(**{k: str(v) for k, v in kw.items()}):
+                res = self.w.init("coverage-read-before-stop", "read-before-stop", **kw)
+                self.assertEqual(res.returncode, 2, res.stderr)
+        for slug in ("Read-Before-Stop", "read_before_stop", "-x", "x-", "a--b", "001-x", ""):
+            with self.subTest(slug=slug):
+                res = self.w.init("coverage-read-before-stop", slug)
+                self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertEqual(self.w.experiments(), [])
+
+    def test_blank_hypothesis_is_refused(self):
+        res = self.w.init("coverage-read-before-stop", "read-before-stop", hypothesis="  \n ")
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(self.w.experiments(), [])
+
+    def test_too_few_cases_or_runs_is_refused(self):
+        for extra in (["--cases", str(stats.MIN_CASES - 1)], ["--runs", "1"], ["--cases", "x"]):
+            with self.subTest(extra=extra):
+                res = self.w.init("coverage-read-before-stop", "read-before-stop", *extra)
+                self.assertEqual(res.returncode, 2, res.stderr)
+
+
+def pct(x):
+    return "%g%%" % round(x * 100, 6)
+
+
+def points(x):
+    return "%g" % round(x * 100, 6)
+
+
+class PreregContents(Base):
+    """Every field of story 3, with rule values from the rig's constants."""
+
+    def setUp(self):
+        super().setUp()
+        self.start_first()
+        self.text = self.w.prereg("001-read-before-stop")
+
+    def section(self, title):
+        m = re.search(r"^## %s\n(.*?)(?=^## |\Z)" % re.escape(title), self.text, re.S | re.M)
+        self.assertIsNotNone(m, "missing section: %s" % title)
+        return m.group(1)
+
+    def test_every_story_3_section_is_present(self):
+        for title in ("Hypothesis", "Target metric and direction", "Pre-registered diagnostics",
+                      "Design", "Run line", "Rule parameters", "Power re-check method",
+                      "Interval method", "Run-handling rules"):
+            with self.subTest(section=title):
+                self.section(title)
+
+    def test_header_names_experiment_and_branch(self):
+        self.assertTrue(self.text.startswith("# PREREG: 001-read-before-stop\n"))
+        self.assertIn("Branch: `coverage-read-before-stop`", self.text)
+        self.assertIn("Baseline: `main`", self.text)
+
+    def test_hypothesis_metric_direction_and_floor(self):
+        self.assertIn(HYPOTHESIS, self.section("Hypothesis"))
+        s = self.section("Target metric and direction")
+        self.assertIn("Metric: `read_coverage`", s)
+        self.assertIn("Direction: up", s)
+        self.assertIn("Lift floor: %s points" % points(rule.LIFT_FLOOR), s)
+        self.assertIn("5 points", s)
+
+    def test_diagnostics(self):
+        s = self.section("Pre-registered diagnostics")
+        for d in rule.DIAGNOSTICS:
+            self.assertIn(d, s)
+        s = s.lower()
+        for needle in ("verdict-set hit rate", "full-read rate", "mean line share",
+                       "per tool call", "position", "length bucket", "cost", "activity"):
+            self.assertIn(needle, s)
+
+    def test_design_n_cases_runs_and_case_set_version(self):
+        s = self.section("Design")
+        self.assertIn("%d cases × %d runs" % (rule.N_CASES, rule.RUNS_PER_CASE), s)
+        self.assertIn("10 cases × 5 runs", s)
+        self.assertIn("Case-set version:", s)
+        self.assertIn(rule.PENDING_MARK, s)  # not given: pending #23
+
+    def test_run_line_is_a_marked_placeholder_for_26(self):
+        s = self.section("Run line")
+        self.assertIn(rule.PENDING_MARK, s)
+        self.assertIn("#26", s)
+        for field in ("Model:", "Effort:", "Command:"):
+            self.assertIn(field, s)
+
+    def test_rule_parameters(self):
+        s = self.section("Rule parameters")
+        expected = [
+            "above %s" % pct(rule.CEILING),
+            "power %g" % rule.POWER,
+            "%s-point lift" % points(stats.TARGET_LIFT),
+            "α = %g" % rule.ALPHA,
+            "≥ %s of baseline runs" % pct(rule.STABLE_READ),
+            "≤ %d of %d" % (rule.FLAG_MAX_READS, rule.RUNS_PER_CASE),
+            "%d more runs per side" % rule.CONFIRM_RUNS,
+            "Fisher exact test, α = %g" % rule.FISHER_ALPHA,
+            "≥ %s points" % points(rule.LIFT_FLOOR),
+        ]
+        for needle in expected:
+            with self.subTest(needle=needle):
+                self.assertIn(needle, s)
+        # The values #11 fixed, spelled out once here as the check.
+        for needle in ("above 85%", "power 0.7", "10-point lift", "α = 0.05", "≥ 90%",
+                       "≤ 1 of 5", "10 more runs per side", "Fisher exact test, α = 0.05"):
+            self.assertIn(needle, s)
+        for outcome in ("Win", "Not shown", "Regression", "Stopped at ceiling"):
+            self.assertIn(outcome, s)
+        self.assertIn("No peeking", s)
+
+    def test_fisher_text(self):
+        s = self.section("Rule parameters")
+        self.assertIn("uses only the 10 new runs per side", s)
+        self.assertIn("reads vs skips of the flagged report", s)
+        self.assertIn("one-sided: treatment reads less", s)
+
+    def test_power_method_text(self):
+        s = self.section("Power re-check method")
+        for needle in ("Miller (2024) Eq. 9 normal approximation",
+                       "n = (z_α + z_β)² · (ω² + 2σ²/K) / δ²",
+                       "one-sided z_α = 1.645", "z_β = 0.524 (power 0.7)",
+                       "δ = 0.10", "assumed ω = 0.10", "σ² measured from the baseline",
+                       "minimum 6 cases", "K = 5", "research/experiment-power"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, s)
+
+    def test_interval_method(self):
+        s = self.section("Interval method")
+        self.assertIn("%s two-sided sign-flip interval" % pct(rule.INTERVAL_LEVEL), s)
+        self.assertIn("test inversion", s)
+
+    def test_run_order_and_handling_text(self):
+        s = self.section("Run-handling rules")
+        for needle in ("run k of every case finishes before run k+1 starts",
+                       "confirmation runs alternate arms",
+                       "The baseline always completes before any treatment run",
+                       "unclean", "infra-failed", "replacing run's ID",
+                       "max-turns", "no verdict", "scored as they stand",
+                       "harness hash", "runner version", "case-set version",
+                       "No extension runs"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, s)
+
+    def test_no_private_strings(self):
+        for s in ("munger-private", "$HOME", "~/", str(self.w.private), str(self.w.home)):
+            self.assertNotIn(s, self.text)
+
+
+class CaseSetVersionOption(Base):
+    def test_given_case_set_version_is_rendered(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        self.ok(self.w.init("coverage-read-before-stop", "read-before-stop",
+                            "--case-set-version", "abc123def", "--cases", "12", "--runs", "6"))
+        text = self.w.prereg("001-read-before-stop")
+        self.assertIn("Case-set version: `abc123def`", text)
+        self.assertIn("12 cases × 6 runs", text)
+        self.assertIn("≤ %d of 6" % rule.FLAG_MAX_READS, text)
+        self.assertIn("K = 6", text)
+        design = text.split("## Design", 1)[1].split("## ", 1)[0]
+        self.assertNotIn(rule.PENDING_MARK, design)
+
+
+class SingleSource(Base):
+    """Rule values are rendered from the constants, never retyped."""
+
+    def run_in_process(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        env = {k: v for k, v in self.w.env.items() if k != "PYTHONPATH"}
+        try:
+            os.chdir(str(self.w.repo))
+            with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(argv)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, err.getvalue())
+
+    def test_changing_a_constant_changes_prereg(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        patches = {
+            (rule, "CEILING"): 0.8, (rule, "STABLE_READ"): 0.8, (rule, "CONFIRM_RUNS"): 12,
+            (rule, "LIFT_FLOOR"): 0.04, (rule, "FLAG_MAX_READS"): 2, (rule, "N_CASES"): 11,
+            (rule, "RUNS_PER_CASE"): 4, (stats, "TARGET_LIFT"): 0.12, (stats, "ASSUMED_OMEGA"): 0.15,
+            (stats, "MIN_CASES"): 7,
+        }
+        ctx = [mock.patch.object(mod, name, value) for (mod, name), value in patches.items()]
+        for c in ctx:
+            c.start()
+        try:
+            self.run_in_process(["init", "--branch", "coverage-read-before-stop", "--slug",
+                                 "read-before-stop", "--metric", "read_coverage",
+                                 "--direction", "up", "--hypothesis", HYPOTHESIS])
+        finally:
+            for c in ctx:
+                c.stop()
+        text = self.w.prereg("001-read-before-stop")
+        for needle in ("above 80%", "≥ 80% of baseline runs", "12 more runs per side",
+                       "Lift floor: 4 points", "≤ 2 of 4", "11 cases × 4 runs",
+                       "12-point lift", "δ = 0.12", "assumed ω = 0.15", "minimum 7 cases"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+
+
+class ConstantsAgree(unittest.TestCase):
+    """rule.py's levels match the z-values and defaults stats.py uses."""
+
+    def test_power_and_alpha_match_the_z_values(self):
+        nd = statistics.NormalDist()
+        self.assertAlmostEqual(nd.inv_cdf(1 - rule.ALPHA), stats.Z_ALPHA, places=3)
+        self.assertAlmostEqual(nd.inv_cdf(rule.POWER), stats.Z_BETA, places=3)
+
+    def test_interval_level_matches_the_test(self):
+        import inspect
+        default = inspect.signature(stats.sign_flip_interval).parameters["level"].default
+        self.assertEqual(rule.INTERVAL_LEVEL, default)
+        self.assertAlmostEqual((1 - rule.INTERVAL_LEVEL) / 2, rule.ALPHA)
+
+
+if __name__ == "__main__":
+    unittest.main()

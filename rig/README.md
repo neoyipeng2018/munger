@@ -72,6 +72,17 @@ are not in it. **Any rig module the run path imports must be in
 `RUNNER_FILES`**; a ticket that adds such an import adds the file there
 (which itself changes the version).
 
+## Decision-rule constants
+
+The rule's values live in two modules and nowhere else: `rig/stats.py`
+(`TARGET_LIFT`, `ASSUMED_OMEGA`, `Z_ALPHA`, `Z_BETA`, `MIN_CASES`) and
+`rig/rule.py` (n cases × runs, ceiling, power, α, lift floor, interval level,
+stable-read, flag, confirmation runs, Fisher α, metrics, diagnostics).
+`rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them. Fields a
+later ticket owns are rendered with `rule.PENDING_MARK` (`PENDING`): the run
+line (#26) and, unless `--case-set-version` is given, the case-set version
+(#23). `rig lock` (#40) should refuse a `PREREG.md` that still contains it.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
