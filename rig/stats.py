@@ -194,20 +194,27 @@ def sign_flip_interval(diffs, level=0.90):
     return lower, upper
 
 
-def fisher_one_sided(a_read, a_total, b_read, b_total):
+def fisher_one_sided(*, treatment_read, treatment_total, baseline_read,
+                     baseline_total):
     """One-sided Fisher exact p that the treatment reads a report less.
 
-    ``a`` is the treatment arm and ``b`` the baseline arm: the report was
-    read in ``a_read`` of ``a_total`` treatment runs and ``b_read`` of
-    ``b_total`` baseline runs. Conditioning on the margins, the number of
-    treatment runs that read it is hypergeometric, and
+    The report was read in ``treatment_read`` of ``treatment_total``
+    treatment runs and ``baseline_read`` of ``baseline_total`` baseline
+    runs. The arguments are keyword-only because swapping the arms would
+    silently test the opposite direction. Conditioning on the margins, the
+    number of treatment runs that read it is hypergeometric, and
 
-        p = P(X <= a_read),  X ~ Hypergeometric(N = a_total + b_total,
-                                                K = a_read + b_read,
-                                                draws = a_total).
+        p = P(X <= treatment_read),
+        X ~ Hypergeometric(N = treatment_total + baseline_total,
+                           K = treatment_read + baseline_read,
+                           draws = treatment_total).
     """
-    for name, v in (("a_read", a_read), ("a_total", a_total),
-                    ("b_read", b_read), ("b_total", b_total)):
+    a_read, a_total = treatment_read, treatment_total
+    b_read, b_total = baseline_read, baseline_total
+    for name, v in (("treatment_read", a_read),
+                    ("treatment_total", a_total),
+                    ("baseline_read", b_read),
+                    ("baseline_total", b_total)):
         if not isinstance(v, int) or v < 0:
             raise ValueError("%s must be a non-negative integer" % name)
     if a_read > a_total or b_read > b_total:

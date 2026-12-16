@@ -157,7 +157,26 @@ class SignFlipIntervalTest(unittest.TestCase):
         self.assertAlmostEqual(upper, 0.5, delta=0.001)
 
 
+def fisher(t_read, t_total, b_read, b_total):
+    """Shorthand for the tables below: treatment first, then baseline."""
+    return fisher_one_sided(
+        treatment_read=t_read, treatment_total=t_total,
+        baseline_read=b_read, baseline_total=b_total,
+    )
+
+
 class FisherOneSidedTest(unittest.TestCase):
+    def test_arms_must_be_named(self):
+        # Swapping the arms flips the tail tested, so a positional call
+        # (which arm is first?) is refused.
+        with self.assertRaises(TypeError):
+            fisher_one_sided(1, 4, 3, 4)
+        self.assertAlmostEqual(
+            fisher_one_sided(baseline_read=3, baseline_total=4,
+                             treatment_read=1, treatment_total=4),
+            17 / 70,
+        )
+
     def test_lady_tasting_tea(self):
         # Fisher (1935): 8 cups, 4 of each kind, 3 of 4 identified correctly.
         # As a 2x2 table: treatment read 1 of 4, baseline read 3 of 4.
@@ -165,24 +184,32 @@ class FisherOneSidedTest(unittest.TestCase):
         # P(X = 0) = C(4,0)C(4,4)/C(8,4) = 1/70
         # P(X = 1) = C(4,1)C(4,3)/C(8,4) = 16/70
         # One-sided p = P(X <= 1) = 17/70 = 0.2429 (the textbook value).
-        self.assertAlmostEqual(fisher_one_sided(1, 4, 3, 4), 17 / 70)
+        self.assertAlmostEqual(fisher(1, 4, 3, 4), 17 / 70)
 
     def test_confirmation_sized_regression(self):
         # Treatment reads 2 of 10, baseline 10 of 10. 12 reads in 20 runs.
         # Only 8 runs skipped the report, so treatment has at least 2 reads:
         # P(X <= 2) = P(X = 2) = C(12,2)C(8,8)/C(20,10) = 66/184756.
-        self.assertAlmostEqual(fisher_one_sided(2, 10, 10, 10), 66 / 184756)
+        self.assertAlmostEqual(fisher(2, 10, 10, 10), 66 / 184756)
+
+    def test_edge_tables(self):
+        # Treatment never reads, baseline always: P(X <= 0) = 1/C(20,10).
+        self.assertAlmostEqual(fisher(0, 10, 10, 10), 1 / 184756)
+        # Treatment always reads: X <= 10 is certain.
+        self.assertEqual(fisher(10, 10, 0, 10), 1.0)
+        # Nobody reads: the margins force X = 0.
+        self.assertEqual(fisher(0, 10, 0, 10), 1.0)
 
     def test_no_difference_when_everyone_reads(self):
-        self.assertEqual(fisher_one_sided(5, 5, 5, 5), 1.0)
+        self.assertEqual(fisher(5, 5, 5, 5), 1.0)
 
     def test_treatment_reading_more_is_not_significant(self):
         # Mirror of the tea table: P(X <= 3) = 1 - P(X = 4) = 69/70.
-        self.assertAlmostEqual(fisher_one_sided(3, 4, 1, 4), 69 / 70)
+        self.assertAlmostEqual(fisher(3, 4, 1, 4), 69 / 70)
 
     def test_reads_over_total_raise(self):
         with self.assertRaises(ValueError):
-            fisher_one_sided(6, 5, 1, 5)
+            fisher(6, 5, 1, 5)
 
 
 class PowerRecheckTest(unittest.TestCase):
