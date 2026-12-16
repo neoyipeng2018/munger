@@ -233,8 +233,37 @@ equal weights, no gates. Scores are recomputed every time and never stored.
 - **In-process API** (reporter, shakedown #36, diagnostics #32/#33):
   `score_run(run_dir, case_id=None, env=None)`,
   `score_transcript(events, key)`, `load_transcript(path)`,
-  `tool_results(events)` (each with tool name and parent call) and
-  `case_score(run_coverages)`; `ScoreError` on failure.
+  `tool_results(events)` (each with tool name, the call's input as
+  `tool_input` and parent call) and `case_score(run_coverages)`;
+  `ScoreError` on failure.
+
+## Full-read diagnostic (`rig score --full-read`)
+
+`rig/fullread.py` (#33, not a `RUNNER_FILES` module) tells real reading from
+skimming report endings (stories 24, 60). `rig score <run_dir> --full-read`
+adds a `full_read` object to the output: per report, in key order, `file`,
+`line_share`, `full_read` (line share is 1.0), `lines`, `lines_covered`,
+`attributed_calls`; and per run `full_reads`, `full_read_rate`,
+`mean_line_share`, `unattributed_calls`. No report text is printed.
+
+- **Attribution.** Each tool result (as `score.tool_results` defines it,
+  subagents included) goes to at most one report: the one whose content
+  lines it matches most. Only that report gets credit for its lines, so a
+  summary repeating another report's table counts for that other report. A
+  tie goes to the tied report whose file name appears in the call's input
+  (`file_path`, command, prompt), else to none.
+- **Line matching** (full rules in the module docstring): `Read`'s `N<TAB>`
+  prefixes (and `cat -n`'s, and `Grep`'s `N:`) are stripped; whitespace is
+  collapsed; table cell padding and outer pipes are ignored; lines with
+  fewer than `MIN_LINE_ALNUM` = 3 letters or digits (`---`, `|---|`, blank)
+  are not content and not in the denominator; duplicates count with
+  multiplicity, and credit from several calls adds up per line, capped.
+- **Dossier.** Read from the case repo at `record.json`'s `case_tree`, else
+  the key's `case_tree`.
+- **In-process API** (reporter, #49): `full_read_run(run_dir, case_id=None,
+  env=None)`, `full_read_transcript(events, key, dossier)`,
+  `attribute(results, dossier)` and `load_dossier(key, env=None,
+  case_tree=None)`; `score.ScoreError` on failure.
 
 ## YAML subset
 
