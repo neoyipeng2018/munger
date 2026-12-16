@@ -73,6 +73,10 @@ TOOLS = ("Read", "Bash", "Edit", "Write", "Skill", "Task", "ToolSearch")
 PERMISSION_MODE = "dontAsk"
 MAX_TURNS = 60
 OUTPUT_FORMAT = "stream-json"
+# The Claude Code version every run must report in system/init (#29): the one
+# the rig, its fixtures and the probe self-test (#34) were checked against.
+# Bumping it is a run-line change (and so a RUNNER_VERSION change).
+CLAUDE_CODE_VERSION = "2.1.341"
 
 # #18's resolution, verbatim. Never edit these two; add to the lists below.
 SANDBOX_SETTINGS_18 = ('{"sandbox":{"enabled":true,"failIfUnavailable":true,'
