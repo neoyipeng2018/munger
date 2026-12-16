@@ -30,9 +30,10 @@ _TIE_EPS = 1e-9
 # z-values for the power re-check: one-sided alpha = 0.05, power = 0.7.
 Z_ALPHA = 1.645
 Z_BETA = 0.524
-# Lift the experiment is sized to detect, and the between-case variance of
-# that lift assumed by #43 (omega = 10 points).
+# Lift the experiment is sized to detect (delta = 10 points).
 TARGET_LIFT = 0.10
+# Between-case SD of that lift assumed by #43 (omega = 10 points).
+ASSUMED_OMEGA = 0.10
 MIN_CASES = 6
 
 
@@ -268,7 +269,7 @@ def power_recheck(run_scores_by_case, runs_per_case):
         variances.append(statistics.variance(scores))
     sigma2 = sum(variances) / len(variances)
     raw = ((Z_ALPHA + Z_BETA) ** 2
-           * (TARGET_LIFT ** 2 + 2 * sigma2 / runs_per_case)
+           * (ASSUMED_OMEGA ** 2 + 2 * sigma2 / runs_per_case)
            / TARGET_LIFT ** 2)
     # Guard against float noise pushing an exact integer up by one.
     n_required = max(MIN_CASES, math.ceil(raw - 1e-9))

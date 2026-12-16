@@ -6,7 +6,9 @@ Scores and differences are on the 0-1 scale (1 point = 0.01).
 import math
 import random
 import unittest
+from unittest import mock
 
+from rig import stats
 from rig.stats import (
     fisher_one_sided,
     power_recheck,
@@ -251,6 +253,16 @@ class PowerRecheckTest(unittest.TestCase):
         result = power_recheck(runs, 5)
         self.assertEqual(result.n_required, 6)
         self.assertEqual(result.cases_to_add, 0)
+
+    def test_omega_is_separate_from_the_target_lift(self):
+        # Same data as test_hand_computed (sigma2 = 0.025, K = 5) with
+        # omega = 0.20 and delta still 0.10:
+        # n = ceil(4.704561 * (0.04 + 0.01) / 0.01) = ceil(23.522805) = 24.
+        runs = {"C01": [0.0, 0.5, 0.5, 0.5, 0.5], "C02": [0.8] * 5}
+        with mock.patch.object(stats, "ASSUMED_OMEGA", 0.20):
+            result = power_recheck(runs, 5)
+        self.assertEqual(result.n_required, 24)
+        self.assertEqual(result.cases_to_add, 22)
 
     def test_single_run_case_raises(self):
         with self.assertRaises(ValueError):
