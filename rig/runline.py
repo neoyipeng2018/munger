@@ -176,6 +176,17 @@ def argv(prompt_text, export, export_root, session_id, claude=CLAUDE):
              "--verbose"])
 
 
+def purge_argv(export, claude=CLAUDE):
+    """``claude purge <export> --yes``: after collection (#27), delete the run's
+    project state (its ``projects/<slug>/`` transcripts, global-config
+    entry and history lines). ``claude purge [path]`` takes a project path,
+    not a session; each run's project is its own export, so this purges
+    exactly the run. ``--yes`` skips the confirmation prompt (stdin is
+    ``/dev/null``). Docs: code.claude.com/docs/en/claude-directory, "Clear
+    local data"; ``claude purge --help`` on 2.1.341."""
+    return [claude, "purge", str(export), "--yes"]
+
+
 def env_additions(addition_log):
     """What the run line adds to the environment."""
     out = dict(ENV)

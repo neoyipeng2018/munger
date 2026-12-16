@@ -522,14 +522,35 @@ def _chmod_no_follow(p, mode):
         os.chmod(p, mode)
 
 
+# The user-settable file flags (macOS UF_SETTABLE): UF_IMMUTABLE ("uchg"),
+# UF_APPEND ("uappnd"), ... The agent can set them on out/ and out/answer.md (#26).
+_USER_FLAGS = 0x0000FFFF
+
+
+def clear_user_flags(p):
+    """Clear ``p``'s user file flags (never following a symlink), so it can be
+    deleted. A no-op where the platform has no file flags. Raises on failure."""
+    if not hasattr(os, "chflags"):
+        return
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return
+    flags = getattr(st, "st_flags", 0)
+    if flags & _USER_FLAGS:
+        os.chflags(p, flags & ~_USER_FLAGS, follow_symlinks=False)
+
+
 def remove_export(export_path, env=None):
     """Delete an export (read-only files included), its manifest and its addition log.
 
     ``export_path``: the export folder or an :class:`ExportResult`. It must
     be a real folder (not a symlink) directly under the export root, named
     with 16 hex characters; anything else raises :class:`ExportError` and
-    nothing is deleted. Returns True if something was deleted, False if
-    neither the export nor its manifest existed.
+    nothing is deleted. User file flags (``chflags``) are cleared before
+    deleting. Returns True if something was deleted, False if neither the
+    export nor its manifest existed; raises (``OSError`` or
+    :class:`ExportError`) if anything is left, never failing silently.
     """
     if isinstance(export_path, ExportResult):
         export_path = export_path.path
@@ -541,20 +562,30 @@ def remove_export(export_path, env=None):
         raise ExportError("%s is not an export folder (a symlink or a file)" % path)
     removed = False
     if path.is_dir():
+        # User flags first (an immutable out/answer.md, an append-only out/),
+        # then modes; neither follows a symlink the agent left.
+        clear_user_flags(str(path))
         _chmod_no_follow(str(path), 0o700)
-        for dirpath, dirs, _files in os.walk(str(path)):
+        for dirpath, dirs, files in os.walk(str(path)):
+            for name in dirs + files:
+                clear_user_flags(os.path.join(dirpath, name))
             for d in dirs:
                 _chmod_no_follow(os.path.join(dirpath, d), 0o700)
         shutil.rmtree(str(path))
         removed = True
     mpath = manifest_path(path, env)
     if os.path.lexists(str(mpath)):
+        clear_user_flags(str(mpath))
         os.unlink(str(mpath))
         removed = True
     # The run's $RIG_ADDITION_LOG, beside the export (rig/runline.py); #27 copies
     # it into the run record first.
     log = paths.export_addition_log_file(path)
     if os.path.lexists(str(log)):
+        clear_user_flags(str(log))
         os.unlink(str(log))
         removed = True
+    left = [str(p) for p in (path, mpath, log) if os.path.lexists(str(p))]
+    if left:
+        raise ExportError("could not remove %s" % ", ".join(left))
     return removed

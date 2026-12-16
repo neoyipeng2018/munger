@@ -13,14 +13,17 @@ The result is the full hex digest. A missing file is an error rather than
 being skipped.
 
 Every rig module the run path imports (exporter, runner, run line,
-validity, and what they use: roots, the YAML reader, the key loader, the
+collection and run record, validity, and what they use: roots, the YAML reader, the key loader, the
 case tree hash and case-set version) must be in ``RUNNER_FILES``. Adding a file changes the version, as it should.
+The one exception is this module: the runner imports it to record the
+version, but it is the hash, not part of what is hashed.
 """
 
 import hashlib
 from pathlib import Path
 
-# Repo-relative paths: exporter, runner, run-line constants, validity, and the
+# Repo-relative paths: exporter, runner, run-line constants, collection and the
+# run record (rig/collect.py, #27), validity, and the
 # modules they import (roots, YAML reader, answer-key loader, and rig/caseset.py:
 # the runner records the case tree hash and case-set version, and the key loader
 # checks case_tree with case_tree_hash). Not rig/cases.py: the run path never
@@ -34,6 +37,7 @@ RUNNER_FILES = (
     "rig/yaml_subset.py",
     "rig/keys.py",
     "rig/caseset.py",
+    "rig/collect.py",
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

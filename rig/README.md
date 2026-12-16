@@ -66,11 +66,14 @@ spelling them; it adds the repo paths and the answer-key strings itself.
 
 `RUNNER_VERSION` is the sha256 over the rig files that decide how a run
 executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
-`rig/runline.py` (run-line constants), `rig/validity.py` (validity), and the
+`rig/runline.py` (run-line constants), `rig/collect.py` (collection and
+the run record, #27), `rig/validity.py` (validity), and the
 modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
 reader), `rig/keys.py` (answer-key loader, #22) and `rig/caseset.py` (case
 tree hash and case-set version, #23: the runner records both, and the key
-loader checks `case_tree` with `case_tree_hash`). CRLF is normalised to LF
+loader checks `case_tree` with `case_tree_hash`). The one exception is
+`rig/version.py` itself, which the runner imports to record the version: it
+is the hash, not part of what is hashed. CRLF is normalised to LF
 before hashing, so line-ending settings can't change it. It is computed
 (`rig/version.py`, `python3 -m rig runner-version`), never bumped by hand.
 Baseline reuse keys on it. The reporter, scorer, the `TASK.md` renderer
@@ -215,7 +218,9 @@ repo of the current folder.
   `case_commit`, `case_tree`, `harness_commit`) or raises `ExportError`
   (`violations` lists the static check's). `export.remove_export(path_or_result,
   env=None)` deletes an export and its manifest despite the read-only modes
-  (its chmods never follow a symlink the agent left in `out/`);
+  and any user file flags the agent set (`chflags uchg`; its chmods and
+  chflags never follow a symlink the agent left in `out/`), and raises if
+  anything is left;
   it refuses anything that is not a real `<16 hex>` folder directly under the
   export root.
 
@@ -296,20 +301,22 @@ repo of the current folder.
   exported (`export.export`; its refusals apply).
 - **Run directory**: `$MUNGER_PRIVATE/runs/<run_id>/`, `run_id =
   r<UTC yyyymmddTHHMMSSZ>-<8 hex>`. stdout goes to `transcript.jsonl`,
-  stderr to `stderr.log`, and a provisional `record.json` (`schema` 0)
-  holds the case and commits, the export, the session ID and folder, the
-  argv, the `settings` string, the `disallowed_tools` list, the env
-  additions, timing, `exit_code` and `timed_out`. #27 owns the full record
-  and collection (answer, manifest, session, export deletion, purge); until
-  then the export is kept.
-- **Ending.** `rig run` prints the run directory. It exits 1 if `claude`
-  exited non-zero or ran past `--timeout` seconds (default 3600; the whole
-  process group is killed). Leftover processes in the group are killed
-  either way.
+  stderr to `stderr.log`. `record.json` is written before `claude` starts
+  and again, complete, after collection (*Run record* below). Before the
+  run directory is made, the case tree hash, case-set version, harness
+  hash and RUNNER_VERSION are computed; a failure there is a refusal.
+- **Ending.** After `claude` exits, is killed, or can't start, the run is
+  collected and cleaned up (*Run record*). `rig run` prints the run
+  directory. It exits 1 if `claude` exited non-zero or ran past `--timeout`
+  seconds (default 3600; the whole process group is killed), or if any
+  collection step failed (`rig run: collection failed: ...`). Leftover
+  processes in the group are killed either way.
 - **In-process API**: `runner.run(case_id, branch=None, repo=None, env=None,
-  timeout=..., *, commit=None)` (exactly one of `branch` and the
-  keyword-only `commit`) returns a `RunResult` (`run_id`, `run_dir`, `export`,
-  `session_id`, `exit_code`, `timed_out`) or raises `RunError` /
+  timeout=..., *, commit=None, experiment=None, arm=None, run_number=None)`
+  (exactly one of `branch` and the keyword-only `commit`; the last three
+  are recorded as given, for #41) returns a `RunResult` (`run_id`,
+  `run_dir`, `export` (deleted by then), `session_id`, `exit_code`,
+  `timed_out`, `errors`: collection failures) or raises `RunError` /
   `export.ExportError`. `paths.claude_project_dir(export)` is where Claude
   Code persists the run's session.
 
@@ -397,6 +404,108 @@ holds:
     (`/Library/Application Support/ClaudeCode/`, or server-managed settings
     from a Team/Enterprise login), since managed settings outrank
     `--settings`.
+13. **Purge (#27).** After a real run, `~/.claude/projects/<slug>/` (slug =
+    the export path with non-alphanumerics as `-`) holds the session, and
+    `claude purge <export> --yes` with stdin `/dev/null` deletes it, the
+    project's `~/.claude.json` entry and its `history.jsonl` lines, exits
+    0 and prompts for nothing. Check `claude purge <export> --dry-run`
+    names that folder first.
+
+## Run record
+
+#27, `rig/collect.py` (a `RUNNER_FILES` module). After `claude` ends, in
+this order (each step is attempted even if an earlier one failed; a failure
+goes into `collection.errors`, and `rig run` exits 1 naming it, never
+silently):
+
+1. `out/answer.md` -> `answer.md`, only if it is a regular file in a real
+   `out/` folder (a symlink, for `out/` or `answer.md`, is not followed; a
+   mode the agent set to `000` on either is made readable first);
+2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
+3. the session, from `paths.claude_project_dir(export)`:
+   `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
+   (`subagents/`, and `tool-results/` if any) -> `session/`, and anything
+   else in the project folder (a set-aside transcript, `memory/`) ->
+   `session/project/`, as it was (symlinks copied as symlinks), all
+   **before** the purge, which deletes the whole project folder;
+4. `claude purge <export> --yes` (`runline.purge_argv`), with the run's
+   environment. `claude purge [path]` takes a **project** path, not a
+   session: it deletes that project's transcripts and memory under
+   `projects/`, its per-session tasks, debug logs and file history, its
+   prompt lines in `history.jsonl` and its entry in the global config.
+   `--yes` skips the confirmation; with no state for the path it exits 1.
+   Each run's project is its own export, so this purges exactly the run.
+   Sources: `claude purge --help` (2.1.341) and
+   code.claude.com/docs/en/claude-directory, "Clear local data" (also
+   /cli-reference). The step fails if the project folder is still there
+   afterwards, or the purge exited non-zero while there was one; a run
+   that persisted nothing (exit 1, nothing to purge) is fine. The purge is
+   skipped (an error) if the session could not be copied. Purges run one at
+   a time (`flock` on `purge.lock` in the private root): each rewrites the
+   shared `~/.claude.json` and `history.jsonl`, and runs go in parallel;
+5. `<export root>/<hex>.addition-log.jsonl` -> `addition-log.jsonl` (if
+   any; `remove_export` deletes it, so this comes first);
+6. `export.remove_export`: clears **user file flags** first (`chflags uchg`
+   or `uappnd` on `out/`, `out/answer.md`, anything in the export; no
+   symlink followed), then modes, then deletes, and raises if anything is
+   left. Skipped (an error) if the answer or the addition log could not be
+   copied: the export holds the only copy;
+7. `record.json` is completed from the transcript, and one line is appended
+   to `runs/index.jsonl` (locked append). The line is appended even if
+   `record.json` cannot be written (that is a `record:` error), so the run
+   directory is always findable.
+
+Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
+written), `export-manifest.json`, `addition-log.jsonl` (if written),
+`session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
+project folder held anything else).
+
+Anything that fails once the run directory exists (building the run line,
+writing `record.json`, an interrupt) still goes through collection, cleanup
+and the index line, and is recorded in `error`.
+
+**`record.json`** (`schema` 1; JSON, sorted keys):
+
+| Field | What |
+|---|---|
+| `schema`, `run_id` | 1; the run ID |
+| `experiment`, `arm`, `run_number` | as given to `runner.run` (`null` from `rig run`) |
+| `replaces_run_id` | `null` (re-runs: #29/#41) |
+| `case_id` | the case (`rig score` reads it) |
+| `case_tree` | `caseset.case_tree_hash(case_id, commit=case commit)` |
+| `case_set_ref` | the case commit the export used (`ExportResult.case_commit`), a full SHA |
+| `case_set_version` | `caseset.set_version(commit=case commit)` |
+| `branch`, `harness_commit` | the public repo branch (`null` with `--commit`) and commit (reference only) |
+| `harness_hash` | sha256 of `git ls-tree -r <harness_commit> -- .claude CLAUDE.md AGENTS.md`'s output, run from the repo root with `core.quotePath` pinned to git's default (`true`), so the user's git config cannot change it |
+| `exported_files` | `{path: sha256}` of every exported file (the manifest's `files`) |
+| `runner_version` | RUNNER_VERSION |
+| `requested_model`, `requested_effort` | `runline.MODEL`, `runline.EFFORT` |
+| `served_models` | every distinct `message.model` of an `assistant` event in the transcript, subagents' included, in order of first appearance |
+| `claude_code_version` | `system/init`'s `claude_code_version` |
+| `system_init` | the first `system`/`init` event, verbatim (`null` if none) |
+| `transcript_unparsed_lines` | non-empty transcript lines that are not a JSON object |
+| `settings`, `disallowed_tools` | the `--settings` string and `--disallowedTools` list, from the rig constants |
+| `argv`, `env_added`, `claude_path` | the command, the env additions, the `claude` used |
+| `export`, `session_id`, `session_dir`, `addition_log` | where the run lived (all deleted by now) |
+| `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
+| `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
+| `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
+| `validity`, `disposition` | `null`: #29 |
+| `telemetry`, `activity` | `null`: #30 |
+| `lock_hashes` | `null`: the PREREG/FREEZE hashes in force, #40 |
+
+**No scores.** Nothing in the record or the index is a score, coverage
+or verdict; the scorer recomputes them from the transcript (a test checks
+every key).
+
+**`runs/index.jsonl`**: one line per run with `run_id`, `experiment`,
+`arm`, `run_number`, `replaces_run_id`, `case_id`, `case_tree`,
+`case_set_version`, `branch`, `harness_commit`, `harness_hash`,
+`runner_version`, `requested_model`, `requested_effort`,
+`claude_code_version`, `exit_code`, `timed_out`, `disposition` (each as in
+`record.json`) and `collection_ok` (true if `collection.errors` is empty,
+a failed `record.json` write included): the baseline-reuse key and enough
+to query on.
 
 ## Case check (`rig check <case>`)
 

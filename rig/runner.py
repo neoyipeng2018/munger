@@ -20,17 +20,22 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
    ``--setting-sources`` says);
 4. export the case with the branch's harness (``rig/export.py``);
 5. find ``claude`` on ``PATH``;
-6. create the run directory ``$MUNGER_PRIVATE/runs/<run_id>/``, ``run_id =
-   r<UTC yyyymmddTHHMMSSZ>-<8 hex>`` (#20's format, #27 adds the rest).
+6. compute the record's fixed fields (#27): the case tree hash and case-set
+   version at the export's one case commit (``commit=result.case_commit``),
+   the harness hash and RUNNER_VERSION (the export is deleted on failure);
+7. create the run directory ``$MUNGER_PRIVATE/runs/<run_id>/``, ``run_id =
+   r<UTC yyyymmddTHHMMSSZ>-<8 hex>`` (#20's format).
 
 Then it runs the run line (``rig/runline.py``) with cwd = the export, stdin
 = ``/dev/null``, stdout to ``transcript.jsonl`` and stderr to ``stderr.log``,
 in its own process group. A run still going after ``timeout`` seconds (a
-stall) is killed, group and all. ``record.json`` holds what was applied (the
-argv, ``--settings`` string, deny list, env additions) and how it ended; #27
-owns its full layout and collection. The export is **kept**: #27 collects
-``out/answer.md``, the manifest and the session, then deletes the export
-(``export.remove_export``) and purges the session.
+stall) is killed, group and all. Whatever happened, ``rig/collect.py`` then
+collects the run (answer, export manifest, session, addition log), purges
+the run's project with ``claude purge``, deletes the export, fills
+``record.json`` (schema 1, #27) and appends a line to ``runs/index.jsonl``.
+
+RUNNER_VERSION is read with ``rig/version.py``, the one run-path import not
+in ``RUNNER_FILES``: it is what hashes them.
 
 This is one of the RUNNER_VERSION files (see rig/version.py): any change to
 it changes the runner version.
@@ -50,9 +55,9 @@ import time
 import uuid
 from pathlib import Path
 
-from rig import caseset, export, paths, runline
+from rig import caseset, collect, export, paths, runline, version
 
-RECORD_SCHEMA = 0  # provisional: #27 defines the full record (schema 1)
+RECORD_SCHEMA = 1  # #27's core record
 RUN_TIMEOUT_SECONDS = 3600
 KILL_GRACE_SECONDS = 5
 # Names Claude Code would load from a parent folder of its cwd.
@@ -61,10 +66,11 @@ PARENT_HARNESS = ("CLAUDE.md", "CLAUDE.local.md", ".claude")
 RunResult = collections.namedtuple("RunResult", [
     "run_id",     # str
     "run_dir",    # Path: $MUNGER_PRIVATE/runs/<run_id>
-    "export",     # export.ExportResult (the export is kept)
+    "export",     # export.ExportResult (collection deletes the export unless an error keeps it)
     "session_id",  # str
     "exit_code",  # int or None (killed)
     "timed_out",  # bool
+    "errors",     # [str]: collection failures (rig/collect.py), empty if none
 ])
 
 
@@ -203,14 +209,47 @@ def _kill_group(proc):
             continue
 
 
-def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None):
-    """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
-    ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it.
-    Exactly one of the two must be given.
+def _pre_run_fields(result, repo, env):
+    """Record fields fixed before ``claude`` runs (#27): the case tree hash and
+    case-set version at the export's one case commit, the harness hash and
+    RUNNER_VERSION. Raises :class:`RunError`."""
+    try:
+        case_tree = caseset.case_tree_hash(result.case_id, env, commit=result.case_commit)
+        set_version = caseset.set_version(env, commit=result.case_commit)
+    except caseset.CaseError as exc:
+        raise RunError("cannot version the case set at %s: %s" % (result.case_commit, exc))
+    if case_tree != result.case_tree:
+        raise RunError("case tree %s differs from the export's %s" % (case_tree, result.case_tree))
+    try:
+        harness = collect.harness_hash(repo, result.harness_commit, env)
+    except collect.CollectError as exc:
+        raise RunError(str(exc))
+    try:
+        runner_version = version.runner_version()
+    except OSError as exc:
+        raise RunError("cannot compute RUNNER_VERSION: %s" % exc)
+    return {
+        "case_tree": case_tree,
+        "case_set_ref": result.case_commit,
+        "case_set_version": set_version,
+        "harness_hash": harness,
+        "runner_version": runner_version,
+    }
 
-    Returns a :class:`RunResult` once ``claude`` has exited or been killed;
-    raises :class:`RunError` (or ``export.ExportError``) if the run was
-    refused, in which case nothing was invoked and no run directory exists.
+
+def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None,
+        experiment=None, arm=None, run_number=None):
+    """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
+    ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it,
+    then collect the run and clean up (rig/collect.py). Exactly one of
+    ``branch`` and ``commit`` must be given. ``experiment``, ``arm`` and
+    ``run_number`` are recorded as given (``None`` for a plain run).
+
+    Returns a :class:`RunResult` once ``claude`` has exited or been killed
+    and the run is collected; ``errors`` lists collection failures (empty if
+    none). Raises :class:`RunError` (or ``export.ExportError``) if the run
+    was refused, in which case nothing was invoked and no run directory
+    exists.
     """
     if (branch is None) == (commit is None):
         raise RunError("give exactly one of a branch and a commit, got branch=%r commit=%r"
@@ -229,73 +268,130 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
 
     result = export.export(case_id, commit, env=env, repo=repo)
     try:
+        fixed = _pre_run_fields(result, repo, env)
         run_id, run_dir = _new_run_dir(env)
     except BaseException:
         export.remove_export(result, env)
         raise
+    # From here on the run directory exists: nothing that can raise runs
+    # outside the try below, so whatever happens the run is collected,
+    # cleaned up and indexed.
     exp = str(result.path)
     session_id = str(uuid.uuid4())
-    task = (result.path / export.TASK).read_text(encoding="utf-8")
-    prompt = runline.prompt(task, exp)
-    argv = runline.argv(prompt, exp, str(root), session_id)
     addition_log = paths.export_addition_log_file(exp)
-    run_env = runline.environment(parent_env, addition_log)
+    # What collection's purge runs with if the run line could not be built.
+    run_env = parent_env
     record = {
         "schema": RECORD_SCHEMA,
         "run_id": run_id,
+        "experiment": experiment,
+        "arm": arm,
+        "run_number": run_number,
+        "replaces_run_id": None,
         "case_id": case_id,
-        "case_commit": result.case_commit,
-        "case_tree": result.case_tree,
+        "case_tree": fixed["case_tree"],
+        "case_set_ref": fixed["case_set_ref"],
+        "case_set_version": fixed["case_set_version"],
         "branch": branch,
         "harness_commit": result.harness_commit,
+        "harness_hash": fixed["harness_hash"],
+        "exported_files": None,
+        "runner_version": fixed["runner_version"],
+        "requested_model": runline.MODEL,
+        "requested_effort": runline.EFFORT,
+        "served_models": [],
+        "claude_code_version": None,
+        "system_init": None,
+        "transcript_unparsed_lines": 0,
+        "settings": None,
+        "disallowed_tools": None,
+        "argv": None,
+        "env_added": None,
+        "claude_path": claude,
         "export": exp,
-        "export_manifest": str(result.manifest_path),
         "session_id": session_id,
         "session_dir": str(paths.claude_project_dir(exp, env)),
-        "claude_path": claude,
-        "argv": argv,
-        "settings": runline.settings(exp, str(root)),
-        "disallowed_tools": runline.disallowed_tools(exp),
-        "env_added": runline.env_additions(addition_log),
         "addition_log": str(addition_log),
         "timeout_seconds": timeout,
         "started_at": _utc(),
         "ended_at": None,
+        "wall_seconds": None,
         "exit_code": None,
         "timed_out": False,
+        "error": None,
+        "collection": None,
+        "collected_at": None,
+        # Filled by later tickets: #29 (validity, disposition), #30 (telemetry,
+        # activity), #40 (PREREG/FREEZE hashes in force).
+        "validity": None,
+        "disposition": None,
+        "telemetry": None,
+        "activity": None,
+        "lock_hashes": None,
     }
-    _write_record(run_dir, record)
-
     timed_out = False
     start = time.monotonic()
-    with open(str(paths.run_transcript_file(run_dir)), "wb") as out, \
-            open(str(paths.run_stderr_file(run_dir)), "wb") as err:
+    proc = None
+    start_error = None
+    failure = None
+    try:
+        task = (result.path / export.TASK).read_text(encoding="utf-8")
+        prompt = runline.prompt(task, exp)
+        argv = runline.argv(prompt, exp, str(root), session_id)
+        run_env = runline.environment(parent_env, addition_log)
+        record.update({
+            "exported_files": dict(result.manifest["files"]),
+            "settings": runline.settings(exp, str(root)),
+            "disallowed_tools": runline.disallowed_tools(exp),
+            "argv": argv,
+            "env_added": runline.env_additions(addition_log),
+        })
+        _write_record(run_dir, record)
+        with open(str(paths.run_transcript_file(run_dir)), "wb") as out, \
+                open(str(paths.run_stderr_file(run_dir)), "wb") as err:
+            try:
+                proc = subprocess.Popen([claude] + argv[1:], cwd=exp, env=run_env,
+                                        stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        start_new_session=True)
+            except OSError as exc:
+                start_error = "cannot start %s: %s" % (claude, exc)
+            if proc is not None:
+                try:
+                    proc.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    _kill_group(proc)
+                except BaseException:
+                    _kill_group(proc)
+                    raise
+                # Nothing the run started (a background shell, a hook) outlives it.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+    except BaseException as exc:
+        failure = "%s: %s" % (type(exc).__name__, exc)
+        raise
+    finally:
+        record.update({
+            "ended_at": _utc(),
+            "wall_seconds": round(time.monotonic() - start, 3),
+            "exit_code": None if (timed_out or proc is None) else proc.returncode,
+            "timed_out": timed_out,
+            "error": start_error or failure,
+        })
+        # Collect and clean up whatever happened, even on an interrupt.
+        record["collection"] = collect.collect(result, run_dir, session_id, claude, run_env, env)
+        record.update(collect.core_fields(run_dir))
+        record["collected_at"] = _utc()
         try:
-            proc = subprocess.Popen([claude] + argv[1:], cwd=exp, env=run_env,
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    start_new_session=True)
-        except OSError as exc:
-            record.update({"ended_at": _utc(), "error": "cannot start %s: %s" % (claude, exc)})
             _write_record(run_dir, record)
-            raise RunError("cannot start %s: %s (run directory %s)" % (claude, exc, run_dir))
-        try:
-            proc.wait(timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            _kill_group(proc)
-        except BaseException:
-            _kill_group(proc)
-            raise
-        # Nothing the run started (a background shell, a hook) outlives it.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    record.update({
-        "ended_at": _utc(),
-        "wall_seconds": round(time.monotonic() - start, 3),
-        "exit_code": None if timed_out else proc.returncode,
-        "timed_out": timed_out,
-    })
-    _write_record(run_dir, record)
-    return RunResult(run_id, run_dir, result, session_id, record["exit_code"], timed_out)
+        except Exception as exc:
+            record["collection"]["errors"].append("record: cannot write record.json: %s: %s"
+                                                  % (type(exc).__name__, exc))
+        # Always, so the run directory stays findable even without its record.
+        collect.append_index(record, env)
+    if start_error:
+        raise RunError("%s (run directory %s)" % (start_error, run_dir))
+    return RunResult(run_id, run_dir, result, session_id, record["exit_code"], timed_out,
+                     list(record["collection"]["errors"]))

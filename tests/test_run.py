@@ -119,7 +119,7 @@ class RunBase(unittest.TestCase):
 
     def run_dirs(self):
         runs = self.world.private / "runs"
-        return sorted(p for p in os.listdir(str(runs))) if runs.is_dir() else []
+        return sorted(p for p in os.listdir(str(runs)) if p != "index.jsonl") if runs.is_dir() else []
 
     def assert_refused(self, res, *needles):
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
@@ -153,9 +153,10 @@ class RunLine(RunBase):
     def test_cwd_is_a_fresh_export_under_the_export_root(self):
         self.assertEqual(self.export.parent, self.world.export_root)
         self.assertRegex(self.export.name, r"\A[0-9a-f]{16}\Z")
-        self.assertEqual(self.exports(), [self.export.name])
-        self.assertTrue((self.export / "TASK.md").is_file())
-        self.assertTrue((self.export / "out").is_dir())
+        # What the fake saw at start; collection (#27) deletes the export after.
+        self.assertIn("TASK.md", self.call["cwd_files"])
+        self.assertIn("out", self.call["cwd_files"])
+        self.assertEqual(self.exports(), [])
 
     def test_stdin_was_empty_dev_null(self):
         self.assertEqual(self.call["stdin"], "")
@@ -166,7 +167,7 @@ class RunLine(RunBase):
         session_id = argv[argv.index("--session-id") + 1]
         self.assertEqual(str(uuid.UUID(session_id)), session_id)
         self.assertEqual(uuid.UUID(session_id).version, 4)
-        task = (self.export / "TASK.md").read_text(encoding="utf-8")
+        task = self.world.cases["C01"].files()["cases/C01/TASK.md"]
         export = str(self.export)
         self.assertEqual(argv, expected_argv(
             expected_prompt(task, export),
@@ -298,27 +299,32 @@ class RunDirectory(RunBase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(json.loads(res.stdout)["read_coverage"], 1.0)
 
-    def test_export_is_kept_for_collection(self):
+    def test_answer_is_collected_and_the_export_deleted(self):
         # #27 collects out/answer.md and the session, then deletes the export.
         support.install_fake_claude(self.env, self.record, answer="---\nverdict: pass\n---\nBecause.\n")
-        self.ok_run()
+        run_dir = self.ok_run()
         export = Path(self.one_call()["cwd"])
-        self.assertEqual((export / "out" / "answer.md").read_text(encoding="utf-8"),
+        self.assertEqual((run_dir / "answer.md").read_text(encoding="utf-8"),
                          "---\nverdict: pass\n---\nBecause.\n")
+        self.assertFalse(os.path.lexists(str(export)))
 
-    def test_session_files_land_in_the_runs_project_folder(self):
+    def test_session_files_are_collected_from_the_runs_project_folder(self):
         support.install_fake_claude(self.env, self.record, session="read_all")
-        self.ok_run()
+        run_dir = self.ok_run()
         call = self.one_call()
         argv = call["argv"]
         session_id = argv[argv.index("--session-id") + 1]
         project = paths.claude_project_dir(call["cwd"], env=self.env)
         self.assertEqual(project.parent, self.world.claude_home / "projects")
         self.assertEqual(project.name, re.sub(r"[^A-Za-z0-9]", "-", call["cwd"]))
-        main = project / (session_id + ".jsonl")
+        # Collected into the run directory, then purged (#27).
+        self.assertFalse(project.exists())
+        self.assertEqual(support.fake_claude_purges(self.record)[0]["argv"],
+                         ["purge", call["cwd"], "--yes"])
+        main = run_dir / "session" / (session_id + ".jsonl")
         self.assertTrue(main.is_file())
         self.assertIn(session_id, main.read_text(encoding="utf-8"))
-        subagents = list((project / session_id / "subagents").glob("*.jsonl"))
+        subagents = list((run_dir / "session" / "subagents").glob("*.jsonl"))
         self.assertEqual(len(subagents), 1)
         self.assertIn(call["cwd"], subagents[0].read_text(encoding="utf-8"))
 
@@ -614,7 +620,7 @@ class HarnessDenyRules(RunBase):
         self.ok_run()
         call = self.one_call()
         export = call["cwd"]
-        self.assertTrue((Path(export) / "CLAUDE.md").is_file())
+        self.assertIn("CLAUDE.md", call["cwd_files"])
         self.assertIn("Edit(/%s/CLAUDE.md)" % export, call["argv"])
         self.assertIn("Write(/%s/CLAUDE.md)" % export, call["argv"])
 

@@ -73,11 +73,14 @@ class TempDir:
         return Path(os.path.realpath(self._td.name))
 
     def __exit__(self, *exc):
-        # Exports are made read-only; make everything writable to delete it.
+        # Exports are made read-only (and a test may set file flags, e.g. an
+        # immutable out/answer.md); make everything deletable.
         for root, dirs, files in os.walk(self._td.name):
             for name in dirs + files:
                 p = os.path.join(root, name)
                 if not os.path.islink(p):
+                    if hasattr(os, "chflags") and getattr(os.lstat(p), "st_flags", 0):
+                        os.chflags(p, 0)
                     os.chmod(p, 0o700)
         self._td.cleanup()
 
@@ -371,15 +374,28 @@ def install_fake_claude(env, record, **settings):
         name = "FAKE_CLAUDE_" + key.upper()
         if value is None:
             env.pop(name, None)
+        elif isinstance(value, (dict, list)):
+            env[name] = json.dumps(value)  # chmod=, chflags=, symlink=
         else:
             env[name] = str(value)
     return env
 
 
 def fake_claude_calls(record):
-    """Every invocation the fake recorded in ``record`` (a list, oldest first):
-    its start line plus ``ended`` and ``exit_code`` from its end line (``None``
-    while it runs, or if it was SIGKILLed)."""
+    """Every run invocation the fake recorded in ``record`` (a list, oldest
+    first): its start line plus ``ended`` and ``exit_code`` from its end line
+    (``None`` while it runs, or if it was SIGKILLed). ``claude purge`` calls
+    are left out: :func:`fake_claude_purges` has them."""
+    return [c for c in _fake_claude_invocations(record) if c.get("subcommand") != "purge"]
+
+
+def fake_claude_purges(record):
+    """The ``claude purge`` invocations the fake recorded (#27), shaped like
+    :func:`fake_claude_calls`' (``argv`` starts with ``"purge"``)."""
+    return [c for c in _fake_claude_invocations(record) if c.get("subcommand") == "purge"]
+
+
+def _fake_claude_invocations(record):
     record = Path(record)
     if not record.exists():
         return []

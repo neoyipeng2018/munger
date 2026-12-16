@@ -118,13 +118,17 @@ def cmd_run(args):
         print("rig run: refused: %s" % exc, file=sys.stderr)
         return 1
     print(res.run_dir)
+    failed = False
+    for error in res.errors:
+        print("rig run: collection failed: %s" % error, file=sys.stderr)
+        failed = True
     if res.timed_out:
         print("rig run: claude timed out after %gs and was killed" % timeout, file=sys.stderr)
-        return 1
-    if res.exit_code != 0:
+        failed = True
+    elif res.exit_code != 0:
         print("rig run: claude exited with %s" % res.exit_code, file=sys.stderr)
-        return 1
-    return 0
+        failed = True
+    return 1 if failed else 0
 
 
 def cmd_runner_version(args):
