@@ -905,6 +905,65 @@ nothing.
   env)`): the bytes, after the gate's two checks, or a `LockError`. #41 and
   the reporters read PREREG.md and FREEZE.md only through it.
 
+## Arms (`rig run-arm <exp> baseline|treatment`)
+
+#41, `rig/arm.py` (not a `RUNNER_FILES` module: it decides what to run, not
+how a run executes). Run in the public repo (or with `--repo`); `--timeout`
+and `--stall-seconds` go to every run. It prints the run list's path on
+stdout and exits 0 once every slot has a valid run, else 1 (run it again to
+resume).
+
+- **Design.** n (`cases`), `runs_per_case`, `case_set_version` and the
+  experiment `branch` come from PREREG.md's `## Parameters`
+  (`experiment.parse_prereg`), read only through `lock.read_locked`. Once
+  FREEZE is locked, n is the **frozen n**: `cases` in FREEZE.md's own
+  `## Parameters` YAML-subset block (`experiment.parse_freeze`; #45 owns the
+  rest of that block), for both arms. A FREEZE without that block, or a
+  frozen n below PREREG's, is refused. The cases are the first n IDs of
+  `cases/SET` (file order) at `MUNGER_CASES_REF`, whose case-set version
+  must be PREREG's.
+- **Harness.** The baseline runs on the ledger's `baseline_commit`. The
+  treatment runs on the experiment branch's tip, **pinned once**: the first
+  treatment run fixes it, and a resumed arm keeps the commit its earlier
+  runs used (from the index) even if the branch has moved since (it says
+  so on stderr). Runs get `commit=`, so the record's `branch` is `null`;
+  the run list names the branch.
+- **Schedule.** A slot is (case, run number). Round k is run k of every
+  case, in case order; round k finishes before round k+1 starts (the
+  pre-registered "run order within an arm"), with up to
+  `rule.MAX_PARALLEL_RUNS` slots in flight. Each slot is one
+  `rerun.run_slot` (discarded runs are re-run, up to 3 attempts) in one
+  worker, so at most 3 runs run at once.
+- **Resume.** The index is the source of truth. A slot's earlier attempts
+  are the `index.latest` lines with this experiment, arm, case and run
+  number (1..`runs_per_case`; other run numbers are not the arm's), put in
+  order by `replaces_run_id` and passed as `prior`: a slot with a valid run
+  is skipped, a half-done one continues its chain, an exhausted one stays
+  given up (and stops the arm: it needs a person). Lines that are not one
+  chain are a refusal.
+- **Stopping.** A refusal part-way, an exhausted slot, a crash or SIGINT /
+  SIGTERM (the first one; a second gets the default handling) stops new
+  slots from starting; the runs in flight finish and are recorded.
+- **Refused before anything runs** (exit 1, `refused: ...`): another
+  `run-arm` of the same experiment running (an `flock` on
+  `paths.arm_lock_file`, held for the whole arm, so no slot is run by two
+  processes); a lock missing or not matching; the FREEZE problems above; a
+  different case set or fewer than n cases; treatment runs on more than one
+  commit; and a **treatment while the baseline is incomplete**: any baseline
+  slot (n cases x runs) whose chain does not end in a valid run (unrun,
+  unclassified, discarded or given up), each named.
+- **Run list** (`paths.arm_run_list_file`: `<arm>-runs.json` in the
+  private experiment folder), rewritten atomically as slots end: `schema`,
+  `experiment`, `arm`, `branch`, `commit`, `baseline_commit`, `n`,
+  `prereg_n`, `frozen_n`, `runs_per_case`, `case_set_version`, `cases`,
+  `max_parallel_runs`, `complete`, `updated_at` and `slots`, in schedule
+  order: `{case_id, run_number, round, status, run_id, source, attempts,
+  error}`. `status` is `valid`, `exhausted`, `refused`, `error` or
+  `pending`; `run_id` is the valid run; `source` is `run` (a run of this
+  arm; #42 adds reused baseline runs); `attempts` are `{run_id,
+  disposition, failed_checks, replaces_run_id}`, oldest first. It is a
+  report: the index decides what is done.
+
 ## Case check (`rig check <case>`)
 
 `rig/check.py` (#24) flags every rule of story 64 plus symlinks and file

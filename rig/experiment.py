@@ -287,6 +287,31 @@ def parse_prereg(text):
     return data
 
 
+FREEZE = "FREEZE.md"
+
+
+def parse_freeze(text):
+    """The ``## Parameters`` block of a FREEZE.md, as a dict.
+
+    The same YAML-subset block as PREREG's. ``rig run-arm`` (#41) needs only
+    ``cases``, the frozen n (a positive integer); the freeze reporter (#45)
+    owns the rest of the block (baseline run IDs, ...), and other keys are
+    returned as written. Raises ValueError if the block or ``cases`` is
+    missing or malformed.
+    """
+    m = _PARAMETERS_BLOCK.search(text)
+    if not m:
+        raise ValueError("%s has no ## %s block" % (FREEZE, PARAMETERS))
+    data = yaml_subset.loads(m.group(1), source="%s ## %s" % (FREEZE, PARAMETERS))
+    if not isinstance(data, dict):
+        raise ValueError("%s ## %s must be a mapping" % (FREEZE, PARAMETERS))
+    cases = data.get("cases")
+    if not isinstance(cases, int) or isinstance(cases, bool) or cases < 1:
+        raise ValueError("%s ## %s must give cases, the frozen n, as a positive integer"
+                         % (FREEZE, PARAMETERS))
+    return data
+
+
 # -- init ------------------------------------------------------------------------
 
 def init(branch, slug, metric, direction, hypothesis, cases=None, runs=None,

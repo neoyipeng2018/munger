@@ -92,7 +92,10 @@ scorer (`test_score.py`):
 - `truncated`: 01 by `Read` with `offset` and `limit` short of the end, 02
   cut by the Read token cap, 03 from an `offset` to its end (only 03 counts);
 - `own_text`: every sensor appears, but only in assistant text, thinking, a
-  `Write` input and the `result` event (none counts);
+  `Write` input and the `result` event (none counts). No sensor is in a
+  tool result, so a run of it is `valid` for any case: `test_run_arm.py`
+  replays it for every case of an arm (`read_all` would make another
+  case's run unclean on `contamination`);
 - `persisted`: 01 `cat` whose output was persisted (`<persisted-output>`
   preview without the sensor; `tool_use_result` has the full stdout), 02's
   last line via `tail -n 1` (only 02 counts).

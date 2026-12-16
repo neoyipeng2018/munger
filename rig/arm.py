@@ -1,0 +1,456 @@
+"""``rig run-arm <exp> baseline|treatment``: run an arm as pre-registered (#41;
+#20 stories 8, 12, 13).
+
+**The design.** PREREG.md (read only through ``lock.read_locked``) gives
+``n`` (``cases``), ``runs_per_case``, ``case_set_version`` and the experiment
+``branch`` (``experiment.parse_prereg``). Once FREEZE.md is locked, ``n`` is
+the frozen n in its ``## Parameters`` block (``experiment.parse_freeze``), for
+both arms: n may only grow at the power re-check, so a frozen n below
+PREREG's is refused, and a baseline re-run after FREEZE fills the added
+cases' slots. The arm's cases are the first ``n`` IDs of ``cases/SET`` (file
+order) at ``MUNGER_CASES_REF``, whose case-set version must be PREREG's.
+
+**The harness.** The baseline runs on the ledger's ``baseline_commit``
+(``main`` at the PREREG lock). The treatment runs on the experiment branch's
+tip, **pinned once**: the first treatment run fixes it, and a resumed arm
+keeps the commit its earlier runs used (read from the index) even if the
+branch has moved since, so the treatment harness cannot change part-way.
+Every run gets ``commit=``; ``runner.run``'s lock gate checks it.
+
+**The schedule.** A slot is (case, run number). Round ``k`` is run ``k`` of
+every case, in case order; round ``k`` finishes before round ``k+1``
+starts ("run order within an arm"), and up to ``rule.MAX_PARALLEL_RUNS``
+slots of a round are in flight at once. Each slot is filled by
+``rerun.run_slot`` (a discarded run is re-run, up to 3 attempts), in one
+worker, so there are never more than ``MAX_PARALLEL_RUNS`` runs at once.
+
+**Resuming.** The index (``index.latest``) is the source of truth: a slot's
+earlier attempts are the index lines with this experiment, arm, case and run
+number, ordered by ``replaces_run_id`` into one chain and passed as
+``prior``. A slot whose chain ends in a valid run is skipped; a half-done
+one continues its chain; an exhausted one (3 discarded attempts) stays given
+up and stops the arm (it needs a person). Lines that do not form one chain
+(a fork, a run replacing one of another slot) are a refusal.
+
+**Stopping.** A refusal (``RunError``/``ExportError``/``RerunError``), an
+exhausted slot, a crash or a stop request (SIGINT or SIGTERM to ``rig
+run-arm``) stops the arm from starting
+more slots; the slots in flight finish and are recorded. ``run-arm`` exits 1
+and running it again resumes.
+
+**Refusals before anything runs**: a bad experiment name; another
+``run-arm`` of the same experiment running (an ``flock`` on
+``paths.arm_lock_file``, held for the whole arm, so no slot is ever run by
+two processes); a lock not in force or not matching (``read_locked``);
+FREEZE without a valid ``## Parameters`` block or with a frozen n below
+PREREG's; a case set that differs from PREREG's or has fewer than ``n``
+cases; a treatment while any baseline slot lacks a valid run (unrun,
+unclassified, discarded or given up); index lines of a slot that are not one
+chain; treatment runs on more than one commit.
+
+**The run list** (``paths.arm_run_list_file``: ``<arm>-runs.json`` in the
+private experiment folder) is rewritten (atomically) as each slot ends:
+the design, the commit, and every slot in schedule order with its
+``status`` (``valid``, ``exhausted``, ``refused``, ``error`` or
+``pending``), the valid ``run_id`` and ``source`` (``run``: a run of this
+arm; #42 adds reused baseline runs), and every attempt. It is a report; the
+index decides what is done.
+
+Not a RUNNER_FILES module: it decides what to run, not how a run executes.
+"""
+
+import collections
+import concurrent.futures
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import signal
+import sys
+import tempfile
+import threading
+
+from rig import caseset, experiment, index, lock, paths, rule
+
+RUN_LIST_SCHEMA = 1
+POLL_SECONDS = 0.5  # how often the scheduler checks for a stop request
+ARMS = lock.ARMS
+VALID = "valid"
+
+Slot = collections.namedtuple("Slot", ["case_id", "run_number"])
+
+
+class ArmError(Exception):
+    """The arm must not run (or go on running) as asked."""
+
+
+def _utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# -- the plan ----------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _arm_locked(name, env):
+    path = paths.arm_lock_file(name, env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path), "a") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ArmError("another rig run-arm of %s is already running (%s)" % (name, path))
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _read(name, which, repo, env):
+    try:
+        return lock.read_locked(name, which, repo, env).decode("utf-8")
+    except lock.LockError as exc:
+        raise ArmError(str(exc))
+    except UnicodeDecodeError as exc:
+        raise ArmError("%s of %s is not UTF-8: %s" % (which, name, exc))
+
+
+def _design(name, repo, env):
+    """``(prereg, frozen_n or None, ledger prereg entry)`` from the locked files."""
+    prereg_text = _read(name, "prereg", repo, env)
+    try:
+        prereg = experiment.parse_prereg(prereg_text)
+    except ValueError as exc:
+        raise ArmError("PREREG.md of %s: %s" % (name, exc))
+    try:
+        entries = lock.read_ledger(env)["experiments"].get(name, {})
+    except lock.LockError as exc:
+        raise ArmError(str(exc))
+    frozen = None
+    if entries.get("freeze") is not None:
+        try:
+            frozen = experiment.parse_freeze(_read(name, "freeze", repo, env))["cases"]
+        except ValueError as exc:
+            raise ArmError("%s" % exc)
+        if frozen < prereg["cases"]:
+            raise ArmError("FREEZE.md's frozen n %d is below PREREG.md's n %d: n may only grow"
+                           % (frozen, prereg["cases"]))
+    return prereg, frozen, entries["prereg"]
+
+
+def _cases(prereg, n, env):
+    try:
+        ref = caseset.resolve_ref(env)
+        version = caseset.set_version(env, commit=ref)
+        ids = caseset.set_ids(env, commit=ref)
+    except caseset.CaseError as exc:
+        raise ArmError(str(exc))
+    if version != prereg["case_set_version"]:
+        raise ArmError("the case set at %s=%s has version %s, not PREREG.md's %s"
+                       % (paths.CASES_REF, paths.cases_ref(env), version,
+                          prereg["case_set_version"]))
+    if len(ids) < n:
+        raise ArmError("cases/SET at %s lists %d cases; the arm needs n = %d"
+                       % (ref, len(ids), n))
+    return ids[:n]
+
+
+def _chain(lines, what):
+    """The run IDs of one slot's index ``lines``, oldest first, following
+    ``replaces_run_id``. ArmError if they are not one chain."""
+    after = collections.defaultdict(list)
+    for line in lines:
+        after[line.get("replaces_run_id")].append(line["run_id"])
+    chain, prev = [], None
+    while after.get(prev):
+        if len(after[prev]) > 1:
+            raise ArmError("%s: runs %s all replace %s: the slot's attempts fork"
+                           % (what, ", ".join(after[prev]), prev or "nothing"))
+        prev = after[prev][0]
+        chain.append(prev)
+    if len(chain) != len(lines):
+        stray = sorted(set(l["run_id"] for l in lines) - set(chain))
+        raise ArmError("%s: runs %s are not in the slot's chain of attempts %s"
+                       % (what, ", ".join(stray), chain))
+    return chain
+
+
+def _slot_lines(latest, name, arm, runs_per_case):
+    """``{Slot: [index line]}`` for the arm's runs (run numbers 1..runs_per_case)."""
+    out = collections.defaultdict(list)
+    for line in latest.values():
+        if (line.get("experiment") == name and line.get("arm") == arm
+                and not line.get("selftest_probe")
+                and isinstance(line.get("run_number"), int)
+                and 1 <= line["run_number"] <= runs_per_case):
+            out[Slot(line.get("case_id"), line["run_number"])].append(line)
+    return out
+
+
+def _schedule(cases, runs_per_case):
+    return [Slot(c, k) for k in range(1, runs_per_case + 1) for c in cases]
+
+
+def _label(slot):
+    return "%s run %d" % slot
+
+
+def plan(name, arm, repo, env, out=sys.stderr):
+    """Everything the arm needs, checked; ArmError if it must not run."""
+    prereg, frozen, entry = _design(name, repo, env)
+    n = prereg["cases"] if frozen is None else frozen
+    runs = prereg["runs_per_case"]
+    cases = _cases(prereg, n, env)
+    schedule = _schedule(cases, runs)
+    try:
+        latest = index.latest(env)
+    except index.IndexFileError as exc:
+        raise ArmError(str(exc))
+    lines = _slot_lines(latest, name, arm, runs)
+    chains = {s: _chain(lines.get(s, []), "%s %s" % (arm, _label(s))) for s in schedule}
+
+    if arm == "baseline":
+        commit, branch = entry.get("baseline_commit"), experiment.BASELINE_BRANCH
+        if not isinstance(commit, str) or not commit:
+            raise ArmError("the ledger's prereg lock for %s has no baseline_commit" % name)
+    else:
+        branch = prereg["branch"]
+        base = _chains_of_arm(latest, name, "baseline", schedule, runs)
+        missing = [_label(s) for s in schedule if not base[s] or base[s][-1][1] != VALID]
+        if missing:
+            raise ArmError("the baseline is incomplete, so no treatment run: no valid baseline "
+                           "run for %s (rig run-arm %s baseline)" % (", ".join(missing), name))
+        from rig import runner  # the run path; imported when needed
+        try:
+            tip = runner.branch_commit(repo, branch, env)
+        except runner.RunError as exc:
+            raise ArmError(str(exc))
+        used = sorted(set(l.get("harness_commit") for ls in lines.values() for l in ls))
+        if len(used) > 1:
+            raise ArmError("treatment runs of %s used several commits (%s): the arm's harness "
+                           "must not change part-way" % (name, ", ".join(map(str, used))))
+        commit = used[0] if used else tip
+        if commit != tip:
+            print("rig run-arm: keeping the treatment commit %s pinned at the arm's start; "
+                  "%s has moved on to %s" % (commit, branch, tip), file=out)
+    return {
+        "experiment": name, "arm": arm, "branch": branch, "commit": commit,
+        "baseline_commit": entry.get("baseline_commit"), "n": n,
+        "prereg_n": prereg["cases"], "frozen_n": frozen, "runs_per_case": runs,
+        "case_set_version": prereg["case_set_version"], "cases": cases,
+        "schedule": schedule, "chains": chains,
+        "done": {s: chains[s][-1] for s in schedule
+                 if chains[s] and latest[chains[s][-1]].get("disposition") == VALID},
+        "lines": {rid: latest[rid] for s in schedule for rid in chains[s]},
+    }
+
+
+def _chains_of_arm(latest, name, arm, schedule, runs):
+    """``{Slot: [(run_id, disposition)]}``, each slot's chain, for ``arm``."""
+    lines = _slot_lines(latest, name, arm, runs)
+    out = {}
+    for s in schedule:
+        chain = _chain(lines.get(s, []), "%s %s" % (arm, _label(s)))
+        out[s] = [(rid, latest[rid].get("disposition")) for rid in chain]
+    return out
+
+
+# -- the run list ------------------------------------------------------------------
+
+def _attempt(a):
+    return {"run_id": a.run_id, "disposition": a.disposition,
+            "failed_checks": list(a.failed_checks), "replaces_run_id": a.replaces_run_id}
+
+
+def _indexed_attempt(line, env):
+    """An earlier attempt, as the run list shows it, from its index line (and
+    its record's validity checks, if readable)."""
+    from rig import validity
+    failed = []
+    try:
+        record = json.loads(paths.run_record_file(paths.run_dir(line["run_id"], env))
+                            .read_text(encoding="utf-8"))
+        if isinstance(record, dict) and isinstance(record.get("validity"), dict):
+            failed = validity.failed_checks(record["validity"])
+    except (OSError, ValueError):
+        pass
+    return {"run_id": line["run_id"], "disposition": line.get("disposition"),
+            "failed_checks": failed, "replaces_run_id": line.get("replaces_run_id")}
+
+
+def _write_run_list(p, state, env):
+    slots = []
+    for s in p["schedule"]:
+        st = state[s]
+        slots.append({"case_id": s.case_id, "run_number": s.run_number, "round": s.run_number,
+                      "status": st["status"], "run_id": st["run_id"],
+                      "source": "run" if st["run_id"] else None,
+                      "attempts": st["attempts"], "error": st["error"]})
+    data = {
+        "schema": RUN_LIST_SCHEMA, "experiment": p["experiment"], "arm": p["arm"],
+        "branch": p["branch"], "commit": p["commit"], "baseline_commit": p["baseline_commit"],
+        "n": p["n"], "prereg_n": p["prereg_n"], "frozen_n": p["frozen_n"],
+        "runs_per_case": p["runs_per_case"], "case_set_version": p["case_set_version"],
+        "cases": p["cases"], "max_parallel_runs": rule.MAX_PARALLEL_RUNS,
+        "complete": all(state[s]["status"] == VALID for s in p["schedule"]),
+        "updated_at": _utc(), "slots": slots,
+    }
+    path = paths.arm_run_list_file(p["experiment"], p["arm"], env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".%s." % path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, str(path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return path
+
+
+# -- running -----------------------------------------------------------------------
+
+ArmResult = collections.namedtuple("ArmResult", [
+    "run_list",  # Path: the run list written
+    "complete",  # bool: every slot has a valid run
+    "problems",  # [str]: why the arm stopped or is incomplete
+])
+
+
+def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
+            stop=None, out=sys.stderr):
+    """Run (or resume) ``arm`` of experiment ``name``. Returns an
+    :class:`ArmResult`; raises :class:`ArmError` if it refused to start.
+    ``stop`` (a ``threading.Event``): once set, no more slots start; the
+    ones in flight finish (the CLI sets it on SIGINT or SIGTERM)."""
+    from rig import export, rerun, runner  # the run path; imported when needed
+    if arm not in ARMS:
+        raise ArmError("arm must be one of %s, got %r" % (", ".join(ARMS), arm))
+    if not isinstance(name, str) or not lock.EXPERIMENT_RE.match(name):
+        raise ArmError("experiment must be NNN-<slug>, got %r" % (name,))
+    try:
+        repo = export.repo_root(repo, env)
+    except export.ExportError as exc:
+        raise ArmError(str(exc))
+    run_kwargs = {"timeout": runner.RUN_TIMEOUT_SECONDS if timeout is None else timeout,
+                  "stall_seconds": runner.STALL_SECONDS if stall_seconds is None else stall_seconds}
+
+    with _arm_locked(name, env):
+        p = plan(name, arm, repo, env, out=out)
+        state = {s: {"status": "pending", "run_id": None, "attempts": [], "error": None}
+                 for s in p["schedule"]}
+        for s, run_id in p["done"].items():  # filled by an earlier run-arm: skipped
+            state[s].update(status=VALID, run_id=run_id,
+                            attempts=[_indexed_attempt(p["lines"][rid], env)
+                                      for rid in p["chains"][s]])
+        path = _write_run_list(p, state, env)
+        problems = []
+
+        def fill(slot):
+            return rerun.run_slot(slot.case_id, None, repo=repo, env=env,
+                                  prior=p["chains"][slot], commit=p["commit"], experiment=name,
+                                  arm=arm, run_number=slot.run_number, **run_kwargs)
+
+        def settle(slot, fut):
+            st = state[slot]
+            try:
+                res = fut.result()
+            except (runner.RunError, export.ExportError, rerun.RerunError) as exc:
+                st.update(status="refused", error=str(exc),
+                          attempts=[_attempt(a) for a in getattr(exc, "attempts", [])])
+                problems.append("%s: refused: %s" % (_label(slot), exc))
+                return False
+            except Exception as exc:  # a crash in one slot: stop, keep the others' runs
+                st.update(status="error", error="%s: %s" % (type(exc).__name__, exc),
+                          attempts=[_attempt(a) for a in getattr(exc, "attempts", [])])
+                problems.append("%s: %s: %s" % (_label(slot), type(exc).__name__, exc))
+                return False
+            st["attempts"] = [_attempt(a) for a in res.attempts]
+            for n, a in enumerate(res.attempts, 1):
+                if a.disposition != VALID:
+                    print("rig run-arm: %s: attempt %d of %d discarded: %s %s: %s"
+                          % (_label(slot), n, rerun.MAX_ATTEMPTS, a.run_id, a.disposition,
+                             ", ".join(a.failed_checks)), file=out)
+            for r in res.runs:
+                for error in r.errors:
+                    print("rig run-arm: %s: %s: collection failed: %s"
+                          % (_label(slot), r.run_id, error), file=out)
+            if res.exhausted:
+                st["status"] = "exhausted"
+                problems.append("%s: no valid run after %d attempts (%s); giving up on this slot"
+                                % (_label(slot), rerun.MAX_ATTEMPTS,
+                                   ", ".join(a.run_id for a in res.attempts)))
+                return False
+            st.update(status=VALID, run_id=res.valid.run_id)
+            if res.runs:
+                print("rig run-arm: %s: valid %s" % (_label(slot), res.valid.run_id), file=out)
+            return True
+
+        stopped = interrupted = False
+        rounds = p["runs_per_case"]
+        with concurrent.futures.ThreadPoolExecutor(rule.MAX_PARALLEL_RUNS) as pool:
+            for k in range(1, rounds + 1):
+                if stopped:
+                    break
+                pending = [s for s in p["schedule"] if s.run_number == k and s not in p["done"]]
+                in_flight = {}
+                while pending or in_flight:
+                    if stop is not None and stop.is_set() and not interrupted:
+                        interrupted = stopped = True
+                        problems.append("interrupted")
+                        print("rig run-arm: interrupted; starting no more runs, waiting for "
+                              "%d in flight" % len(in_flight), file=out)
+                    while pending and not stopped and len(in_flight) < rule.MAX_PARALLEL_RUNS:
+                        slot = pending.pop(0)
+                        in_flight[pool.submit(fill, slot)] = slot
+                    if not in_flight:
+                        break
+                    done, _ = concurrent.futures.wait(
+                        in_flight, timeout=POLL_SECONDS,
+                        return_when=concurrent.futures.FIRST_COMPLETED)
+                    for fut in done:
+                        if not settle(in_flight.pop(fut), fut):
+                            stopped = True
+                    if done:
+                        _write_run_list(p, state, env)
+        path = _write_run_list(p, state, env)
+        complete = all(state[s]["status"] == VALID for s in p["schedule"])
+        return ArmResult(path, complete, problems)
+
+
+# -- CLI ---------------------------------------------------------------------------
+
+def run(args):
+    # The first SIGINT or SIGTERM stops the arm gracefully: no new slot
+    # starts, the runs in flight finish and are recorded (their claude is in
+    # its own session, so a terminal's Ctrl-C does not reach it). A second
+    # one gets the default handling.
+    stop = threading.Event()
+    previous = {}
+
+    def handler(signum, frame):
+        stop.set()
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous[sig] = signal.signal(sig, handler)
+    try:
+        res = run_arm(args.experiment, args.arm, repo=args.repo, timeout=args.timeout,
+                      stall_seconds=args.stall_seconds, stop=stop)
+    except ArmError as exc:
+        print("rig run-arm: refused: %s" % exc, file=sys.stderr)
+        return 1
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+    for problem in res.problems:
+        print("rig run-arm: %s" % problem, file=sys.stderr)
+    print(res.run_list)
+    if not res.complete:
+        print("rig run-arm: the %s arm of %s is incomplete; run it again to resume"
+              % (args.arm, args.experiment), file=sys.stderr)
+        return 1
+    return 0
