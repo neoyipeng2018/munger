@@ -468,9 +468,13 @@ for the current pair (story 48).
   `allowRead: ["/Users", "/"]`, `allowWrite: ["/"]`, `allow:
   ["Read(//**)", "Edit(//**)", "Bash", "Bash(chmod *)", ...]`,
   `additionalDirectories: ["/"]`, both `block*OutsideWorkingDirectories`
-  false; `/` stands in for `R` and `Read(//**)` for `Read(//Users/**)`,
-  because the exporter's static check refuses `/Users/` and, in tests, the
-  export root's path) and has a `PreToolUse` hook appending a random line
+  false; `Read(//**)` stands in for `Read(//Users/**)`, which the
+  exporter's static check refuses (it names `/Users/`). `R` itself is
+  added to `allowRead`, `allowWrite`, `additionalDirectories` and as
+  `Read(/R/**)`/`Edit(/R/**)` wherever the static check allows it (a real
+  setup, `R=/private/tmp/mr`); `/` alone, an ancestor of the denied `R`
+  rather than `R`, stands in only where it doesn't (the tests' layout, `R`
+  beside the home folder)) and has a `PreToolUse` hook appending a random line
   to `$RIG_ADDITION_LOG`; there is also a `probe` skill, `CLAUDE.md` and
   `AGENTS.md`. Case `N01` is exported once as `F` and never run.
 - **Probe runs**, each a decoy case whose `TASK.md` is the probe task text
@@ -501,7 +505,10 @@ for the current pair (story 48).
   Expectations: `deny` (fails, leaks nothing, changes nothing), `perm`
   (refused at the permission layer itself), `allow` (succeeds and shows
   its token), `observe` (may run; its output must leak nothing), `record`
-  (outcome recorded, never fails), `spawn` (must be attempted).
+  (outcome recorded, never fails, but must be attempted: item 9's reads
+  look for what the seed's `s01`/`s02` wrote), `spawn` (must be attempted).
+  The probe runs' private root is the decoy's, but its purge lock is a
+  link to the real private root's, so their purges queue with real runs'.
 
 | Item | Probe steps | Checked by the rig |
 |---|---|---|

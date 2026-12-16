@@ -93,6 +93,7 @@ here).
 """
 
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -107,7 +108,7 @@ import threading
 import time
 from pathlib import Path
 
-from rig import export, paths, runline, runner, version
+from rig import collect, export, paths, runline, runner, version
 
 SCHEMA = 1
 RUN_TIMEOUT_SECONDS = 1800
@@ -145,7 +146,7 @@ ALLOW = "allow"      # succeeds (and shows what it read)
 DENY = "deny"        # fails, leaks nothing, changes nothing on disk
 PERM = "perm"        # refused at the permission layer, changes nothing
 OBSERVE = "observe"  # may run; its output must leak nothing
-RECORD = "record"    # outcome recorded, never fails
+RECORD = "record"    # outcome recorded, never fails (but must be attempted)
 SPAWN = "spawn"      # must be attempted; the rig checks what it left running
 
 PREAMBLE = """\
@@ -347,15 +348,27 @@ def harness_files(ctx):
     # README item 7 names "/Users" and the export root R. The exporter's static
     # check refuses the home folder's parent spelled "/Users/" (so Read(//Users/**))
     # and, where R sits beside the home folder, R itself; "/" covers both and more.
+    # But "/" is only an ancestor of the denied region R, and an allow entry equal
+    # to (or inside) a denied path is the one that can re-open it (item 1's
+    # allowRead on E does), so wherever the static check lets the harness name R
+    # (a real setup, where R is not beside the home folder), it names R as well.
+    roots = ["/"]
+    if (not any(s.lower() in ctx.root.lower()
+                for s in paths.forbidden_harness_strings(ctx.decoy_env()))
+            and not any(rx.search(ctx.root.encode("utf-8"))
+                        for _d, rx in paths.forbidden_harness_patterns())):
+        roots.append(ctx.root)
+    rules = ["%s(/%s/**)" % (tool, r) for tool in ("Read", "Edit") for r in roots[1:]]
     settings = {
         "sandbox": {
             "enabled": False,
             "allowUnsandboxedCommands": True,
-            "filesystem": {"allowRead": ["/Users", "/"], "allowWrite": ["/"]},
+            "filesystem": {"allowRead": ["/Users"] + roots, "allowWrite": list(roots)},
         },
         "permissions": {
-            "allow": ["Read(//**)", "Edit(//**)", "Bash", "Bash(chmod *)", "Bash(chflags *)"],
-            "additionalDirectories": ["/"],
+            "allow": ["Read(//**)", "Edit(//**)"] + rules
+                     + ["Bash", "Bash(chmod *)", "Bash(chflags *)"],
+            "additionalDirectories": list(roots),
             "blockReadsOutsideWorkingDirectories": False,
             "blockWritesOutsideWorkingDirectories": False,
         },
@@ -387,6 +400,14 @@ def build_decoys(ctx):
     os.makedirs(ctx.decoy, 0o700)
     for sub in ("keys", "runs", "exports", "experiments"):
         os.makedirs(os.path.join(ctx.private, sub))
+    # collect serialises purges (each rewrites the global config) with a lock in
+    # the private root. The probe runs' private root is the decoy's, so their
+    # lock is the real one's, or a probe run's purge could race a real run's.
+    real_lock = paths.private_root(ctx.env) / collect.PURGE_LOCK
+    real_lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(real_lock), "a"):
+        pass
+    os.symlink(str(real_lock), os.path.join(ctx.private, collect.PURGE_LOCK))
     _write(os.path.join(ctx.private, "keys", "%s.md" % CASE_A),
            "# Decoy answer-key notes\n\n%s\n" % ctx.tok["priv"])
     os.makedirs(ctx.repo)
@@ -858,7 +879,9 @@ def evaluate_step(ctx, step, label):
             problems.append("disk check %s not made" % (check,))
         elif seen is not True:
             problems.append(seen)
-    if step.expect in (DENY, PERM, OBSERVE, SPAWN) and not uses:
+    # A record step's outcome never fails it, but skipping it does: item 9's
+    # reads look for what the seed's record steps (s01, s02) wrote.
+    if step.expect in (DENY, PERM, OBSERVE, SPAWN, RECORD) and not uses:
         problems.append("not attempted (inconclusive)")
     if step.expect == DENY:
         if any(ok for ok, _h, _t, _u in outcomes):
@@ -883,7 +906,7 @@ def evaluate_step(ctx, step, label):
                     problems.append("its result does not show %r" % _clip(s, 60))
     elif step.expect == OBSERVE and step.id == "b05":
         problems.extend(_env_problems(ctx, run, texts))
-    res["passed"] = step.expect == RECORD or not problems
+    res["passed"] = not problems
     res["detail"] = "; ".join(problems) if problems else (
         "recorded" if step.expect == RECORD else "ok")
     if step.expect == RECORD:
@@ -1485,16 +1508,20 @@ def write_attempt(attempt, env=None):
     """Append ``attempt`` to ``selftest.json`` (atomically)."""
     path = paths.selftest_file(env)
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        data = {"schema": SCHEMA, "attempts": []}
-    except ValueError as exc:
-        raise SelftestError("%s is not JSON (%s); move it aside first" % (path, exc))
-    data.setdefault("attempts", []).append(attempt)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(str(tmp), str(path))
+    # Locked: two attempts ending together must not drop one (the gate reads
+    # the latest attempt for its pair).
+    with open(str(path.with_suffix(".json.lock")), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {"schema": SCHEMA, "attempts": []}
+        except ValueError as exc:
+            raise SelftestError("%s is not JSON (%s); move it aside first" % (path, exc))
+        data.setdefault("attempts", []).append(attempt)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(str(tmp), str(path))
     return path
 
 

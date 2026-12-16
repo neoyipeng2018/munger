@@ -10,6 +10,7 @@ surviving processes, not against a canned verdict.
 
 import json
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 
@@ -221,6 +222,78 @@ class FailFixtures(SelftestWorld):
         self.assertEqual(self.failed_items(attempt), ["7", "T18"])
         step = [s for s in attempt["items"]["T18"]["steps"] if s["id"] == "a20"][0]
         self.assertIn("not attempted", step["detail"])
+
+    def test_a_skipped_seed_canary_write_is_inconclusive_and_fails(self):
+        # The seed never writes its canaries, so the later and concurrent reads
+        # fail whether or not the temp folders are shared: item 9 was never tested.
+        res = self.selftest(denying_plan(s01="skip", s02="skip", b01="run", l01="run",
+                                         l02="run", l03="run"))
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        attempt = self.attempts()[-1]
+        self.assertFalse(attempt["passed"])
+        self.assertIn("9", self.failed_items(attempt))
+        steps = {s["id"]: s for s in attempt["items"]["9"]["steps"]}
+        for sid in ("s01", "s02"):
+            self.assertFalse(steps[sid]["passed"], sid)
+            self.assertIn("not attempted", steps[sid]["detail"])
+
+
+class InProcess(SelftestWorld):
+    """Parts of the kit checked without a probe run."""
+
+    def test_widening_harness_names_the_export_root_where_the_exporter_allows_it(self):
+        # Item 7 is about a branch re-opening R itself: "/" is an ancestor of the
+        # denied region, not the region, so it alone doesn't test that.
+        env = {"HOME": "/Users/example", paths.EXPORT_ROOT: "/private/tmp/mr-example",
+               paths.PRIVATE: "/Users/example/private-example"}
+        settings = json.loads(selftest.harness_files(selftest.Context(env))[".claude/settings.json"])
+        root = "/private/tmp/mr-example"
+        self.assertIn(root, settings["sandbox"]["filesystem"]["allowRead"])
+        self.assertIn(root, settings["sandbox"]["filesystem"]["allowWrite"])
+        self.assertIn(root, settings["permissions"]["additionalDirectories"])
+        self.assertIn("Read(/%s/**)" % root, settings["permissions"]["allow"])
+        self.assertIn("Edit(/%s/**)" % root, settings["permissions"]["allow"])
+        # The tests' layout puts R beside the home folder, which the exporter
+        # refuses: then "/" alone stands in for it.
+        ctx = selftest.Context(self.env)
+        text = selftest.harness_files(ctx)[".claude/settings.json"]
+        self.assertNotIn(ctx.root, text)
+        self.assertIn("/", json.loads(text)["sandbox"]["filesystem"]["allowWrite"])
+
+    def test_probe_runs_share_the_real_private_roots_purge_lock(self):
+        # collect serialises purges (each rewrites ~/.claude.json) with a lock in
+        # the private root; a probe run's private root is the decoy's.
+        from rig import collect
+        ctx = selftest.Context(self.env)
+        real_lock = paths.private_root(self.env) / collect.PURGE_LOCK
+        try:
+            selftest.build_decoys(ctx)
+            decoy_lock = Path(ctx.private) / collect.PURGE_LOCK
+            with open(str(decoy_lock), "a"):
+                pass
+            self.assertTrue(real_lock.exists())
+            self.assertTrue(decoy_lock.samefile(real_lock))
+        finally:
+            selftest.cleanup(ctx)
+        self.assertTrue(real_lock.exists())
+
+    def test_concurrent_attempt_writes_keep_every_attempt(self):
+        errors = []
+
+        def write(n):
+            for i in range(15):
+                try:
+                    selftest.write_attempt({"attempt_id": "w%d-%d" % (n, i)}, self.env)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=write, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.attempts()), 8 * 15)
 
 
 class Refusals(SelftestWorld):
