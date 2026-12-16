@@ -3,6 +3,7 @@
 import json
 import re
 import unittest
+from pathlib import Path
 
 import support
 
@@ -109,6 +110,13 @@ class OneModuleOwnsThePaths(unittest.TestCase):
         )
         self.assertEqual(self.offenders("rig/export.py", exporter), [])
         self.assertTrue(self.offenders("rig/export.py", 'BAD = ["munger-private", "$HOME"]\n'))
+
+
+class ExportManifestsDir(unittest.TestCase):
+    def test_is_exports_under_the_private_root(self):
+        from rig import paths
+        env = {"HOME": "/Users/someone", "MUNGER_PRIVATE": "/elsewhere/priv"}
+        self.assertEqual(paths.export_manifests_dir(env), Path("/elsewhere/priv/exports"))
 
 
 class ForbiddenHarnessStrings(unittest.TestCase):

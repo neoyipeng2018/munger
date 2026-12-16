@@ -18,8 +18,10 @@ be a hook running outside the sandbox). ``out/`` stays writable.
 The **manifest** (``export-manifest.json``'s content) records the sha256 of
 every exported file, the harness files and their hashes, the read-only
 paths, the harness commit and the case ID, commit and tree. It is written
-read-only *next to* the export, as ``<MUNGER_EXPORT_ROOT>/<hex>.export-manifest.json``
-(:func:`manifest_path`), never inside it: the export holds nothing else.
+read-only under the private root, as
+``<MUNGER_PRIVATE>/exports/<hex>.export-manifest.json`` (:func:`manifest_path`),
+never inside the export (it holds nothing else) nor beside it: the agent can
+list the export root, but the sandbox denies reads under the private root.
 The runner copies it into the run record as ``export-manifest.json``.
 
 Refusals (:class:`ExportError`; any partial export is deleted first):
@@ -108,7 +110,7 @@ class ExportError(Exception):
 
 ExportResult = collections.namedtuple("ExportResult", [
     "path",            # Path: the export folder, <MUNGER_EXPORT_ROOT>/<16 hex>
-    "manifest_path",   # Path: <MUNGER_EXPORT_ROOT>/<16 hex>.export-manifest.json
+    "manifest_path",   # Path: <MUNGER_PRIVATE>/exports/<16 hex>.export-manifest.json
     "manifest",        # dict: the manifest as written (see export())
     "case_id",         # str
     "case_commit",     # str: full commit SHA of the case repo the case was read at
@@ -420,9 +422,11 @@ def _sha256(p):
 
 
 def manifest_path(export_path, env=None):
-    """Where the manifest of the export at ``export_path`` lives: beside it, never inside."""
+    """Where the manifest of the export at ``export_path`` lives:
+    ``paths.export_manifests_dir()/<hex>.export-manifest.json``, under the private
+    root (the sandbox denies reads there), never inside or beside the export."""
     p = Path(os.path.abspath(str(export_path)))
-    return paths.export_root(env) / (p.name + MANIFEST_SUFFIX)
+    return paths.export_manifests_dir(env) / (p.name + MANIFEST_SUFFIX)
 
 
 # -- the API -----------------------------------------------------------------------------
@@ -503,6 +507,21 @@ def export(case_id, sha, env=None, case_commit=None, repo=None):
     return ExportResult(path, mpath, manifest, case_id, case_commit, case_tree, harness_commit)
 
 
+def _chmod_no_follow(p, mode):
+    """chmod ``p`` itself, never what it points to. ``out/`` is the agent's: it could
+    swap a folder for a symlink between the walk's listing and the chmod, so the
+    islink check alone is racy. macOS supports ``follow_symlinks=False`` (lchmod);
+    where it does not, fall back to skipping links (racy, but no worse)."""
+    if os.chmod in os.supports_follow_symlinks:
+        try:
+            os.chmod(p, mode, follow_symlinks=False)
+            return
+        except NotImplementedError:
+            pass
+    if not os.path.islink(p):
+        os.chmod(p, mode)
+
+
 def remove_export(export_path, env=None):
     """Delete an export (read-only files included) and its manifest.
 
@@ -522,12 +541,10 @@ def remove_export(export_path, env=None):
         raise ExportError("%s is not an export folder (a symlink or a file)" % path)
     removed = False
     if path.is_dir():
-        os.chmod(str(path), 0o700)
+        _chmod_no_follow(str(path), 0o700)
         for dirpath, dirs, _files in os.walk(str(path)):
             for d in dirs:
-                full = os.path.join(dirpath, d)
-                if not os.path.islink(full):
-                    os.chmod(full, 0o700)
+                _chmod_no_follow(os.path.join(dirpath, d), 0o700)
         shutil.rmtree(str(path))
         removed = True
     mpath = manifest_path(path, env)

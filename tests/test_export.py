@@ -102,6 +102,10 @@ class ExportBase(unittest.TestCase):
     def exports(self):
         return sorted(os.listdir(str(self.world.export_root)))
 
+    def manifests(self):
+        mdir = self.world.private / "exports"
+        return sorted(os.listdir(str(mdir))) if mdir.is_dir() else []
+
     def ok_export(self, **kw):
         res = self.rig_export(**kw)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -118,6 +122,7 @@ class ExportBase(unittest.TestCase):
         for needle in needles:
             self.assertIn(needle, res.stderr)
         self.assertEqual(self.exports(), [], "a refused export must be deleted")
+        self.assertEqual(self.manifests(), [], "a refused export leaves no manifest")
 
 
 class Location(ExportBase):
@@ -128,6 +133,17 @@ class Location(ExportBase):
         self.assertTrue(path.is_dir())
         for hint in ("C01", "main", "baseline", "treatment"):
             self.assertNotIn(hint, path.name)
+
+    def test_nothing_but_the_hex_folder_is_written_under_the_export_root(self):
+        # The agent can list the export root (the sandbox only denies /Users):
+        # no manifest, case ID or commit may sit beside its export.
+        path = self.ok_export()
+        self.assertEqual(self.exports(), [path.name])
+        result = export.export("C02", self.sha, env=self.env, repo=self.repo)
+        self.addCleanup(export.remove_export, result, self.env)
+        self.assertEqual(self.exports(), sorted([path.name, result.path.name]))
+        self.assertNotEqual(result.manifest_path.parent, self.world.export_root)
+        self.assertNotIn(self.world.export_root, result.manifest_path.parents)
 
     def test_each_export_gets_a_fresh_path(self):
         a, b = self.ok_export(), self.ok_export()
@@ -231,7 +247,9 @@ class Permissions(ExportBase):
 class Manifest(ExportBase):
     def load(self, path):
         mpath = export.manifest_path(path, self.env)
-        self.assertEqual(mpath.parent, self.world.export_root)
+        # Under the private root (the sandbox denies reads there), not beside the export.
+        self.assertEqual(mpath, self.world.private / "exports" / (path.name + ".export-manifest.json"))
+        self.assertEqual(mpath, paths.export_manifests_dir(self.env) / mpath.name)
         self.assertNotIn(mpath.name, os.listdir(str(path)))
         self.assertFalse(writable(mpath))
         return json.loads(mpath.read_text(encoding="utf-8"))
@@ -435,13 +453,15 @@ class Cleanup(ExportBase):
         self.assertTrue(result.path.is_dir() and result.manifest_path.is_file())
         self.assertTrue(export.remove_export(result.path, self.env))
         self.assertEqual(self.exports(), [])
+        self.assertEqual(self.manifests(), [])
         self.assertFalse(export.remove_export(result.path, self.env), "a second removal is a no-op")
 
     def test_remove_export_accepts_a_result_and_keeps_other_exports(self):
         a = export.export("C01", self.sha, env=self.env, repo=self.repo)
         b = export.export("C02", self.sha, env=self.env, repo=self.repo)
         export.remove_export(a, self.env)
-        self.assertEqual(self.exports(), sorted([b.path.name, b.manifest_path.name]))
+        self.assertEqual(self.exports(), [b.path.name])
+        self.assertEqual(self.manifests(), [b.manifest_path.name])
         export.remove_export(b, self.env)
 
     def test_remove_export_refuses_anything_but_an_export(self):

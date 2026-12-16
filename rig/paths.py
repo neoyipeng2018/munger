@@ -179,6 +179,12 @@ def runs_dir(env=None):
     return private_root(env) / "runs"
 
 
+def export_manifests_dir(env=None):
+    """Where the exporter (#25) writes ``<hex>.export-manifest.json``: under the
+    private root, which the run's sandbox cannot read, never under the export root."""
+    return private_root(env) / "exports"
+
+
 def runs_index(env=None):
     return runs_dir(env) / "index.jsonl"
 

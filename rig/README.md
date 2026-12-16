@@ -39,7 +39,7 @@ expands `~` (a test enforces this). Each root can be overridden:
 
 | Variable             | Default            | What it is                                              |
 |----------------------|--------------------|---------------------------------------------------------|
-| `MUNGER_PRIVATE`     | `~/munger-private` | keys, run records, private experiment twins, ledger     |
+| `MUNGER_PRIVATE`     | `~/munger-private` | keys, runs, export manifests, experiment twins, ledger  |
 | `MUNGER_CASES`       | `~/munger-cases`   | working copy of the private case repo (holds `cases/`)  |
 | `MUNGER_CASES_REF`   | `main`             | pinned git ref of the case repo that cases are read from |
 | `MUNGER_EXPORT_ROOT` | `/private/tmp/mr`  | parent of the per-run exports                            |
@@ -183,8 +183,12 @@ repo of the current folder.
   `TASK.md` and `documents/`, and on the export folder itself (so nothing,
   such as a new `.claude/settings.json`, can be added beside them). Only
   `out/` is writable.
-- **Manifest.** `<hex>.export-manifest.json`, written read-only *beside* the
-  export (never inside it): sha256 of every exported file, the harness files
+- **Manifest.** `<hex>.export-manifest.json`, written read-only under the
+  private root, in `$MUNGER_PRIVATE/exports/` (`paths.export_manifests_dir()`):
+  never inside the export, and not beside it either, because the agent can
+  list the export root but the sandbox denies reads under the private root
+  (`/Users`). Nothing but the `<hex>` folder is written under the export
+  root. It holds the sha256 of every exported file, the harness files
   and their hashes, the read-only paths, the harness commit, and the case ID,
   commit and tree. The runner copies it into the run record as
   `export-manifest.json`.
@@ -208,7 +212,8 @@ repo of the current folder.
   an `ExportResult` (`path`, `manifest_path`, `manifest`, `case_id`,
   `case_commit`, `case_tree`, `harness_commit`) or raises `ExportError`
   (`violations` lists the static check's). `export.remove_export(path_or_result,
-  env=None)` deletes an export and its manifest despite the read-only modes;
+  env=None)` deletes an export and its manifest despite the read-only modes
+  (its chmods never follow a symlink the agent left in `out/`);
   it refuses anything that is not a real `<16 hex>` folder directly under the
   export root.
 
