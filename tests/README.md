@@ -63,7 +63,12 @@ it. The session ID is `5f1d2c3b-0000-4000-8000-00000000c001`.
 - `stream-json/`: what `claude -p --output-format stream-json --verbose`
   prints (the run's `transcript.jsonl`, the scorer's source). Events have
   `type` `system` (`init`), `assistant`, `user` (tool results) and `result`;
-  subagent events carry `parent_tool_use_id`.
+  subagent events carry `parent_tool_use_id`. Shaped like Claude Code
+  2.1.341's real output: `Read` results are `N\t<line>` with no padding,
+  including the numbered empty line after the file's final newline, and
+  carry an event-level `tool_use_result` (`file.numLines`, `startLine`,
+  `totalLines`, `truncatedByTokenCap`); a subagent's reply is the `Agent`
+  call's tool result as a list of `text` blocks.
 - `session-jsonl/<scenario>/`: what Claude Code persists under
   `projects/<slug>/` (what the Stop hook reads): `<session>.jsonl` plus
   `<session>/subagents/agent-<id>.jsonl`. Entries carry `sessionId`,
@@ -71,4 +76,13 @@ it. The session ID is `5f1d2c3b-0000-4000-8000-00000000c001`.
 
 Scenarios: `read_all` (report 01 via `Read`, 02 via `cat`, 03 via a
 subagent's `Read`) and `read_partial` (01 in full, 02 truncated by `limit`,
-03 only grepped, so only 01's sensor appears).
+03 only grepped, so only 01's sensor appears). Stream-json only, for the
+scorer (`test_score.py`):
+
+- `truncated`: 01 by `Read` with `offset` and `limit` short of the end, 02
+  cut by the Read token cap, 03 from an `offset` to its end (only 03 counts);
+- `own_text`: every sensor appears, but only in assistant text, thinking, a
+  `Write` input and the `result` event (none counts);
+- `persisted`: 01 `cat` whose output was persisted (`<persisted-output>`
+  preview without the sensor; `tool_use_result` has the full stdout), 02's
+  last line via `tail -n 1` (only 02 counts).

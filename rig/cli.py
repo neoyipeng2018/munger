@@ -13,17 +13,16 @@ import argparse
 import json
 import sys
 
-from rig import cases, caseset, check, experiment, keys, paths, version
+from rig import cases, caseset, check, experiment, keys, paths, score, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
-# check (#24, rig/check.py); key (#22, rig/keys.py).
+# check (#24, rig/check.py); key (#22, rig/keys.py); score (#31, rig/score.py).
 STUBS = (
     ("export", "build a per-run export for a case at a commit", "#25"),
     ("run", "run one case on a branch with the run line", "#26"),
-    ("score", "score runs from their transcripts", "#31"),
     ("selftest", "run the sandbox probe kit self-test", "#34"),
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
     ("lock", "lock PREREG.md or FREEZE.md into the private ledger", "#40"),
@@ -115,6 +114,9 @@ def build_parser():
                                          "exit 1 with the list of violations")
     k.add_argument("case", help="case ID (keys/<case>.yaml, cases/<case>/)")
     k.set_defaults(func=cmd_key_check)
+    p = sub.add_parser("score", help="score a run's read coverage from its transcript (JSON on stdout)")
+    score.configure(p)
+    p.set_defaults(func=score.run)
     p = sub.add_parser("init", help="start an experiment and write its PREREG skeleton")
     experiment.configure(p)
     p.set_defaults(func=experiment.run)
