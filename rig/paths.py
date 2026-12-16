@@ -208,6 +208,39 @@ def run_answer_file(run_dir):
     return Path(run_dir) / "answer.md"
 
 
+def run_stderr_file(run_dir):
+    """``stderr.log`` (claude's stderr) in a run directory."""
+    return Path(run_dir) / "stderr.log"
+
+
+def run_addition_log_file(run_dir):
+    """``addition-log.jsonl`` in a run directory: where collection (#27) copies
+    the run's addition log (:func:`export_addition_log_file`) to."""
+    return Path(run_dir) / "addition-log.jsonl"
+
+
+def export_addition_log_file(export):
+    """``<export root>/<hex>.addition-log.jsonl``: ``$RIG_ADDITION_LOG``, which an
+    addition (a hook) may append to while the run is live. Beside the export,
+    not in it, and not under the private root: the variable is visible to the
+    agent's Bash and to hooks, so it must not name the private root. The
+    sandbox denies reads of the export root and writes outside the export, and
+    the file tools are blocked outside the export (rig/runline.py)."""
+    return Path(str(export) + ".addition-log.jsonl")
+
+
+def claude_project_slug(cwd):
+    """The folder name Claude Code gives a session's project: the cwd with every
+    character other than ``A-Z``, ``a-z``, ``0-9`` replaced by ``-``."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+
+def claude_project_dir(cwd, env=None):
+    """``<MUNGER_CLAUDE_HOME>/projects/<slug>/``: where Claude Code persists the
+    sessions of a run whose cwd is ``cwd`` (``<session>.jsonl``, ``<session>/subagents/``)."""
+    return claude_projects_dir(env) / claude_project_slug(os.path.abspath(str(cwd)))
+
+
 def private_experiments_dir(env=None):
     return private_root(env) / EXPERIMENTS
 

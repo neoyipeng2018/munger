@@ -20,9 +20,8 @@ EXIT_NOT_IMPLEMENTED = 3
 # (name, one-line help, ticket that implements it)
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
-# score (#31, rig/score.py).
+# score (#31, rig/score.py); run (#26, rig/runner.py).
 STUBS = (
-    ("run", "run one case on a branch with the run line", "#26"),
     ("selftest", "run the sandbox probe kit self-test", "#34"),
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
     ("lock", "lock PREREG.md or FREEZE.md into the private ledger", "#40"),
@@ -97,6 +96,37 @@ def cmd_export(args):
     return 0
 
 
+def _positive_seconds(value):
+    try:
+        n = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--timeout must be a number of seconds: %r" % value)
+    if not n > 0:
+        raise argparse.ArgumentTypeError("--timeout must be positive: %r" % value)
+    return n
+
+
+def cmd_run(args):
+    """Export a case with a branch's harness and run claude on the run line (rig/runner.py)."""
+    # Imported here for the same reason as rig/export.py in cmd_export.
+    from rig import export, runner
+    timeout = runner.RUN_TIMEOUT_SECONDS if args.timeout is None else args.timeout
+    try:
+        res = runner.run(args.case, args.branch, repo=args.repo, timeout=timeout,
+                         commit=args.commit)
+    except (runner.RunError, export.ExportError) as exc:
+        print("rig run: refused: %s" % exc, file=sys.stderr)
+        return 1
+    print(res.run_dir)
+    if res.timed_out:
+        print("rig run: claude timed out after %gs and was killed" % timeout, file=sys.stderr)
+        return 1
+    if res.exit_code != 0:
+        print("rig run: claude exited with %s" % res.exit_code, file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -136,6 +166,21 @@ def build_parser():
     p.add_argument("--repo", default=None,
                    help="the public repo (default: the git repo of the current folder)")
     p.set_defaults(func=cmd_export)
+    p = sub.add_parser("run", help="export a case with a branch's harness and run claude on the "
+                                   "run line; print the run directory")
+    p.add_argument("case", help="case ID (cases/<case>/ in the case repo)")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--branch", default=None,
+                       help="local branch of the public repo whose harness the run gets")
+    which.add_argument("--commit", default=None,
+                       help="full commit SHA of the public repo whose harness the run gets "
+                            "(the record's branch is then null)")
+    p.add_argument("--repo", default=None,
+                   help="the public repo (default: the git repo of the current folder)")
+    p.add_argument("--timeout", type=_positive_seconds, default=None,
+                   help="kill claude after this many seconds (default: rig/runner.py's "
+                        "RUN_TIMEOUT_SECONDS, an hour)")
+    p.set_defaults(func=cmd_run)
     p = sub.add_parser("score", help="score a run's read coverage from its transcript (JSON on stdout)")
     score.configure(p)
     p.set_defaults(func=score.run)

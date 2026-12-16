@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Fake ``claude`` for the rig's tests (#26). Never calls a model or the network.
+
+Tests put this folder first on ``PATH`` (``support.install_fake_claude``),
+so the rig runs it instead of the real Claude Code. The protocol (also in
+``tests/README.md``), driven by environment variables:
+
+``FAKE_CLAUDE_RECORD`` (required)
+    A JSON-lines file. Each invocation appends a start line first thing:
+    ``{"event": "start", "argv": [...], "env": {...}, "cwd": "...",
+    "stdin": "...", "stdin_is_dev_null": bool, "pid": n, "started": t}``
+    (``argv`` excludes argv[0]; ``t`` is ``time.time()``), so a failing or
+    stalling run is recorded too; and an end line when it ends:
+    ``{"event": "end", "pid": n, "ended": t, "exit_code": c}``. The end
+    line is written on a normal exit and on SIGTERM, SIGINT or SIGHUP
+    (``exit_code`` is then minus the signal number, and the fake dies of
+    that signal); a SIGKILL leaves none. ``support.fake_claude_calls``
+    merges the two by pid. Without this variable the fake prints an error
+    and exits 98.
+
+``FAKE_CLAUDE_FIXTURE``
+    A stream-json transcript replayed to stdout: a name under
+    ``tests/fixtures/transcripts/stream-json/`` (``read_all`` or
+    ``read_all.jsonl``) or an absolute path. ``{EXPORT}`` becomes the cwd and
+    the fixtures' session ID becomes the ``--session-id`` value. Unset: no
+    stdout.
+
+``FAKE_CLAUDE_ANSWER``
+    Text written to ``<cwd>/out/answer.md``.
+
+``FAKE_CLAUDE_SESSION``
+    A session scenario: a folder name under
+    ``tests/fixtures/transcripts/session-jsonl/`` (``read_all``) or an
+    absolute path. Its main ``<fixture session>.jsonl`` and
+    ``<fixture session>/subagents/*.jsonl`` are written, with the same
+    substitutions, as ``<session-id>.jsonl`` and
+    ``<session-id>/subagents/*.jsonl`` under ``<claude home>/projects/<slug>/``,
+    where Claude Code itself would put them: ``<claude home>`` is
+    ``$CLAUDE_CONFIG_DIR`` or else ``$HOME/.claude`` (tests point
+    ``MUNGER_CLAUDE_HOME`` at the same place), and ``<slug>`` is the cwd
+    with every character other than ``A-Z a-z 0-9`` replaced by ``-``. The
+    fake refuses (exit 98) to write under the real user's home.
+
+``FAKE_CLAUDE_STDERR``
+    Text written to stderr.
+
+``FAKE_CLAUDE_STALL_AFTER_LINE`` and ``FAKE_CLAUDE_STALL_SECONDS``
+    Pause the replay mid-stream: after line K of the fixture (1-based,
+    flushed), sleep N seconds, then replay the rest. Set both or neither.
+    Models a run that goes quiet partway through (#29's stall rule).
+
+``FAKE_CLAUDE_STALL``
+    Seconds to sleep after everything else, before exiting (``forever`` for
+    a day). Models a hung run; the runner's timeout must kill it.
+
+``FAKE_CLAUDE_EXIT``
+    Exit code (default 0).
+
+Order: start line, answer, session files, stdout (with any mid-stream
+pause), stderr, stall, end line, exit.
+"""
+
+import fcntl
+import json
+import os
+import pwd
+import re
+import signal
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TRANSCRIPTS = os.path.join(os.path.dirname(HERE), "fixtures", "transcripts")
+FIXTURE_SESSION = "5f1d2c3b-0000-4000-8000-00000000c001"
+EXPORT = "{EXPORT}"
+
+
+def die(msg):
+    sys.stderr.write("fake claude: %s\n" % msg)
+    sys.exit(98)
+
+
+def arg_value(argv, flag):
+    for i, a in enumerate(argv):
+        if a == flag and i + 1 < len(argv):
+            return argv[i + 1]
+    return None
+
+
+def stdin_is_dev_null():
+    try:
+        a, b = os.fstat(0), os.stat(os.devnull)
+    except OSError:
+        return False
+    return (a.st_rdev, a.st_mode) == (b.st_rdev, b.st_mode)
+
+
+def fixture_path(value, folder, suffix):
+    if os.path.isabs(value):
+        return value
+    if suffix and not value.endswith(suffix):
+        value += suffix
+    return os.path.join(TRANSCRIPTS, folder, value)
+
+
+def substitute(text, cwd, session):
+    text = text.replace(EXPORT, cwd)
+    return text.replace(FIXTURE_SESSION, session) if session else text
+
+
+def claude_home():
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if config:
+        return os.path.abspath(config)
+    home = os.environ.get("HOME", "").strip()
+    if not home:
+        die("HOME is not set")
+    return os.path.join(os.path.abspath(home), ".claude")
+
+
+def refuse_real_home(path):
+    real = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    p = os.path.realpath(path)
+    if p == real or p.startswith(real.rstrip("/") + "/"):
+        die("refusing to write under the real home directory: %s" % path)
+
+
+def write_session(scenario, cwd, session):
+    if not session:
+        die("FAKE_CLAUDE_SESSION needs --session-id")
+    src = fixture_path(scenario, "session-jsonl", "")
+    slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    dest = os.path.join(claude_home(), "projects", slug)
+    refuse_real_home(dest)
+    main = os.path.join(src, FIXTURE_SESSION + ".jsonl")
+    subagents = os.path.join(src, FIXTURE_SESSION, "subagents")
+    os.makedirs(dest, exist_ok=True)
+    with open(main, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(os.path.join(dest, session + ".jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(substitute(text, cwd, session))
+    if os.path.isdir(subagents):
+        out = os.path.join(dest, session, "subagents")
+        os.makedirs(out, exist_ok=True)
+        for name in sorted(os.listdir(subagents)):
+            with open(os.path.join(subagents, name), encoding="utf-8") as fh:
+                text = fh.read()
+            with open(os.path.join(out, name), "w", encoding="utf-8") as fh:
+                fh.write(substitute(text, cwd, session))
+
+
+def append(record, data):
+    with open(record, "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.write(json.dumps(data, sort_keys=True) + "\n")
+        fh.flush()
+
+
+def record_end(record, code):
+    append(record, {"event": "end", "pid": os.getpid(), "ended": time.time(), "exit_code": code})
+
+
+def on_signal(record):
+    def handler(signum, _frame):
+        record_end(record, -signum)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    return handler
+
+
+def replay(text):
+    after = os.environ.get("FAKE_CLAUDE_STALL_AFTER_LINE", "").strip()
+    seconds = os.environ.get("FAKE_CLAUDE_STALL_SECONDS", "").strip()
+    if bool(after) != bool(seconds):
+        die("set both FAKE_CLAUDE_STALL_AFTER_LINE and FAKE_CLAUDE_STALL_SECONDS, or neither")
+    lines = text.splitlines(True)
+    k = int(after) if after else len(lines)
+    sys.stdout.write("".join(lines[:k]))
+    sys.stdout.flush()
+    if after:
+        time.sleep(float(seconds))
+        sys.stdout.write("".join(lines[k:]))
+        sys.stdout.flush()
+
+
+def main():
+    record = os.environ.get("FAKE_CLAUDE_RECORD", "").strip()
+    if not record:
+        die("FAKE_CLAUDE_RECORD is not set")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal(record))
+    try:
+        code = run(record)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    record_end(record, code)
+    sys.exit(code)
+
+
+def run(record):
+    argv = sys.argv[1:]
+    cwd = os.getcwd()
+    stdin = sys.stdin.read() if not sys.stdin.closed else ""
+    append(record, {
+        "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
+        "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
+    })
+
+    session = arg_value(argv, "--session-id")
+    answer = os.environ.get("FAKE_CLAUDE_ANSWER")
+    if answer is not None:
+        with open(os.path.join(cwd, "out", "answer.md"), "w", encoding="utf-8") as fh:
+            fh.write(answer)
+    scenario = os.environ.get("FAKE_CLAUDE_SESSION", "").strip()
+    if scenario:
+        write_session(scenario, cwd, session)
+    fixture = os.environ.get("FAKE_CLAUDE_FIXTURE", "").strip()
+    if fixture:
+        with open(fixture_path(fixture, "stream-json", ".jsonl"), encoding="utf-8") as fh:
+            text = fh.read()
+        replay(substitute(text, cwd, session))
+    err = os.environ.get("FAKE_CLAUDE_STDERR")
+    if err:
+        sys.stderr.write(err)
+        sys.stderr.flush()
+    stall = os.environ.get("FAKE_CLAUDE_STALL", "").strip()
+    if stall:
+        time.sleep(86400 if stall == "forever" else float(stall))
+    return int(os.environ.get("FAKE_CLAUDE_EXIT", "0") or "0")
+
+
+if __name__ == "__main__":
+    main()

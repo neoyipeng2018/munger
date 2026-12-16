@@ -18,9 +18,9 @@
 design; ``parse_prereg`` reads it back for ``rig run-arm`` (#41) and the
 reporter (#45).
 
-Every rule value in PREREG.md comes from ``rig/rule.py`` or ``rig/stats.py``.
-Fields a later ticket owns carry ``rule.PENDING_MARK``: the run line (#26)
-and, unless ``--case-set-version`` is given, the case-set version (#23).
+Every rule value in PREREG.md comes from ``rig/rule.py`` or ``rig/stats.py``,
+and the run line from ``rig/runline.py`` (#26). The case-set version carries
+``rule.PENDING_MARK`` unless ``--case-set-version`` is given (#23).
 Locking (#40) and pushing are not done here.
 """
 
@@ -33,7 +33,7 @@ import shutil
 import subprocess
 import sys
 
-from rig import paths, rule, stats, yaml_subset
+from rig import paths, rule, runline, stats, yaml_subset
 
 PREREG = "PREREG.md"
 
@@ -121,6 +121,34 @@ def _points(x):
     return "%g" % round(x * 100, 6)
 
 
+def render_run_line():
+    """PREREG's ## Run line body, from ``rig/runline.py`` (no environment-dependent text)."""
+    return """\
+The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
+
+- Model: `{model}`
+- Effort: `{effort}`
+- Max turns: {max_turns}
+- Tools: `{tools}` (both `--tools` and `--allowedTools`)
+
+```sh
+{command}
+```
+
+- `{{EXPORT}}`: the run's fresh export, `{{EXPORT_ROOT}}/<16 hex>`; `{{EXPORT_ROOT}}` is `{default_root}`. Both are absolute, so a rule `Edit(/{{EXPORT}}/...)` reads `/{default_root}/<16 hex>/...` (an absolute path in a permission rule). The command runs with the export as cwd.
+- `{{PROMPT}}`: the contents of the case's `TASK.md`, then `{suffix}`
+- `{{SESSION_ID}}`: a fresh UUID per run. `{{RUN_DIR}}`: the run directory, under the private root.
+- Environment: the normal login (no `CLAUDE_CONFIG_DIR`), without the rig's `MUNGER_*` roots, any inherited `CLAUDE*` or `ANTHROPIC_*` variable, `AI_AGENT`, `PWD`/`OLDPWD` or the other run-shaping variables listed in `rig/runline.py` (`ENV_DROP`), plus the two variables shown. `RIG_ADDITION_LOG` sits beside the export, outside it. Stdin is `/dev/null`. No `--no-session-persistence`.
+- `--settings` and `--disallowedTools` are #18's verbatim (`{settings_18}` and {disallowed_18}), plus #26's additions: `denyRead` on the export root with `allowRead` for this run's export only; `denyWrite` on the export's read-only paths; `Edit`/`Write` deny rules on the export's `.claude/**`, `CLAUDE.md` and `AGENTS.md`; `chmod`/`chflags` denied; and `permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`, which keep the (unsandboxed) file tools inside the export.
+- Before each run the rig refuses if any parent folder of the export holds a `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, or if the export root is under `/Users`, a symlink, not owned by the user, or writable by group or others.""".format(
+        model=runline.MODEL, effort=runline.EFFORT, max_turns=runline.MAX_TURNS,
+        tools=",".join(runline.TOOLS), command=runline.command_text(),
+        default_root=paths.DEFAULTS[paths.EXPORT_ROOT],
+        suffix=runline.PROMPT_SUFFIX.format(export="{EXPORT}").replace("\n", "\\n"),
+        settings_18=runline.SANDBOX_SETTINGS_18,
+        disallowed_18=" ".join("`%s`" % r for r in runline.DISALLOWED_TOOLS_18))
+
+
 def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
                   case_set_version=None):
     """The PREREG.md text. Rule values are read from the constants at call time."""
@@ -138,7 +166,7 @@ def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
     return """\
 # PREREG: {name}
 
-Pre-registration for experiment `{name}`, written by `rig init` before any baseline run. Rule values are rendered from the rig's constants (`rig/rule.py`, `rig/stats.py`), never typed by hand. Fields still pending are marked as such and name the ticket that fills them in; everything is fixed once this file is locked (`rig lock`, #40) and pushed.
+Pre-registration for experiment `{name}`, written by `rig init` before any baseline run. Rule values and the run line are rendered from the rig's constants (`rig/rule.py`, `rig/stats.py`, `rig/runline.py`), never typed by hand. Fields still pending are marked as such and name the ticket that fills them in; everything is fixed once this file is locked (`rig lock`, #40) and pushed.
 
 - Experiment: `{name}`
 - Branch: `{branch}` (the treatment arm)
@@ -175,12 +203,7 @@ Reported for both arms; none has a vote in the outcome.
 
 ## Run line
 
-<!-- {pending} #26 -->
-> **{pending} (#26).** The run line is a rig constant owned by #26 (`rig/runline.py`), which has not landed. #26 fills this section from its constants; until then this PREREG.md must not be locked.
-
-- Model: {pending} (#26)
-- Effort: {pending} (#26)
-- Command: {pending} (#26)
+{run_line}
 
 ## Rule parameters
 
@@ -220,7 +243,7 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
 - Baseline runs are reused only when the harness hash, runner version, per-case tree hash, model, effort and Claude Code version all match, and both arms share one case-set version.
 - No extension runs. A promising null comes back as a new experiment with a larger n fixed in advance.
 """.format(
-        name=name, branch=branch, baseline=BASELINE_BRANCH, pending=pending,
+        name=name, branch=branch, baseline=BASELINE_BRANCH, run_line=render_run_line(),
         parameters_title=PARAMETERS, parameters=parameters,
         hypothesis=hypothesis.strip(), metric=metric, direction=direction,
         floor=floor, diagnostics=diagnostics, cases=cases, runs=runs,

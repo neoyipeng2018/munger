@@ -10,6 +10,9 @@
   ``/private/tmp/mr``.
 * :func:`run_rig` / :func:`run_report`: drive the public entry points as
   subprocesses.
+* :func:`install_fake_claude` / :func:`fake_claude_calls`: the fake
+  ``claude`` (``fake_claude/claude``, protocol in ``tests/README.md``) put
+  first on ``PATH``, and what it recorded.
 * Fixture locations: ``FIXTURES``, ``STREAM_JSON``, ``SESSION_JSONL``;
   ``TASK_TEMPLATE`` is #7's final template, read from
   ``fixtures/cases/TASK_TEMPLATE.md`` (its only copy).
@@ -39,6 +42,11 @@ FIXTURES = TESTS / "fixtures"
 TRANSCRIPTS = FIXTURES / "transcripts"
 STREAM_JSON = TRANSCRIPTS / "stream-json"
 SESSION_JSONL = TRANSCRIPTS / "session-jsonl"
+# The fake ``claude`` executable (protocol in its docstring and tests/README.md).
+FAKE_CLAUDE_DIR = TESTS / "fake_claude"
+FAKE_CLAUDE = FAKE_CLAUDE_DIR / "claude"
+# The session ID every transcript fixture uses; the fake swaps in --session-id.
+FIXTURE_SESSION = "5f1d2c3b-0000-4000-8000-00000000c001"
 
 # Placeholder that fixture transcripts use wherever the per-run export path
 # would appear. Consumers substitute the real (temp) export path.
@@ -294,7 +302,9 @@ class World:
         self.private = tmp / "private"
         self.cases_repo = tmp / "cases-repo"
         self.export_root = tmp / "export"
-        self.claude_home = tmp / "claude-home"
+        # Where the fake claude (like the real one) persists sessions:
+        # $HOME/.claude, so MUNGER_CLAUDE_HOME points at the same place.
+        self.claude_home = self.home / ".claude"
         for p in (self.home, self.export_root, self.claude_home / "projects"):
             p.mkdir(parents=True, exist_ok=True)
         self.cases = {c.case_id: c for c in cases}
@@ -325,6 +335,85 @@ def make_world(tmp, cases=None):
     if cases is None:
         cases = [SyntheticCase("C01"), SyntheticCase("C02")]
     return World(tmp, cases)
+
+
+# -- the fake claude -----------------------------------------------------------
+
+# Folders the test PATH may hold after the fake: this interpreter's (the fake's
+# ``#!/usr/bin/env python3``) and the system's (git). None may hold a ``claude``.
+_SAFE_PATH = (os.path.dirname(os.path.realpath(sys.executable)), "/usr/bin", "/bin",
+              "/usr/sbin", "/sbin")
+
+
+def fake_claude_path():
+    """A ``PATH`` whose only ``claude`` is the fake. Raises if any other folder on
+    it holds one, so a test can never reach the real Claude Code."""
+    dirs = [str(FAKE_CLAUDE_DIR)]
+    for d in _SAFE_PATH:
+        if d not in dirs:
+            if os.path.exists(os.path.join(d, "claude")):
+                raise AssertionError("a real claude is on the test PATH: %s" % d)
+            dirs.append(d)
+    return os.pathsep.join(dirs)
+
+
+def install_fake_claude(env, record, **settings):
+    """Point ``env`` at the fake claude; returns ``env`` (changed in place).
+
+    ``PATH`` becomes :func:`fake_claude_path`; ``FAKE_CLAUDE_RECORD`` is
+    ``record``; each keyword sets ``FAKE_CLAUDE_<KEY>`` (``fixture="read_all"``,
+    ``answer="..."``, ``session="read_all"``, ``exit=3``, ``stall="forever"``,
+    ``stderr="..."``). ``None`` removes it.
+    """
+    env["PATH"] = fake_claude_path()
+    env["FAKE_CLAUDE_RECORD"] = str(record)
+    for key, value in settings.items():
+        name = "FAKE_CLAUDE_" + key.upper()
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = str(value)
+    return env
+
+
+def fake_claude_calls(record):
+    """Every invocation the fake recorded in ``record`` (a list, oldest first):
+    its start line plus ``ended`` and ``exit_code`` from its end line (``None``
+    while it runs, or if it was SIGKILLed)."""
+    record = Path(record)
+    if not record.exists():
+        return []
+    calls, running = [], {}
+    for line in record.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        data = json.loads(line)
+        if data.get("event") == "end":
+            call = running.pop(data["pid"], None)
+            if call is not None:
+                call.update(ended=data["ended"], exit_code=data["exit_code"])
+            continue
+        data.update(ended=None, exit_code=None)
+        running[data["pid"]] = data
+        calls.append(data)
+    return calls
+
+
+def fake_claude_max_concurrent(calls):
+    """The most fake-claude calls that were running at the same moment. A call
+    with no end (still running, or SIGKILLed) counts as running from then on."""
+    events = []
+    for c in calls:
+        events.append((c["started"], 1))
+        if c["ended"] is not None:
+            events.append((c["ended"], -1))
+    # At a tie, an end comes before a start: back-to-back calls don't overlap.
+    events.sort(key=lambda e: (e[0], e[1]))
+    peak = now = 0
+    for _t, delta in events:
+        now += delta
+        peak = max(peak, now)
+    return peak
 
 
 # -- fixtures ----------------------------------------------------------------

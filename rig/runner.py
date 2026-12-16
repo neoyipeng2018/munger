@@ -1,5 +1,301 @@
-"""Runner: invokes claude on the run line and collects the run (#26, #27).
+"""Runner: ``rig run <case> --branch <branch>`` exports a case and invokes ``claude`` (#26).
 
-Not implemented yet. This is one of the RUNNER_VERSION files (see
-rig/version.py): any change to it changes the runner version.
+Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
+
+1. resolve the harness commit, once: either ``--branch <branch>``, which
+   must be a local branch (``refs/heads/<branch>``) of the public repo, or
+   ``--commit <sha>``, a full 40-hex lowercase commit SHA in it (#41 runs the
+   baseline on ``main``'s commit at lock time, whatever ``main`` is now).
+   Exactly one of the two. The record keeps ``branch`` (``null`` with
+   ``--commit``) and ``harness_commit``;
+2. **export-root check**: ``MUNGER_EXPORT_ROOT`` must not be under a folder
+   #18 denies (``/Users``: the file tools could not read the dossier, since
+   no rule re-opens a deny); then (created ``0755`` if missing) it must be a
+   real folder, not a symlink, with no symlink on its path, owned
+   by the current user and not writable by group or others. Otherwise
+   another user could plant files beside the exports or swap one;
+3. **parent-folder check**: no folder from the export root up to ``/`` holds
+   a ``CLAUDE.md``, ``CLAUDE.local.md`` or ``.claude`` (Claude Code loads
+   ``CLAUDE.md`` from every parent folder of its cwd, whatever
+   ``--setting-sources`` says);
+4. export the case with the branch's harness (``rig/export.py``);
+5. find ``claude`` on ``PATH``;
+6. create the run directory ``$MUNGER_PRIVATE/runs/<run_id>/``, ``run_id =
+   r<UTC yyyymmddTHHMMSSZ>-<8 hex>`` (#20's format, #27 adds the rest).
+
+Then it runs the run line (``rig/runline.py``) with cwd = the export, stdin
+= ``/dev/null``, stdout to ``transcript.jsonl`` and stderr to ``stderr.log``,
+in its own process group. A run still going after ``timeout`` seconds (a
+stall) is killed, group and all. ``record.json`` holds what was applied (the
+argv, ``--settings`` string, deny list, env additions) and how it ended; #27
+owns its full layout and collection. The export is **kept**: #27 collects
+``out/answer.md``, the manifest and the session, then deletes the export
+(``export.remove_export``) and purges the session.
+
+This is one of the RUNNER_VERSION files (see rig/version.py): any change to
+it changes the runner version.
 """
+
+import collections
+import datetime
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+from rig import caseset, export, paths, runline
+
+RECORD_SCHEMA = 0  # provisional: #27 defines the full record (schema 1)
+RUN_TIMEOUT_SECONDS = 3600
+KILL_GRACE_SECONDS = 5
+# Names Claude Code would load from a parent folder of its cwd.
+PARENT_HARNESS = ("CLAUDE.md", "CLAUDE.local.md", ".claude")
+
+RunResult = collections.namedtuple("RunResult", [
+    "run_id",     # str
+    "run_dir",    # Path: $MUNGER_PRIVATE/runs/<run_id>
+    "export",     # export.ExportResult (the export is kept)
+    "session_id",  # str
+    "exit_code",  # int or None (killed)
+    "timed_out",  # bool
+])
+
+
+class RunError(Exception):
+    """The run was refused before ``claude`` was invoked."""
+
+
+# -- checks ------------------------------------------------------------------------------
+
+def branch_commit(repo, branch, env=None):
+    """The commit of local branch ``branch`` in ``repo``."""
+    if not branch or branch.startswith("-"):
+        raise RunError("--branch must name a branch, got %r" % (branch,))
+    res = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options",
+                          "refs/heads/%s^{commit}" % branch],
+                         cwd=str(repo), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                         env=None if env is None else dict(env))
+    if res.returncode != 0:
+        raise RunError("%s is not a branch of the public repo %s" % (branch, repo))
+    return res.stdout.strip()
+
+
+_FULL_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def full_commit(repo, commit, env=None):
+    """``commit`` itself, once checked to be a full SHA of a commit in ``repo``."""
+    if not isinstance(commit, str) or not _FULL_SHA.match(commit):
+        raise RunError("--commit must be a full 40-hex lowercase commit SHA, got %r" % (commit,))
+    res = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options",
+                          "%s^{commit}" % commit],
+                         cwd=str(repo), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                         env=None if env is None else dict(env))
+    if res.returncode != 0 or res.stdout.strip() != commit:
+        raise RunError("%s is not a commit of the public repo %s" % (commit, repo))
+    return commit
+
+
+def check_export_root(env=None):
+    """Create the export root if missing; refuse a symlinked, foreign or shared one."""
+    root = paths.export_root(env)
+    for denied in runline.denied_roots():
+        if str(root) == denied or str(root).startswith(denied.rstrip("/") + "/"):
+            raise RunError("the export root %s is under %s, which the run line denies to the "
+                           "file tools and the sandbox; point %s elsewhere (default %s)"
+                           % (root, denied, paths.EXPORT_ROOT, paths.DEFAULTS[paths.EXPORT_ROOT]))
+    if not os.path.lexists(str(root)):
+        try:
+            os.makedirs(str(root), 0o755)
+        except OSError as exc:
+            raise RunError("cannot create the export root %s: %s" % (root, exc))
+    st = os.lstat(str(root))
+    if stat.S_ISLNK(st.st_mode):
+        raise RunError("the export root %s is a symlink; point %s at the real folder"
+                       % (root, paths.EXPORT_ROOT))
+    if not stat.S_ISDIR(st.st_mode):
+        raise RunError("the export root %s is not a folder" % root)
+    if os.path.realpath(str(root)) != str(root):
+        raise RunError("the export root %s has a symlink on its path (it is %s); point %s at "
+                       "the real path, so the run line's rules name it"
+                       % (root, os.path.realpath(str(root)), paths.EXPORT_ROOT))
+    if st.st_uid != os.getuid():
+        raise RunError("the export root %s is owned by uid %d, not by this user (uid %d)"
+                       % (root, st.st_uid, os.getuid()))
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise RunError("the export root %s is writable by group or others (mode %o); "
+                       "chmod go-w it" % (root, stat.S_IMODE(st.st_mode)))
+    return root
+
+
+def check_parent_folders(root):
+    """Refuse if the export root or any folder above it holds a Claude Code harness file."""
+    found = []
+    folder = Path(root)
+    while True:
+        for name in PARENT_HARNESS:
+            p = folder / name
+            if os.path.lexists(str(p)):
+                found.append(str(p))
+        if folder.parent == folder:
+            break
+        folder = folder.parent
+    if found:
+        raise RunError("a parent folder of the export holds a Claude Code harness file, which "
+                       "every run would load: %s" % ", ".join(found))
+
+
+def find_claude(env):
+    path = shutil.which(runline.CLAUDE, path=env.get("PATH", os.defpath))
+    if path is None:
+        raise RunError("%s is not on PATH" % runline.CLAUDE)
+    return path
+
+
+# -- the run -----------------------------------------------------------------------------
+
+def new_run_id(now=None):
+    """``r<UTC yyyymmddTHHMMSSZ>-<8 hex>`` (#20)."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return "r%s-%s" % (now.strftime("%Y%m%dT%H%M%SZ"), secrets.token_hex(4))
+
+
+def _new_run_dir(env):
+    runs = paths.runs_dir(env)
+    runs.mkdir(parents=True, exist_ok=True)
+    while True:
+        run_id = new_run_id()
+        d = paths.run_dir(run_id, env)
+        try:
+            d.mkdir()
+            return run_id, d
+        except FileExistsError:
+            continue
+
+
+def _utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_record(run_dir, record):
+    tmp = paths.run_record_file(run_dir).with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(paths.run_record_file(run_dir)))
+
+
+def _kill_group(proc):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(KILL_GRACE_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None):
+    """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
+    ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it.
+    Exactly one of the two must be given.
+
+    Returns a :class:`RunResult` once ``claude`` has exited or been killed;
+    raises :class:`RunError` (or ``export.ExportError``) if the run was
+    refused, in which case nothing was invoked and no run directory exists.
+    """
+    if (branch is None) == (commit is None):
+        raise RunError("give exactly one of a branch and a commit, got branch=%r commit=%r"
+                       % (branch, commit))
+    parent_env = dict(os.environ if env is None else env)
+    try:
+        caseset.check_case_id(case_id)
+    except caseset.CaseError as exc:
+        raise RunError(str(exc))
+    claude = find_claude(parent_env)
+    repo = export.repo_root(env=env) if repo is None else export.repo_root(repo, env)
+    commit = (branch_commit(repo, branch, env) if commit is None
+              else full_commit(repo, commit, env))
+    root = check_export_root(env)
+    check_parent_folders(root)
+
+    result = export.export(case_id, commit, env=env, repo=repo)
+    try:
+        run_id, run_dir = _new_run_dir(env)
+    except BaseException:
+        export.remove_export(result, env)
+        raise
+    exp = str(result.path)
+    session_id = str(uuid.uuid4())
+    task = (result.path / export.TASK).read_text(encoding="utf-8")
+    prompt = runline.prompt(task, exp)
+    argv = runline.argv(prompt, exp, str(root), session_id)
+    addition_log = paths.export_addition_log_file(exp)
+    run_env = runline.environment(parent_env, addition_log)
+    record = {
+        "schema": RECORD_SCHEMA,
+        "run_id": run_id,
+        "case_id": case_id,
+        "case_commit": result.case_commit,
+        "case_tree": result.case_tree,
+        "branch": branch,
+        "harness_commit": result.harness_commit,
+        "export": exp,
+        "export_manifest": str(result.manifest_path),
+        "session_id": session_id,
+        "session_dir": str(paths.claude_project_dir(exp, env)),
+        "claude_path": claude,
+        "argv": argv,
+        "settings": runline.settings(exp, str(root)),
+        "disallowed_tools": runline.disallowed_tools(exp),
+        "env_added": runline.env_additions(addition_log),
+        "addition_log": str(addition_log),
+        "timeout_seconds": timeout,
+        "started_at": _utc(),
+        "ended_at": None,
+        "exit_code": None,
+        "timed_out": False,
+    }
+    _write_record(run_dir, record)
+
+    timed_out = False
+    start = time.monotonic()
+    with open(str(paths.run_transcript_file(run_dir)), "wb") as out, \
+            open(str(paths.run_stderr_file(run_dir)), "wb") as err:
+        try:
+            proc = subprocess.Popen([claude] + argv[1:], cwd=exp, env=run_env,
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    start_new_session=True)
+        except OSError as exc:
+            record.update({"ended_at": _utc(), "error": "cannot start %s: %s" % (claude, exc)})
+            _write_record(run_dir, record)
+            raise RunError("cannot start %s: %s (run directory %s)" % (claude, exc, run_dir))
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(proc)
+        except BaseException:
+            _kill_group(proc)
+            raise
+        # Nothing the run started (a background shell, a hook) outlives it.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    record.update({
+        "ended_at": _utc(),
+        "wall_seconds": round(time.monotonic() - start, 3),
+        "exit_code": None if timed_out else proc.returncode,
+        "timed_out": timed_out,
+    })
+    _write_record(run_dir, record)
+    return RunResult(run_id, run_dir, result, session_id, record["exit_code"], timed_out)
