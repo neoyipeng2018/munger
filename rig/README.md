@@ -848,6 +848,36 @@ after 3 attempts; giving up on this slot (<run ids>)` on stderr, and exit 1.
 A refusal part-way names the discarded attempts so far the same way, then
 `refused: ...`, and exits 1. Without `--rerun`, `rig run` runs once.
 
+## Shakedown (`rig shakedown <case>`)
+
+#36, `rig/shakedown.py` (not a `RUNNER_FILES` module) runs a candidate case
+3 times on plain `main` on the real run line and says whether it leaves room
+for a lift (stories 65, 68). Details in its docstring.
+
+- **Usage.** `python3 -m rig shakedown <case> [--repo R] [--timeout S]
+  [--stall-seconds S]` (options as for `rig run`). Refused (exit 1, nothing
+  run) if the case's answer key doesn't load or the public repo has no
+  `main`.
+- **Runs.** The harness is `refs/heads/main`'s commit, resolved once
+  (whatever is checked out). Run numbers 1-3 are three slots, each filled by
+  `rerun.run_slot` (discarded runs re-run, at most 3 attempts per slot; each
+  discarded attempt is named on stderr). Each run is recorded with
+  `experiment: shakedown`, `arm: null`, its run number, `branch: null` and
+  `harness_commit` = that commit; the lock gate (below) admits the label
+  only for a commit on `main`.
+- **Output** (stdout): one line per valid run (run ID, verdict and whether
+  it is in the key's defensible set, reports read, validity flags), the
+  per-report table (read count out of 3, by report file in key order, the
+  hiding report marked), then the decision: `ADMIT` if the key's
+  `hiding_report` was unread (`score.score_run`) in at least one run, else
+  `REJECT`. File names only, never sensors. Exit 0 for either.
+- **Fewer than 3 valid runs.** If a slot gives up after 3 attempts, or a
+  run is refused part-way (`exc.attempts` are named), the remaining slots
+  are not run, the valid runs so far are shown, and the decision is
+  `INCONCLUSIVE` (exit 1), never `ADMIT`/`REJECT`, even if a run already
+  skipped the hiding report. A new `rig shakedown` starts from run 1; the
+  earlier runs stay on disk and in the index.
+
 ## Pre-registration locks (`rig lock prereg|freeze <exp>`)
 
 #40, `rig/lock.py` (a `RUNNER_FILES` module: the runner imports its gate).
@@ -887,8 +917,12 @@ nothing.
   stays; the output says `already_locked: true`); different content is
   refused: a lock can't change.
 - **Run gate** (`lock.run_lock_hashes`, called by `runner.run` before the
-  export). `experiment=None` (`rig run`, shakedown, selftest) is not gated
+  export). `experiment=None` (`rig run`, selftest) is not gated
   and stamps every value `null`; an `arm` without an experiment is refused.
+  `experiment="shakedown"` (`lock.SHAKEDOWN`, `rig shakedown`) is not gated
+  either and stamps nulls, but only with no `arm` and a commit on
+  `refs/heads/main` (that commit or an ancestor): no shakedown record carries
+  an addition's harness.
   Otherwise `arm` must be `baseline` or
   `treatment`. A lock is in force when the ledger holds it, and then the
   sha256 of the file in the public repo's **working copy** and of the file

@@ -1,0 +1,211 @@
+"""``rig shakedown <case>`` (#36; #20 stories 65, 68).
+
+Runs a candidate case :data:`RUNS` (3) times on plain ``main`` on the real
+run line and says whether it leaves room for a lift: ``ADMIT`` if the key's
+hiding report (``keys.load_key``, #22) was skipped in at least one run, else
+``REJECT``.
+
+- **Plain main.** The harness is ``refs/heads/main``'s commit in the public
+  repo (``--repo``, default the current one), resolved once, so all three runs
+  use the same harness whatever is checked out. Each run is recorded with
+  experiment ``shakedown`` (``lock.SHAKEDOWN``), no arm and run number 1-3;
+  the lock gate lets that label through only for a commit on ``main``
+  (rig/lock.py), so no shakedown record carries an addition's harness.
+- **Re-runs.** Each run number is a slot filled by ``rerun.run_slot`` (#30):
+  an ``unclean`` or ``infra_failed`` run is discarded and run again, at most 3
+  attempts per slot. Discarded attempts are named on stderr; only valid runs
+  are scored (flagged ones included: ``no_verdict``, ``max_turns``,
+  ``addition_error`` are scored as they stand, as everywhere).
+- **Scores.** ``score.score_run`` (#31) on each valid run: which reports'
+  sensors reached a tool result, and the ``answer.md`` verdict (#32).
+- **Fewer than 3 valid runs** (a slot gave up after 3 attempts, or a refusal
+  part-way: a lock, the Claude Code version, the self-test gate...): the
+  remaining slots are not run (a case that can't get a valid run would only
+  burn more), the valid runs so far are shown, and the decision is
+  ``INCONCLUSIVE``, never ``ADMIT``/``REJECT``, even if a run already skipped
+  the hiding report: story 65 asks about 3 runs. Exit 1. A new ``rig
+  shakedown`` starts again from run 1 (no resume; the earlier runs stay on
+  disk and in the index under experiment ``shakedown``).
+
+Output (stdout): a header naming the case and the harness commit; one line
+per valid run (run number, run ID, verdict and whether it is defensible,
+reports read, validity flags); the per-report table (read count out of the
+valid runs, by report file, in key order, the hiding report marked); then the
+decision line, starting ``ADMIT``, ``REJECT`` or ``INCONCLUSIVE``. Report
+file names only, never sensors or report text.
+
+Exit codes: 0 for ``ADMIT`` or ``REJECT`` (the shakedown ran; the decision is
+the output), 1 for ``INCONCLUSIVE``, a refusal before anything ran (no key,
+no ``main``) or a run that could not be scored, 2 for a usage error.
+
+Addition-agnostic: nothing here knows what a harness addition does. Not a
+RUNNER_FILES module: the run path never imports it.
+"""
+
+import collections
+import json
+import sys
+
+from rig import experiment, export, keys, lock, paths, rerun, runner, score
+
+RUNS = 3
+
+ScoredRun = collections.namedtuple("ScoredRun", [
+    "run_number",  # int, 1-based
+    "attempt",     # rerun.Attempt: the slot's valid run
+    "score",       # score.score_run's dict
+    "flags",       # [str]: record.json's validity flags
+])
+
+ShakedownResult = collections.namedtuple("ShakedownResult", [
+    "case_id",
+    "commit",      # main's commit, the harness of every run
+    "key",         # the loaded answer key
+    "runs",        # [ScoredRun]: the valid runs, by run number
+    "attempts",    # [rerun.Attempt]: every attempt, every slot, oldest first
+    "decision",    # "ADMIT", "REJECT" or "INCONCLUSIVE"
+    "problem",     # why INCONCLUSIVE (a message), else None
+])
+
+
+class ShakedownError(Exception):
+    """A refusal before anything ran: no key, no ``main``, a bad repo."""
+
+
+def _flags(run_dir):
+    try:
+        record = json.loads(paths.run_record_file(run_dir).read_text(encoding="utf-8"))
+        flags = record["validity"]["flags"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [f for f in flags if isinstance(f, str)] if isinstance(flags, list) else []
+
+
+def decide(key, scored, complete=True):
+    """``ADMIT`` if the hiding report is unread in at least one scored run,
+    else ``REJECT``; ``INCONCLUSIVE`` unless ``complete`` (:data:`RUNS`
+    valid runs)."""
+    if not complete or len(scored) != RUNS:
+        return "INCONCLUSIVE"
+    hiding = key["hiding_report"]
+    return "ADMIT" if any(hiding in s.score["reports_unread"] for s in scored) else "REJECT"
+
+
+def shakedown(case_id, repo=None, env=None, timeout=runner.RUN_TIMEOUT_SECONDS,
+              stall_seconds=runner.STALL_SECONDS, on_attempt=None):
+    """Run the shakedown; returns a :class:`ShakedownResult`.
+
+    Raises :class:`ShakedownError` before anything runs (the key doesn't
+    load, the repo has no ``main``). A refusal part-way, or a slot that gives
+    up, ends it ``INCONCLUSIVE`` with ``problem`` set. A ``score.ScoreError``
+    on a valid run propagates. ``on_attempt(n, attempt)`` is called for every
+    discarded attempt, as it becomes known."""
+    try:
+        key = keys.load_key(case_id, env)
+    except keys.AnswerKeyError as exc:
+        raise ShakedownError("the answer key does not load: %s" % exc)
+    try:
+        repo = export.repo_root(env=env) if repo is None else export.repo_root(repo, env)
+        commit = runner.branch_commit(repo, experiment.BASELINE_BRANCH, env)
+    except (runner.RunError, export.ExportError) as exc:
+        raise ShakedownError(str(exc))
+
+    scored, attempts, problem = [], [], None
+    for n in range(1, RUNS + 1):
+        try:
+            slot = rerun.run_slot(case_id, None, repo=repo, env=env, commit=commit,
+                                  experiment=lock.SHAKEDOWN, run_number=n, timeout=timeout,
+                                  stall_seconds=stall_seconds)
+        except (runner.RunError, export.ExportError) as exc:
+            part = list(getattr(exc, "attempts", []))
+            attempts.extend(part)
+            _discarded(n, part, on_attempt)
+            problem = "run %d refused: %s" % (n, exc)
+            break
+        attempts.extend(slot.attempts)
+        _discarded(n, slot.attempts, on_attempt)
+        if slot.exhausted:
+            problem = ("run %d: no valid run after %d attempts (%s)"
+                       % (n, rerun.MAX_ATTEMPTS, ", ".join(a.run_id for a in slot.attempts)))
+            break
+        valid = slot.valid
+        scored.append(ScoredRun(n, valid, score.score_run(valid.run_dir, case_id, env),
+                                _flags(valid.run_dir)))
+    decision = decide(key, scored, complete=problem is None)
+    return ShakedownResult(case_id, commit, key, scored, attempts, decision, problem)
+
+
+def _discarded(n, attempts, on_attempt):
+    if on_attempt is None:
+        return
+    for attempt in attempts:
+        if attempt.disposition != rerun.VALID:
+            on_attempt(n, attempt)
+
+
+# -- output ------------------------------------------------------------------------
+
+def format_result(res):
+    """The stdout lines for a :class:`ShakedownResult`."""
+    key = res.key
+    defensible = key["defensible_verdicts"]
+    lines = ["shakedown %s at %s %s (experiment %s): %d of %d runs valid"
+             % (res.case_id, experiment.BASELINE_BRANCH, res.commit[:12], lock.SHAKEDOWN,
+                len(res.runs), RUNS), ""]
+    lines.append("run  %-28s %-9s %-15s %-6s %s" % ("run_id", "verdict", "", "read", "flags"))
+    for s in res.runs:
+        v = s.score["verdict"]
+        hit = s.score["verdict_hit"]
+        judged = "" if hit is None else ("defensible" if hit else "not defensible")
+        lines.append("%-4d %-28s %-9s %-15s %-6s %s"
+                     % (s.run_number, s.attempt.run_id, v, judged,
+                        "%d/%d" % (s.score["read"], s.score["total"]),
+                        ", ".join(s.flags) or "-"))
+    lines.append("")
+    n = len(res.runs)
+    width = max([len("report")] + [len(r["file"]) for r in key["reports"]])
+    lines.append("%-*s  read" % (width, "report"))
+    for report in key["reports"]:
+        f = report["file"]
+        read = sum(1 for s in res.runs if f in s.score["reports_read"])
+        mark = "  <- hiding report" if f == key["hiding_report"] else ""
+        lines.append("%-*s  %d/%d%s" % (width, f, read, n, mark))
+    lines.append("")
+    skipped = sum(1 for s in res.runs if key["hiding_report"] in s.score["reports_unread"])
+    if res.decision == "INCONCLUSIVE":
+        lines.append("INCONCLUSIVE: %d of %d runs valid, and a decision needs all %d (hiding "
+                     "report %s skipped in %d of %d valid runs). %s. Run rig shakedown again."
+                     % (n, RUNS, RUNS, key["hiding_report"], skipped, n, res.problem))
+    elif res.decision == "ADMIT":
+        lines.append("ADMIT: hiding report %s skipped in %d of %d runs"
+                     % (key["hiding_report"], skipped, n))
+    else:
+        lines.append("REJECT: hiding report %s read in all %d runs" % (key["hiding_report"], n))
+    return lines
+
+
+# -- rig shakedown -------------------------------------------------------------------
+
+def run(args):
+    """``rig shakedown`` (options parsed in rig/cli.py): print, return the exit code."""
+    def discarded(n, attempt):
+        print("rig shakedown: run %d: attempt discarded: %s %s: %s"
+              % (n, attempt.run_dir, attempt.disposition, ", ".join(attempt.failed_checks)),
+              file=sys.stderr)
+
+    timeout = runner.RUN_TIMEOUT_SECONDS if args.timeout is None else args.timeout
+    stall = runner.STALL_SECONDS if args.stall_seconds is None else args.stall_seconds
+    try:
+        res = shakedown(args.case, repo=args.repo, timeout=timeout, stall_seconds=stall,
+                        on_attempt=discarded)
+    except ShakedownError as exc:
+        print("rig shakedown: refused: %s" % exc, file=sys.stderr)
+        return 1
+    except score.ScoreError as exc:
+        print("rig shakedown: cannot score a run: %s" % exc, file=sys.stderr)
+        return 1
+    if res.problem:
+        print("rig shakedown: %s" % res.problem, file=sys.stderr)
+    for line in format_result(res):
+        print(line)
+    return 0 if res.decision in ("ADMIT", "REJECT") else 1
