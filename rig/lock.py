@@ -36,8 +36,10 @@ gate (#20 stories 4-6); ``commit`` is the run's harness commit. With
 every value is ``None`` (an ``arm`` without an experiment is refused: it
 would skip the gate). ``experiment="shakedown"`` (:data:`SHAKEDOWN`, ``rig
 shakedown``, #36) is not gated either, but only as a plain-``main`` run: no
-``arm``, and ``commit`` must be on ``refs/heads/main`` (that commit or an
-ancestor), so no shakedown record carries an addition's harness. Otherwise ``arm`` must be ``baseline`` or
+``arm``, and ``commit`` must be on the pushed ``main``,
+``refs/remotes/origin/main`` (that commit or an ancestor; a local check, no
+network), not merely on a local ``main``, so no shakedown record carries an
+addition's harness. Otherwise ``arm`` must be ``baseline`` or
 ``treatment``; a lock is **in force** when the ledger holds it, and then
 both the working-copy file and the file at ``refs/heads/<branch>`` (a local
 check: no network) must match its sha256. A baseline needs the PREREG lock
@@ -433,9 +435,15 @@ def run_lock_hashes(experiment, arm, repo, env=None, commit=None):
         if not isinstance(commit, str) or not commit:
             raise LockError("a %s run needs its harness commit, got %r" % (SHAKEDOWN, commit))
         git_env = dict(os.environ if env is None else env)
-        if _is_ancestor(repo, commit, "refs/heads/%s" % BASELINE_BRANCH, git_env) != 0:
-            raise LockError("a %s run must use %s's harness; %s is not on %s"
-                            % (SHAKEDOWN, BASELINE_BRANCH, commit, BASELINE_BRANCH))
+        # The pushed main (the remote-tracking ref, a local check: no
+        # network), not refs/heads/main: a local main can hold anything, an
+        # addition merged locally included.
+        pushed = "refs/remotes/%s/%s" % (REMOTE, BASELINE_BRANCH)
+        if _is_ancestor(repo, commit, pushed, git_env) != 0:
+            raise LockError("a %s run must use %s's harness as pushed; %s is not on %s/%s "
+                            "(git push %s %s, or check out what %s/%s holds)"
+                            % (SHAKEDOWN, BASELINE_BRANCH, commit, REMOTE, BASELINE_BRANCH,
+                               REMOTE, BASELINE_BRANCH, REMOTE, BASELINE_BRANCH))
         return {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
     _check_experiment(experiment)
     if arm not in ARMS:

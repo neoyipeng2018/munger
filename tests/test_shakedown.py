@@ -21,7 +21,7 @@ from pathlib import Path
 import support
 from test_run import RunBase
 
-from rig import index, paths
+from rig import index, keys, paths
 
 ANSWER = "---\nverdict: pass\n---\n\nPlaceholder reasoning.\n"
 READ_ALL = {"fixture": "read_all", "session": "read_all"}
@@ -38,6 +38,27 @@ class ShakedownBase(RunBase):
         self.case = support.SyntheticCase("C01")  # make_world's default case
         self.files = [name for name, _, _ in self.case.reports]
         self.hiding = self.case.hiding_report
+        # main is pushed: the shakedown's harness is main's, as published.
+        self.origin = self.tmp / "origin.git"
+        support.git(self.tmp, "init", "-q", "--bare", str(self.origin), env=self.env)
+        support.git(self.repo, "remote", "add", "origin", str(self.origin), env=self.env)
+        support.git(self.repo, "push", "-q", "origin", "main", env=self.env)
+
+    def commit_addition_on_local_main(self):
+        """Commit a harness addition on main, locally only (never pushed)."""
+        (self.repo / "CLAUDE.md").write_text("an addition\n", encoding="utf-8")
+        support.git(self.repo, "add", "-A", env=self.env)
+        support.git(self.repo, "commit", "-q", "-m", "addition", env=self.env)
+        return support.git(self.repo, "rev-parse", "main", env=self.env)
+
+    def write_key(self, key):
+        paths.key_file("C01", self.env).write_text(keys.dumps_key(key), encoding="utf-8")
+
+    def assert_no_secret_strings(self, text):
+        for sensor in self.case.sensors.values():
+            self.assertNotIn(sensor, text)
+        for secret in self.case.secret_strings:
+            self.assertNotIn(secret, text)
 
     def install(self, sequence=None, **fake):
         settings = dict(READ_ALL, answer=ANSWER)
@@ -258,6 +279,105 @@ class ShakedownGate(ShakedownBase):
             self.runner_run(arm="baseline")
         self.assertIn("arm", str(cm.exception))
         self.assertEqual(self.calls(), [])
+
+
+class UnpushedMain(ShakedownBase):
+    """A shakedown measures main's harness as published: a local main that
+    is ahead of origin/main (say, an addition merged locally) is refused."""
+
+    def test_rig_shakedown_refuses_a_local_main_that_is_not_pushed(self):
+        self.commit_addition_on_local_main()
+        self.install()
+        res = self.shakedown()
+        self.assert_no_decision(res)
+        self.assertIn("origin/main", res.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_the_gate_refuses_a_shakedown_run_on_an_unpushed_main_commit(self):
+        from rig import runner
+        sha = self.commit_addition_on_local_main()
+        self.install()
+        with self.assertRaises(runner.RunError) as cm:
+            runner.run("C01", commit=sha, repo=str(self.repo), env=self.env,
+                       experiment="shakedown")
+        self.assertIn("origin/main", str(cm.exception))
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_an_earlier_pushed_main_commit_passes_the_gate(self):
+        from rig import runner
+        old = self.sha
+        (self.repo / "NOTES.txt").write_text("later\n", encoding="utf-8")
+        support.git(self.repo, "add", "-A", env=self.env)
+        support.git(self.repo, "commit", "-q", "-m", "later", env=self.env)
+        support.git(self.repo, "push", "-q", "origin", "main", env=self.env)
+        self.install()
+        res = runner.run("C01", commit=old, repo=str(self.repo), env=self.env,
+                         experiment="shakedown")
+        self.assertEqual(res.disposition, "valid")
+
+
+class KeyMustMatchTheCase(ShakedownBase):
+    """A key that does not match the case would score its sensors as unread:
+    a false ADMIT. Checked before anything runs, and for every run."""
+
+    def test_a_stale_key_is_refused_before_anything_runs(self):
+        # Written against an older C01: another tree, an old hiding sensor.
+        key = self.case.key(self.world.trees["C02"])
+        for report in key["reports"]:
+            if report["file"] == self.hiding:
+                report["sensor"] = "An older closing line that is no longer in the report."
+        self.write_key(key)
+        self.install()
+        res = self.shakedown()
+        self.assert_no_decision(res)
+        self.assertIn("key check C01", res.stderr)
+        self.assert_no_secret_strings(res.stdout + res.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_a_key_that_does_not_load_is_refused_without_printing_sensors(self):
+        key = self.case.key(self.world.trees["C01"])
+        key["reports"][1]["sensor"] = key["reports"][0]["sensor"]  # a duplicate sensor
+        self.write_key(key)
+        self.install()
+        res = self.shakedown()
+        self.assert_no_decision(res)
+        self.assertIn("key", res.stderr)
+        self.assert_no_secret_strings(res.stdout + res.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_key_edited_during_the_shakedown_is_inconclusive(self):
+        # During run 1 the key's hiding sensor is changed: scored against the
+        # new key, report 02 would look skipped in every run.
+        key = self.case.key(self.world.trees["C01"])
+        key["reports"][1]["sensor"] = "A sensor the transcripts never show."
+        edit = {str(paths.key_file("C01", self.env)): keys.dumps_key(key)}
+        self.install(sequence=[{"write": edit}])
+        res = self.shakedown()
+        self.assert_no_decision(res)
+        self.assertIn("INCONCLUSIVE", res.stdout)
+        self.assertIn("answer key", res.stdout + res.stderr)
+        self.assert_no_secret_strings(res.stdout + res.stderr)
+
+    def test_a_case_that_moves_during_the_shakedown_is_inconclusive(self):
+        # During run 1 the case repo's main moves to a C01 whose tree differs
+        # from the key's: run 2 is of another case version.
+        cases = self.world.cases_repo
+        support.git(cases, "checkout", "-q", "-b", "v2", env=self.env)
+        doc = cases / "cases" / "C01" / "documents" / self.files[0]
+        doc.write_text("An extra first line.\n" + doc.read_text(encoding="utf-8"),
+                       encoding="utf-8")
+        support.git(cases, "commit", "-q", "-am", "v2", env=self.env)
+        v2 = support.git(cases, "rev-parse", "HEAD", env=self.env)
+        support.git(cases, "checkout", "-q", "main", env=self.env)
+        move = {str(cases / ".git" / "refs" / "heads" / "main"): v2 + "\n"}
+        self.install(sequence=[{"write": move}])
+        res = self.shakedown()
+        self.assert_no_decision(res)
+        self.assertIn("INCONCLUSIVE", res.stdout)
+        self.assertIn("case_tree", res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

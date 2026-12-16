@@ -9,8 +9,16 @@ hiding report (``keys.load_key``, #22) was skipped in at least one run, else
   repo (``--repo``, default the current one), resolved once, so all three runs
   use the same harness whatever is checked out. Each run is recorded with
   experiment ``shakedown`` (``lock.SHAKEDOWN``), no arm and run number 1-3;
-  the lock gate lets that label through only for a commit on ``main``
-  (rig/lock.py), so no shakedown record carries an addition's harness.
+  the lock gate lets that label through only for a commit on the pushed
+  ``main`` (``origin/main``, rig/lock.py), so no shakedown record carries an
+  addition's harness. A local ``main`` ahead of ``origin/main`` is refused
+  before anything runs.
+- **The key must match the case.** ``keys.check_key`` must pass before
+  anything runs (a key written against an older render would score its
+  sensors as unread: a false ``ADMIT``); each valid run's ``case_tree``
+  must be the key's, and the key must not change during the shakedown,
+  else ``INCONCLUSIVE``. Key problems are counted, never quoted (they can
+  hold sensors).
 - **Re-runs.** Each run number is a slot filled by ``rerun.run_slot`` (#30):
   an ``unclean`` or ``infra_failed`` run is discarded and run again, at most 3
   attempts per slot. Discarded attempts are named on stderr; only valid runs
@@ -72,13 +80,26 @@ class ShakedownError(Exception):
     """A refusal before anything ran: no key, no ``main``, a bad repo."""
 
 
-def _flags(run_dir):
+def _record(run_dir):
     try:
         record = json.loads(paths.run_record_file(run_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _flags(record):
+    try:
         flags = record["validity"]["flags"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return []
     return [f for f in flags if isinstance(f, str)] if isinstance(flags, list) else []
+
+
+def _key_problem(case_id, what, count):
+    # Never the violations themselves: they can quote sensors and secret strings.
+    return ("the answer key for %s %s (%d problem%s); python3 -m rig key check %s lists them"
+            % (case_id, what, count, "" if count == 1 else "s", case_id))
 
 
 def decide(key, scored, complete=True):
@@ -96,18 +117,29 @@ def shakedown(case_id, repo=None, env=None, timeout=runner.RUN_TIMEOUT_SECONDS,
     """Run the shakedown; returns a :class:`ShakedownResult`.
 
     Raises :class:`ShakedownError` before anything runs (the key doesn't
-    load, the repo has no ``main``). A refusal part-way, or a slot that gives
+    load or doesn't match the case, the repo has no ``main``, ``main`` is
+    not pushed). A refusal part-way, or a slot that gives
     up, ends it ``INCONCLUSIVE`` with ``problem`` set. A ``score.ScoreError``
     on a valid run propagates. ``on_attempt(n, attempt)`` is called for every
     discarded attempt, as it becomes known."""
     try:
         key = keys.load_key(case_id, env)
     except keys.AnswerKeyError as exc:
+        if exc.violations:
+            raise ShakedownError(_key_problem(case_id, "does not load", len(exc.violations)))
         raise ShakedownError("the answer key does not load: %s" % exc)
+    # A key that does not match the case (written against an older render,
+    # say) would score its sensors as unread: a false ADMIT.
+    violations = keys.check_key(case_id, env)
+    if violations:
+        raise ShakedownError(_key_problem(case_id, "does not match the case at %s"
+                                          % paths.CASES_REF, len(violations)))
     try:
         repo = export.repo_root(env=env) if repo is None else export.repo_root(repo, env)
         commit = runner.branch_commit(repo, experiment.BASELINE_BRANCH, env)
-    except (runner.RunError, export.ExportError) as exc:
+        # The run gate's own check (pushed main), before anything runs.
+        lock.run_lock_hashes(lock.SHAKEDOWN, None, repo, env, commit=commit)
+    except (runner.RunError, export.ExportError, lock.LockError) as exc:
         raise ShakedownError(str(exc))
 
     scored, attempts, problem = [], [], None
@@ -129,8 +161,21 @@ def shakedown(case_id, repo=None, env=None, timeout=runner.RUN_TIMEOUT_SECONDS,
                        % (n, rerun.MAX_ATTEMPTS, ", ".join(a.run_id for a in slot.attempts)))
             break
         valid = slot.valid
-        scored.append(ScoredRun(n, valid, score.score_run(valid.run_dir, case_id, env),
-                                _flags(valid.run_dir)))
+        record = _record(valid.run_dir)
+        if record.get("case_tree") != key["case_tree"]:
+            problem = ("run %d (%s) is of another version of the case: its case_tree is %s, "
+                       "the key's %s" % (n, valid.run_id, record.get("case_tree"),
+                                         key["case_tree"]))
+            break
+        result = score.score_run(valid.run_dir, case_id, env)
+        try:
+            same_key = keys.load_key(case_id, env) == key
+        except keys.AnswerKeyError:
+            same_key = False
+        if not same_key:
+            problem = "run %d (%s): the answer key changed during the shakedown" % (n, valid.run_id)
+            break
+        scored.append(ScoredRun(n, valid, result, _flags(record)))
     decision = decide(key, scored, complete=problem is None)
     return ShakedownResult(case_id, commit, key, scored, attempts, decision, problem)
 

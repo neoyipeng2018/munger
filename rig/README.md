@@ -858,15 +858,18 @@ for a lift (stories 65, 68). Details in its docstring.
 
 - **Usage.** `python3 -m rig shakedown <case> [--repo R] [--timeout S]
   [--stall-seconds S]` (options as for `rig run`). Refused (exit 1, nothing
-  run) if the case's answer key doesn't load or the public repo has no
-  `main`.
+  run) if the case's answer key doesn't load or fails `rig key check` (a
+  stale key would score its sensors as unread: a false `ADMIT`; only the
+  count of problems is printed, never the violations, which can quote
+  sensors), if the public repo has no `main`, or if `main` is not pushed
+  (not on `origin/main`).
 - **Runs.** The harness is `refs/heads/main`'s commit, resolved once
   (whatever is checked out). Run numbers 1-3 are three slots, each filled by
   `rerun.run_slot` (discarded runs re-run, at most 3 attempts per slot; each
   discarded attempt is named on stderr). Each run is recorded with
   `experiment: shakedown`, `arm: null`, its run number, `branch: null` and
   `harness_commit` = that commit; the lock gate (below) admits the label
-  only for a commit on `main`.
+  only for a commit on the pushed `main` (`refs/remotes/origin/main`).
 - **Output** (stdout): one line per valid run (run ID, verdict and whether
   it is in the key's defensible set, reports read, validity flags), the
   per-report table (read count out of 3, by report file in key order, the
@@ -877,7 +880,9 @@ for a lift (stories 65, 68). Details in its docstring.
   run is refused part-way (`exc.attempts` are named), the remaining slots
   are not run, the valid runs so far are shown, and the decision is
   `INCONCLUSIVE` (exit 1), never `ADMIT`/`REJECT`, even if a run already
-  skipped the hiding report. A new `rig shakedown` starts from run 1; the
+  skipped the hiding report. The same holds when a valid run's `case_tree`
+  is not the key's (the case moved during the shakedown) or the answer key
+  changed during it. A new `rig shakedown` starts from run 1; the
   earlier runs stay on disk and in the index.
 
 ## Pre-registration locks (`rig lock prereg|freeze <exp>`)
@@ -922,9 +927,10 @@ nothing.
   export). `experiment=None` (`rig run`, selftest) is not gated
   and stamps every value `null`; an `arm` without an experiment is refused.
   `experiment="shakedown"` (`lock.SHAKEDOWN`, `rig shakedown`) is not gated
-  either and stamps nulls, but only with no `arm` and a commit on
-  `refs/heads/main` (that commit or an ancestor): no shakedown record carries
-  an addition's harness.
+  either and stamps nulls, but only with no `arm` and a commit on the pushed
+  `main`, `refs/remotes/origin/main` (that commit or an ancestor; local, no
+  network), not merely on a local `main`: no shakedown record carries an
+  addition's harness.
   Otherwise `arm` must be `baseline` or
   `treatment`. A lock is in force when the ledger holds it, and then the
   sha256 of the file in the public repo's **working copy** and of the file
