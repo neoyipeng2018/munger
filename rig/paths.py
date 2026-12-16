@@ -262,10 +262,11 @@ def arm_run_list_file(name, arm, env=None):
     return private_experiment_dir(name, env) / ("%s-runs.json" % arm)
 
 
-def arm_lock_file(name, env=None):
-    """``run-arm.lock`` in experiment ``name``'s private twin: the ``flock``
-    that keeps two ``rig run-arm`` of one experiment from running at once (#41)."""
-    return private_experiment_dir(name, env) / "run-arm.lock"
+def arm_lock_file(env=None):
+    """``run-arm.lock`` in the private ``experiments/`` folder: the ``flock``
+    that keeps two ``rig run-arm`` (of any experiments) from running at once,
+    so ``rule.MAX_PARALLEL_RUNS`` is the rig's limit (#41)."""
+    return private_experiments_dir(env) / "run-arm.lock"
 
 
 def public_experiments_dir(repo_root):

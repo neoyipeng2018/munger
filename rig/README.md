@@ -922,8 +922,10 @@ resume).
   `## Parameters` YAML-subset block (`experiment.parse_freeze`; #45 owns the
   rest of that block), for both arms. A FREEZE without that block, or a
   frozen n below PREREG's, is refused. The cases are the first n IDs of
-  `cases/SET` (file order) at `MUNGER_CASES_REF`, whose case-set version
-  must be PREREG's.
+  `cases/SET` **in sorted order** at `MUNGER_CASES_REF`, whose case-set
+  version must be PREREG's. Not file order: the version hashes the sorted
+  IDs, so a reordered SET keeps its version, and both arms must still run
+  the same cases.
 - **Harness.** The baseline runs on the ledger's `baseline_commit`. The
   treatment runs on the experiment branch's tip, **pinned once**: the first
   treatment run fixes it, and a resumed arm keeps the commit its earlier
@@ -944,12 +946,13 @@ resume).
   given up (and stops the arm: it needs a person). Lines that are not one
   chain are a refusal.
 - **Stopping.** A refusal part-way, an exhausted slot, a crash or SIGINT /
-  SIGTERM (the first one; a second gets the default handling) stops new
-  slots from starting; the runs in flight finish and are recorded.
+  SIGTERM stops new slots from starting; the runs in flight finish and are
+  recorded. A second signal does the same (dying would leave their `claude`,
+  in its own session, running uncollected); only SIGKILL stops at once.
 - **Refused before anything runs** (exit 1, `refused: ...`): another
-  `run-arm` of the same experiment running (an `flock` on
+  `run-arm` running, of any experiment (one `flock` on
   `paths.arm_lock_file`, held for the whole arm, so no slot is run by two
-  processes); a lock missing or not matching; the FREEZE problems above; a
+  processes and `MAX_PARALLEL_RUNS` holds across experiments); a lock missing or not matching; the FREEZE problems above; a
   different case set or fewer than n cases; treatment runs on more than one
   commit; and a **treatment while the baseline is incomplete**: any baseline
   slot (n cases x runs) whose chain does not end in a valid run (unrun,

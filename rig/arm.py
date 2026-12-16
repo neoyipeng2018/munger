@@ -7,8 +7,10 @@
 the frozen n in its ``## Parameters`` block (``experiment.parse_freeze``), for
 both arms: n may only grow at the power re-check, so a frozen n below
 PREREG's is refused, and a baseline re-run after FREEZE fills the added
-cases' slots. The arm's cases are the first ``n`` IDs of ``cases/SET`` (file
-order) at ``MUNGER_CASES_REF``, whose case-set version must be PREREG's.
+cases' slots. The arm's cases are the first ``n`` IDs of ``cases/SET`` in
+sorted order (not file order: ``case_set_version`` hashes the sorted IDs, so
+a reordered SET keeps its version, and both arms must still pick the same
+cases) at ``MUNGER_CASES_REF``, whose case-set version must be PREREG's.
 
 **The harness.** The baseline runs on the ledger's ``baseline_commit``
 (``main`` at the PREREG lock). The treatment runs on the experiment branch's
@@ -39,9 +41,10 @@ more slots; the slots in flight finish and are recorded. ``run-arm`` exits 1
 and running it again resumes.
 
 **Refusals before anything runs**: a bad experiment name; another
-``run-arm`` of the same experiment running (an ``flock`` on
+``run-arm`` running, of any experiment (one ``flock`` on
 ``paths.arm_lock_file``, held for the whole arm, so no slot is ever run by
-two processes); a lock not in force or not matching (``read_locked``);
+two processes and ``MAX_PARALLEL_RUNS`` holds across experiments); a lock
+not in force or not matching (``read_locked``);
 FREEZE without a valid ``## Parameters`` block or with a frozen n below
 PREREG's; a case set that differs from PREREG's or has fewer than ``n``
 cases; a treatment while any baseline slot lacks a valid run (unrun,
@@ -92,14 +95,15 @@ def _utc():
 # -- the plan ----------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _arm_locked(name, env):
-    path = paths.arm_lock_file(name, env)
+def _arm_locked(env):
+    path = paths.arm_lock_file(env)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path), "a") as fh:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ArmError("another rig run-arm of %s is already running (%s)" % (name, path))
+            raise ArmError("another rig run-arm is already running (%s): one arm at a time, "
+                           "so at most %d runs are in flight" % (path, rule.MAX_PARALLEL_RUNS))
         try:
             yield
         finally:
@@ -152,7 +156,8 @@ def _cases(prereg, n, env):
     if len(ids) < n:
         raise ArmError("cases/SET at %s lists %d cases; the arm needs n = %d"
                        % (ref, len(ids), n))
-    return ids[:n]
+    # Sorted, as case_set_version hashes them: the version pins this choice.
+    return sorted(ids)[:n]
 
 
 def _chain(lines, what):
@@ -337,7 +342,7 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
     run_kwargs = {"timeout": runner.RUN_TIMEOUT_SECONDS if timeout is None else timeout,
                   "stall_seconds": runner.STALL_SECONDS if stall_seconds is None else stall_seconds}
 
-    with _arm_locked(name, env):
+    with _arm_locked(env):
         p = plan(name, arm, repo, env, out=out)
         state = {s: {"status": "pending", "run_id": None, "attempts": [], "error": None}
                  for s in p["schedule"]}
@@ -423,17 +428,19 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
 # -- CLI ---------------------------------------------------------------------------
 
 def run(args):
-    # The first SIGINT or SIGTERM stops the arm gracefully: no new slot
-    # starts, the runs in flight finish and are recorded (their claude is in
-    # its own session, so a terminal's Ctrl-C does not reach it). A second
-    # one gets the default handling.
+    # A SIGINT or SIGTERM stops the arm gracefully: no new slot starts, the
+    # runs in flight finish and are recorded (their claude is in its own
+    # session, so a terminal's Ctrl-C does not reach it). Later ones do the
+    # same: dying here would leave those claude processes running, spending
+    # and never collected or indexed. Only SIGKILL stops the rig at once.
     stop = threading.Event()
     previous = {}
 
     def handler(signum, frame):
+        if stop.is_set():  # os.write: print here could re-enter a print in progress
+            with contextlib.suppress(OSError):
+                os.write(2, b"rig run-arm: still waiting for the runs in flight to finish\n")
         stop.set()
-        for sig, old in previous.items():
-            signal.signal(sig, old)
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         previous[sig] = signal.signal(sig, handler)

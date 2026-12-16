@@ -2,7 +2,7 @@
 
 An arm is ``n`` cases x ``runs_per_case`` slots, read from the locked
 PREREG.md (and, once FREEZE.md is locked, the frozen ``n`` from its
-``## Parameters`` block). The cases are the first ``n`` IDs of ``cases/SET``.
+``## Parameters`` block). The cases are the first ``n`` IDs of ``cases/SET``, sorted.
 Round ``k`` (run number ``k`` of every case) finishes before round ``k+1``
 starts; up to ``rule.MAX_PARALLEL_RUNS`` (3) runs are in flight at once. Each
 slot is filled by ``rerun.run_slot`` (discarded runs are re-run), and a
@@ -118,7 +118,7 @@ class Baseline(ArmWorld):
         self.experiment(cases=4, runs=2)
         self.install(stall=1)  # each run takes a second, so runs overlap
         res = self.ok_arm("baseline")
-        cases = ["C01", "C02", "C03", "C04"]  # the first n of cases/SET (C05 is not used)
+        cases = ["C01", "C02", "C03", "C04"]  # the first n of cases/SET, sorted (not C05)
 
         recs = self.records()
         self.assertEqual(len(recs), 8)
@@ -279,6 +279,70 @@ class Resume(ArmWorld):
             out, err = first.communicate(timeout=120)
         self.assertEqual(first.returncode, 0, out + err)
         self.assertEqual(len(self.calls()), 1)
+
+
+    def signalled_twice(self, sig):
+        # An impatient second SIGINT, or a supervisor's second SIGTERM, must
+        # not kill the rig under its runs: their claude is in its own session
+        # and would go on running (and spending) uncollected and unindexed.
+        self.experiment(cases=4, runs=1)
+        self.install(stall=3)
+        proc = self.start_arm()
+        try:
+            self.wait_for_calls(3)
+            proc.send_signal(sig)
+            time.sleep(0.5)
+            proc.send_signal(sig)
+        finally:
+            out, err = proc.communicate(timeout=120)
+        self.assertEqual(proc.returncode, 1, out + err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(len(self.calls()), 3)
+        self.assertEqual(len(self.valid_slots("baseline")), 3, err)
+        self.assertEqual([s["status"] for s in self.run_list("baseline")["slots"]],
+                         ["valid"] * 3 + ["pending"])
+
+    def test_a_second_sigint_still_lets_the_runs_in_flight_finish(self):
+        self.signalled_twice(signal.SIGINT)
+
+    def test_a_second_sigterm_still_lets_the_runs_in_flight_finish(self):
+        self.signalled_twice(signal.SIGTERM)
+
+    def test_a_run_arm_of_another_experiment_is_refused_while_one_runs(self):
+        # MAX_PARALLEL_RUNS is the rig's limit, not one experiment's: two
+        # experiments' arms at once would have 6 runs in flight.
+        self.experiment(cases=1, runs=1)
+        self.install(stall=4)
+        first = self.start_arm()
+        try:
+            self.wait_for_calls(1)
+            res = self.rig("run-arm", "002-other", "baseline")
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("already running", res.stderr)
+        finally:
+            out, err = first.communicate(timeout=120)
+        self.assertEqual(first.returncode, 0, out + err)
+
+
+class CaseSet(ArmWorld):
+    def reorder_set(self, ids):
+        cases = self.world.cases_repo
+        (cases / "cases" / "SET").write_text("".join(i + "\n" for i in ids), encoding="utf-8")
+        self.git_in(cases, "commit", "-q", "-am", "reorder SET")
+
+    def test_both_arms_run_the_same_cases_when_set_order_changes_but_not_its_version(self):
+        # case_set_version hashes the sorted IDs, so reordering cases/SET
+        # keeps the version: the arm's cases must not depend on file order.
+        self.experiment(cases=4, runs=1)
+        self.ok_arm("baseline")
+        self.assertEqual(self.valid_slots("baseline"),
+                         self.slots(["C01", "C02", "C03", "C04"], 1))
+        self.reorder_set(["C05", "C04", "C03", "C02", "C01"])
+        res = self.rig("set-version")
+        self.assertEqual(res.stdout.strip(), self.csv, "the version is unchanged")
+        self.freeze(4)
+        self.ok_arm("treatment")
+        self.assertEqual(self.valid_slots("treatment"), self.valid_slots("baseline"))
 
 
 class Refusals(ArmWorld):
