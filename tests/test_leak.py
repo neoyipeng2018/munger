@@ -394,6 +394,123 @@ class DisguisedText(LeakBase):
         self.assertNotIn("Traceback", res.stderr)
 
 
+# A realistic generated RESULT.md: per-arm rates, outcome wording, per-case reading counts.
+REALISTIC_RESULT_MD = """# 001 read-before-stop: result
+
+<!-- generated:start -->
+## Outcome
+
+**Win.** Mean lift 11.0 points (90% interval 4.0 to 18.0), p = 0.03, n = 12 cases.
+Had the lift been under 5 points it would have been Not shown; no Regression was
+confirmed (Fisher p = 0.41 for the one flagged report).
+
+| Case | Baseline mean | Treatment mean | Difference |
+|---|---|---|---|
+| C01 | 0.70 | 0.90 | 0.20 |
+| C02 | 0.60 | 0.60 | 0.00 |
+
+C01 read 7 of 10 reports in the baseline and 9 of 10 in the treatment.
+C02's treatment runs passed the ceiling check.
+The tests pass and the pass rate held.
+
+## Diagnostics
+
+| Arm | Full-read rate | Mean line share | Verdict hit rate | Missing | Invalid |
+|---|---|---|---|---|---|
+| baseline | 0.40 | 0.80 | 0.50 | 0 | 1 |
+| treatment | 0.55 | 0.86 | 0.60 | 0 | 0 |
+
+Verdict hit rate 0.6 vs 0.5. The first pass over the dossier skipped position 3
+most often (length bucket 2-5k). Would a reader buy this? See the next step.
+<!-- generated:end -->
+
+## Interpretation
+
+The hook made the agent read more; a second pass is planned.
+"""
+
+
+class MarkdownVerdicts(LeakBase):
+    """Spec story 36: no per-case verdict in public text either."""
+
+    def test_a_realistic_result_file_passes(self):
+        self.assert_clean(REALISTIC_RESULT_MD)
+
+    def test_a_line_naming_an_opaque_case_and_a_verdict_is_refused(self):
+        self.assert_refused("Intro.\n\nC01: the defensible call was buy.\n", "per_case_verdict",
+                            location="line 3")
+
+    def test_each_spelling_of_too_hard_is_a_verdict(self):
+        for word in ("too hard", "too_hard", "Too-Hard"):
+            with self.subTest(word=word):
+                self.assert_refused("For C02 the answer is %s.\n" % word, "per_case_verdict")
+
+    def test_a_line_naming_a_case_by_its_company_is_refused(self):
+        company = self.world.cases["C02"].company
+        self.assert_refused("Most runs on %s said pass.\n" % company, "per_case_verdict")
+
+    def test_a_table_row_with_a_case_and_a_verdict_is_refused(self):
+        table = "| Case | Runs | Verdict |\n|---|---|---|\n| C01 | 5 | pass |\n"
+        self.assert_refused(table, "per_case_verdict", location="line 3")
+
+    def test_a_case_and_verdict_table_is_refused_without_a_case_id_in_the_row(self):
+        table = ("| ID | Verdict |\n|:--|:--|\n| first | 0.5 |\n| second | Too hard |\n")
+        self.assert_refused(table, "per_case_verdict", location="line 4")
+
+    def test_a_json_string_naming_a_case_and_a_verdict_is_refused(self):
+        doc = dict(CLEAN_JSON, outcome="Win; C01 was a buy")
+        self.assert_refused(json.dumps(doc), "per_case_verdict", ".json", location="$.outcome")
+
+    def test_a_verdict_word_without_a_case_is_fine(self):
+        self.assert_clean("The tests pass; a buy-side reader would agree. Too hard to say.\n")
+
+
+class OldDossierVersions(unittest.TestCase):
+    def setUp(self):
+        self._tmp = support.TempDir()
+        self.tmp = self._tmp.__enter__()
+        self.addCleanup(self._tmp.__exit__, None, None, None)
+        self.world = support.make_world(self.tmp)
+        self.env = self.world.env
+        self.draft = self.tmp / "draft.md"
+        self.draft.write_text(CLEAN_MD, encoding="utf-8")
+        self.out = self.tmp / "public.md"
+
+    def publish(self):
+        return support.run_rig(["leak-check", str(self.draft), "--out", str(self.out)], self.env)
+
+    def old_version_tree(self, paragraph):
+        """The tree of ``cases/C01`` in a commit off ``main`` whose first report
+        also holds ``paragraph``: a dossier version a run saw before a revision."""
+        repo, env = self.world.cases_repo, self.env
+        support.git(repo, "checkout", "-q", "-b", "older", env=env)
+        report = sorted((repo / "cases" / "C01" / "documents").iterdir())[0]
+        text = report.read_text(encoding="utf-8")
+        report.write_text(paragraph + "\n\n" + text, encoding="utf-8")
+        support.git(repo, "commit", "-q", "-am", "older", env=env)
+        tree = support.git(repo, "rev-parse", "HEAD:cases/C01", env=env)
+        support.git(repo, "checkout", "-q", "-", env=env)
+        return tree
+
+    def test_a_dossier_version_a_run_saw_is_shingled(self):
+        paragraph = ("The tannery lease was quietly extended by the founder's cousin "
+                     "on terms nobody disclosed.")
+        tree = self.old_version_tree(paragraph)
+        write_record(self.world, "r20260101T000000Z-0000000f", [], case_tree=tree)
+        self.draft.write_text("Seen: " + paragraph + "\n", encoding="utf-8")
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("dossier_shingle", res.stderr)
+
+    def test_a_run_record_naming_an_unknown_case_tree_refuses(self):
+        write_record(self.world, "r20260101T000000Z-00000010", [], case_tree="0" * 40)
+        res = self.publish()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("rig leak-check: cannot check", res.stderr)
+        self.assertFalse(self.out.exists())
+
+
+
 class FailsClosed(unittest.TestCase):
     def setUp(self):
         self._tmp = support.TempDir()

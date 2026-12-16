@@ -21,7 +21,9 @@ if a case in ``cases/SET`` has no key, or if ``runs/`` is missing):
   case's ``company`` from its ``case.yaml``;
 * ``dossier_shingle``: any run of ``SHINGLE_WORDS`` (8) consecutive words of
   any report: every case directory under ``cases/`` at ``MUNGER_CASES_REF``
-  (keyed or not) and every key's ``case_tree``;
+  (keyed or not), every key's ``case_tree`` and every run record's
+  ``case_tree`` (the version that run saw; a tree the case repo lacks, or a
+  ``case_tree`` that is not a tree ID, is a :class:`LeakCheckError`);
 * ``key_notes``: any line of any ``keys/*.md`` file (notes of a key, or a
   notes file with no key), and any 8-word shingle of one. A line counts once
   its Markdown prefix (``#``, ``-``, ``>``, ``1.``) is dropped and it has at
@@ -54,6 +56,15 @@ undone (``%20``, ``\\_``, ``&amp;``); and each of those again with Markdown
 link targets and HTML tags dropped and a word hyphenated across a line break
 joined. Out of scope: deliberate disguise such as look-alike letters from
 another script (Cyrillic ``а``) or base64.
+
+**Per-case verdicts in text** (``per_case_verdict``, spec story 36): a line
+(a Markdown table row is one) that names a case (an opaque ``C01``-style ID,
+a case ID or a case's ``company``) and holds a verdict word (``buy``,
+``pass``, ``too hard`` / ``too_hard`` / ``too-hard``), matched on the words
+above; and any row holding a verdict word in a table whose header has a case
+or ID column and a verdict-like column (``verdict``, ``decision``,
+``recommendation``, ``call``). A verdict word on a line that names no case
+(``the tests pass``) is fine. This applies to every JSON string too.
 
 **Public JSON** (a file whose name ends ``.json``) is parsed, every string
 in it (keys included) is checked as above after JSON decoding (and all of
@@ -156,6 +167,11 @@ _BACKSLASH = re.compile(r"\\(.)")
 _MD_LINK_TARGET = re.compile(r"\]\([^()\s]*\)")
 _HTML_TAG = re.compile(r"<[^<>\n]{0,200}>")
 _HYPHEN_WRAP = re.compile(r"(\w)-[ \t]*\r?\n[ \t]*(\w+)")
+_OPAQUE_WORD = re.compile(r"c\d{2,}\Z")      # an opaque case ID as a folded word
+_TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_TABLE_RULE = re.compile(r"\A\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*\Z")
+_CASE_HEADER = frozenset({"case", "cases", "id", "company"})
+_VERDICT_HEADER = frozenset({"verdict", "verdicts", "decision", "recommendation", "call"})
 
 
 class LeakCheckError(Exception):
@@ -240,6 +256,7 @@ class Forbidden:
         self._seen = set()
         self.word_runs = {}    # first word -> [(rule, words)]: each string as its words
         self.shingles = {}     # rule -> set of normalised 8-word shingles
+        self.case_names = set()  # each case ID and company as its words
 
     def add(self, rule, s, alone=False):
         n = _norm(s)
@@ -302,6 +319,7 @@ def _add_case_tree(forbidden, case_id, tree, env):
             company = data.get("company") if isinstance(data, dict) else None
             if isinstance(company, str) and company.strip():
                 forbidden.add("case_name", company, alone=True)
+                forbidden.case_names.add(tuple(_words(company)))
 
 
 def _notes_lines(forbidden, text):
@@ -317,12 +335,14 @@ def _notes_lines(forbidden, text):
     forbidden.add_shingles("key_notes", text)
 
 
-def _run_messages(env):
-    """Every string ``message`` in every run record's ``activity``."""
+def _run_records(env):
+    """``(messages, trees)``: every string ``message`` in every run record's
+    ``activity``, and ``{case_tree: case_id}`` of every record (the dossier
+    version that run saw, which a later revision of the case may have changed)."""
     runs = paths.runs_dir(env)
     if not runs.is_dir():
         raise LeakCheckError("no runs directory %s, so no hook message can be checked" % runs)
-    out = []
+    out, trees = [], {}
     for run_dir in sorted(runs.iterdir()):
         if not run_dir.is_dir():
             continue
@@ -334,14 +354,21 @@ def _run_messages(env):
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise LeakCheckError("cannot read %s: %s" % (path, type(exc).__name__))
-        activity = record.get("activity") if isinstance(record, dict) else None
+        record = record if isinstance(record, dict) else {}
+        tree = record.get("case_tree")
+        if tree is not None:
+            if not (isinstance(tree, str) and _TREE_ID.match(tree)):
+                raise LeakCheckError("%s: case_tree is not a git tree ID, so the dossier its "
+                                     "run saw can't be checked" % path)
+            trees.setdefault(tree, str(record.get("case_id")))
+        activity = record.get("activity")
         if not isinstance(activity, list):
             activity = telemetry.parse(run_dir)[1]
         for entry in activity:
             message = entry.get("message") if isinstance(entry, dict) else None
             if isinstance(message, str) and message.strip():
                 out.append(message)
-    return out
+    return out, trees
 
 
 def load_forbidden(env=None):
@@ -379,7 +406,11 @@ def load_forbidden(env=None):
         if kind == "tree":
             trees.setdefault(sha, name)
     case_ids = set(loaded) | set(trees.values())
+    messages, run_trees = _run_records(env)
+    for tree, case_id in run_trees.items():
+        trees.setdefault(tree, case_id)
     for case_id in sorted(case_ids):
+        f.case_names.add(tuple(_words(case_id)))
         if not OPAQUE_CASE_RE.match(case_id):
             f.add("case_name", case_id, alone=True)
     for tree, case_id in sorted(trees.items()):
@@ -391,7 +422,7 @@ def load_forbidden(env=None):
         except (OSError, UnicodeDecodeError) as exc:
             raise LeakCheckError("cannot read %s: %s" % (notes, type(exc).__name__))
         _notes_lines(f, text)
-    for message in _run_messages(env):
+    for message in messages:
         if len(_norm(message)) >= MIN_TEXT_CHARS:
             f.add("hook_message", message)
         f.add_shingles("hook_message", message)
@@ -430,6 +461,55 @@ def _scan(text, forbidden, where):
                 if " ".join(w for w, _ in words[i:i + SHINGLE_WORDS]) in shingles:
                     found.append((rule, where(words[i][1])))
     return found
+
+
+def _has_verdict(words):
+    return any(w in ("buy", "pass") or (w == "too" and words[i + 1:i + 2] == ["hard"])
+               for i, w in enumerate(words))
+
+
+def _names_case(words, forbidden):
+    if any(_OPAQUE_WORD.match(w) for w in words):
+        return True
+    return any(tuple(words[i:i + len(name)]) == name
+               for name in forbidden.case_names if name
+               for i in range(len(words) - len(name) + 1))
+
+
+def _cells(line):
+    cells = line.strip().split("|")
+    if cells and not cells[0].strip():
+        cells = cells[1:]
+    if cells and not cells[-1].strip():
+        cells = cells[:-1]
+    return cells
+
+
+def _case_verdict_lines(text, forbidden):
+    """Line numbers of ``text`` that pair a case with a verdict (spec story 36): a
+    line (a table row is one) naming a case (an opaque ID, a case ID or a company)
+    that holds ``buy``, ``pass`` or ``too hard``; or any row holding a verdict
+    word of a table whose header has a case/ID column and a verdict-like column."""
+    found = []
+    for variant in _variants(text):
+        lines = variant.split("\n")
+        verdict_table = False
+        for n, line in enumerate(lines, 1):
+            words = _words(line)
+            is_rule = bool(_TABLE_RULE.match(line)) and "-" in line
+            if "|" not in line and not is_rule:
+                verdict_table = False
+            elif n < len(lines) and "|" in line and _TABLE_RULE.match(lines[n]) \
+                    and "-" in lines[n]:
+                heads = [set(_words(c)) for c in _cells(line)]
+                verdict_table = (any(h & _CASE_HEADER for h in heads)
+                                 and any(h & _VERDICT_HEADER for h in heads))
+            elif verdict_table and not is_rule and _has_verdict(words):
+                found.append(n)
+                continue
+            if _has_verdict(words) and _names_case(words, forbidden):
+                found.append(n)
+    return sorted(set(found))
 
 
 class _Pairs(list):
@@ -482,6 +562,8 @@ def _walk(node, path, forbidden, found, per_case=False, parent_key=None):
                   per_case or parent_key in CASE_MAP_KEYS, None)
     elif isinstance(node, str):
         found.extend(_scan(node, forbidden, lambda _n: path))
+        if _case_verdict_lines(node, forbidden):
+            found.append(("per_case_verdict", path))
         if per_case and "_".join(_words(node)) in keys.VERDICTS:
             found.append(("per_case_verdict", path))
 
@@ -522,6 +604,9 @@ def check_text(text, forbidden, is_json=False):
                          if rule not in rules)
     else:
         found = _scan(text, forbidden, lambda n: "line %d" % n)
+        found.extend(("per_case_verdict", "line %d" % n)
+                     for n in _case_verdict_lines(text, forbidden))
+        found.sort(key=lambda f: int(f[1].split()[1]))
     out, seen = [], set()
     for rule, loc in found:
         if (rule, loc) not in seen:

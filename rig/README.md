@@ -990,10 +990,11 @@ Full rules in the module docstring.
   tree, notes file or run record, a missing `runs/`, or a run directory
   without `record.json` is a `LeakCheckError`): every key's sensors and
   every report's last line (`sensor`) and `secret_strings`
-  (`secret_string`); every report file name and its stem (`report_name`); non-opaque case IDs and each case's
-  `company` (`case_name`); any 8-word shingle of any report of any case
-  under `cases/` at `MUNGER_CASES_REF` or at a key's `case_tree`
-  (`dossier_shingle`); any line (16+ characters, 3+ words, Markdown prefix
+  (`secret_string`); every report file name and its stem (`report_name`);
+  non-opaque case IDs and each case's `company` (`case_name`); any 8-word
+  shingle of any report of any case under `cases/` at `MUNGER_CASES_REF`, at
+  a key's `case_tree` or at a run record's `case_tree` (the version the run
+  saw) (`dossier_shingle`); any line (16+ characters, 3+ words, Markdown prefix
   dropped) or 8-word shingle of any `keys/*.md` (any case of `.md`), keyed or
   not (`key_notes`);
   and the `message` of every `activity` entry of every run record, whatever
@@ -1010,6 +1011,11 @@ Full rules in the module docstring.
   joined. JSON strings are checked after decoding, each and all joined.
   Deliberate disguise (look-alike letters from another script, base64) is
   out of scope.
+- **Per-case verdicts in text** (`per_case_verdict`, spec story 36): a line
+  or table row naming a case (opaque ID, case ID or `company`) that holds
+  `buy`, `pass` or `too hard`; or a verdict word in any row of a table whose
+  header has a case/ID column and a verdict-like column. Verdict words on
+  lines naming no case are fine. JSON strings are checked the same way.
 - **Public JSON** (`.json`): keys only from `leak.PUBLIC_JSON_KEYS` or data
   keys (opaque case IDs, positions `"1"`..`"10"`, `leak.LENGTH_BUCKETS`
   `<2k`, `2-5k`, `5-10k`); no `VERDICT_SET_KEYS` field; no verdict key or
