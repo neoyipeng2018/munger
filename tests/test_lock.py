@@ -267,6 +267,29 @@ class LockPrereg(LockWorld):
         self.refused(self.lock(), "ledger")
         self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{not json")
 
+    def test_ledger_that_is_not_utf8_is_refused_not_overwritten(self):
+        self.world.private.mkdir(parents=True, exist_ok=True)
+        self.ledger.write_bytes(b"\xff\xfe{")
+        self.init()
+        res = self.lock()
+        self.refused(res, "ledger")
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertEqual(self.ledger.read_bytes(), b"\xff\xfe{")
+
+    def test_prereg_naming_another_baseline_is_refused(self):
+        # The baseline arm runs on main; a PREREG that names another baseline
+        # would lock a plan the rig doesn't run.
+        self.init()
+        self.commit_file(PREREG, self.edit_prereg("baseline: main\n", "baseline: %s\n" % BRANCH))
+        self.refused(self.lock(), "baseline")
+        self.assertFalse(self.ledger.exists())
+
+    def test_missing_repo_is_refused(self):
+        res = support.run_rig(["lock", "prereg", EXP, "--repo", str(self.tmp / "missing")],
+                              self.env)
+        self.refused(res, "git repository")
+        self.assertNotIn("Traceback", res.stderr)
+
     def test_bad_experiment_name_is_refused(self):
         self.init()
         self.refused(self.lock("prereg", "../001-read-before-stop"), "experiment")
@@ -415,6 +438,20 @@ class RunGate(LockWorld):
         self.ok_lock()
         self.ledger.write_text("[]", encoding="utf-8")
         self.refused_run("baseline", "ledger")
+
+    def test_ledger_that_is_not_utf8_refuses_experiment_runs(self):
+        self.init()
+        self.ok_lock()
+        self.ledger.write_bytes(b"\xff\xfe{")
+        self.refused_run("baseline", "ledger")
+
+    def test_arm_without_an_experiment_is_refused(self):
+        # A run labelled baseline or treatment must not skip the gate.
+        from rig import runner
+        with self.assertRaises(runner.RunError) as cm:
+            runner.run("C01", "main", repo=str(self.repo), env=self.env, arm="baseline")
+        self.assertIn("experiment", str(cm.exception))
+        self.assertEqual(support.fake_claude_calls(self.record), [], "claude must not run")
 
 
 if __name__ == "__main__":

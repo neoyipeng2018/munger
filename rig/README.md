@@ -525,7 +525,8 @@ nothing.
   the working copy (nothing pushed later changed it). No `origin`, or a
   branch never pushed, is a refusal.
 - **Complete (PREREG).** `experiment.parse_prereg` must read `## Parameters`,
-  whose `experiment` and `branch` must be this experiment's, and neither
+  whose `experiment` and `branch` must be this experiment's and `baseline`
+  must be `main`, and neither
   `case_set_version` nor the `## Run line` section may still hold
   `rule.PENDING_MARK`. The rest of the file is not searched for it.
 - **Order (FREEZE).** FREEZE needs the PREREG lock first.
@@ -540,7 +541,8 @@ nothing.
   refused: a lock can't change.
 - **Run gate** (`lock.run_lock_hashes`, called by `runner.run` before the
   export). `experiment=None` (`rig run`, shakedown, selftest) is not gated
-  and stamps both hashes `null`. Otherwise `arm` must be `baseline` or
+  and stamps both hashes `null`; an `arm` without an experiment is refused.
+  Otherwise `arm` must be `baseline` or
   `treatment`. A lock is in force when the ledger holds it, and then the
   sha256 of the file in the public repo's **working copy** must equal it. A
   baseline needs PREREG in force; a treatment needs PREREG and FREEZE. The

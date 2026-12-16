@@ -12,7 +12,8 @@ repo (or with ``--repo``), lock ``experiments/<exp>/PREREG.md`` or
    ``origin/<branch>`` (**pushed**), and the file at ``origin/<branch>`` must
    equal it too (nothing later on the remote changed it);
 4. PREREG only: ``experiment.parse_prereg`` reads ``## Parameters``, whose
-   ``experiment`` and ``branch`` must name this experiment, and neither
+   ``experiment`` and ``branch`` must name this experiment and ``baseline``
+   must be ``main`` (``experiment.BASELINE_BRANCH``), and neither
    ``case_set_version`` nor the ``## Run line`` section may still be
    ``rule.PENDING_MARK``. Only those fields are checked: free text may say
    "PENDING". FREEZE only: the PREREG lock must exist;
@@ -24,7 +25,8 @@ repo (or with ``--repo``), lock ``experiments/<exp>/PREREG.md`` or
 
 ``run_lock_hashes(experiment, arm, repo, env)`` is the runner's gate (#20
 stories 4-6). With ``experiment=None`` (``rig run``, shakedown, selftest)
-nothing is gated and both hashes are ``None``. Otherwise ``arm`` must be
+nothing is gated and both hashes are ``None`` (an ``arm`` without an
+experiment is refused: it would skip the gate). Otherwise ``arm`` must be
 ``baseline`` or ``treatment``; a lock is **in force** when the ledger holds
 it, and then the working-copy file's sha256 must match it. A baseline needs
 the PREREG lock; a treatment needs PREREG and FREEZE. The result,
@@ -120,6 +122,8 @@ def read_ledger(env=None):
         return {"schema": LEDGER_SCHEMA, "experiments": {}}
     except OSError as exc:
         raise LockError("cannot read the ledger %s: %s" % (path, exc))
+    except UnicodeDecodeError as exc:
+        raise LockError("the ledger %s is not UTF-8: %s" % (path, exc))
     try:
         data = json.loads(text)
     except ValueError as exc:
@@ -190,6 +194,9 @@ def check_prereg_complete(text, experiment, branch):
     if params["branch"] != branch:
         raise LockError("PREREG.md names branch %s; experiment %s runs on %s"
                         % (params["branch"], experiment, branch))
+    if params["baseline"] != exp_mod.BASELINE_BRANCH:
+        raise LockError("PREREG.md names baseline %s; the baseline arm runs on %s"
+                        % (params["baseline"], exp_mod.BASELINE_BRANCH))
     if params["case_set_version"] is None:
         raise LockError("PREREG.md case_set_version is still %s: fill it in (rig set-version), "
                         "commit and push" % rule.PENDING_MARK)
@@ -214,7 +221,10 @@ def lock(kind, experiment, repo=None, env=None):
         raise LockError("experiment must be NNN-<slug>, got %r" % experiment)
     git_env = dict(os.environ if env is None else env)
     cwd = os.getcwd() if repo is None else str(repo)
-    code, root, _ = _git(cwd, ["rev-parse", "--show-toplevel"], git_env)
+    try:
+        code, root, _ = _git(cwd, ["rev-parse", "--show-toplevel"], git_env)
+    except OSError:  # no such folder
+        code = 1
     if code != 0:
         raise LockError("not inside a git repository: run rig lock in the public repo or pass --repo")
     branch = exp_mod.expected_branch(experiment)
@@ -297,6 +307,9 @@ def lock(kind, experiment, repo=None, env=None):
 def run_lock_hashes(experiment, arm, repo, env=None):
     """The record's ``lock_hashes`` for a run, or LockError if it must not run."""
     if experiment is None:
+        if arm is not None:
+            raise LockError("arm %r needs an experiment: an arm's runs are gated by its locks"
+                            % (arm,))
         return {"prereg_sha256": None, "freeze_sha256": None}
     _check_experiment(experiment)
     if arm not in ARMS:
