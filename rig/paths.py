@@ -179,5 +179,32 @@ def cases_dir(env=None):
     return cases_repo(env) / "cases"
 
 
+def case_dir(case_id, env=None):
+    """``cases/<case_id>/``: ``case.yaml``, ``TASK.md``, ``documents/``."""
+    return cases_dir(env) / case_id
+
+
+def case_yaml_file(case_id, env=None):
+    return case_dir(case_id, env) / "case.yaml"
+
+
+def task_file(case_id, env=None):
+    return case_dir(case_id, env) / "TASK.md"
+
+
+def task_template_file(env=None):
+    return cases_dir(env) / "TASK_TEMPLATE.md"
+
+
+def case_set_file(env=None):
+    """``cases/SET``: the ordered case IDs of the case set."""
+    return cases_dir(env) / "SET"
+
+
+def cases_repo_path(path, env=None):
+    """``path`` (inside the case repo) as the POSIX path git uses for it at a ref."""
+    return Path(path).relative_to(cases_repo(env)).as_posix()
+
+
 def claude_projects_dir(env=None):
     return claude_home(env) / "projects"

@@ -40,6 +40,17 @@ Import it first in every test module (it puts the repo root on `sys.path`).
 - `base_env(home)`, `run_rig(args, env)`, `run_report(args, env)`,
   `TempDir()`, `assert_not_real(path)`, `read_jsonl(path, export=None)`.
 
+## `fixtures/cases/` and `fixtures/render/`
+
+- `cases/TASK_TEMPLATE.md` is #7's final task template, the only copy in
+  this repo. `support.TASK_TEMPLATE` reads it, and `make_world` commits it as
+  the case repo's `cases/TASK_TEMPLATE.md`; each synthetic `TASK.md` is
+  committed as a fresh render of it, so `rig render <id> --check` passes on a
+  new world.
+- `render/C01_TASK.md` is the expected render for `SyntheticCase("C01")`;
+  `render/R01_TASK.md` for a case dated `2014-07-03` (see `test_cases.py`).
+  Both are hand-checked, so they anchor the renderer independently of it.
+
 ## `fixtures/transcripts/`
 
 Hand-written transcripts of synthetic case `C01` (`SyntheticCase("C01")`),

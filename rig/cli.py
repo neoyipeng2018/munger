@@ -13,16 +13,14 @@ import argparse
 import json
 import sys
 
-from rig import experiment, paths, version
+from rig import cases, caseset, experiment, paths, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
-# Implemented: init (#39, rig/experiment.py).
+# Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py).
 STUBS = (
-    ("render", "render a case's TASK.md from case.yaml and the template", "#23"),
     ("check", "run the case check script on a case", "#24"),
-    ("set-version", "print the case-set version for cases/SET", "#23"),
     ("key", "validate answer keys (key check <case>)", "#22"),
     ("export", "build a per-run export for a case at a commit", "#25"),
     ("run", "run one case on a branch with the run line", "#26"),
@@ -48,6 +46,34 @@ def cmd_paths(args):
     return 0
 
 
+def cmd_render(args):
+    """Render cases/<case>/TASK.md, or with --check compare it with a fresh render."""
+    try:
+        if args.check:
+            problems = cases.check(args.case)
+            for problem in problems:
+                print("rig render --check: %s" % problem.rstrip("\n"), file=sys.stderr)
+            if problems:
+                return 1
+            print("%s: TASK.md matches a fresh render" % args.case)
+            return 0
+        print(cases.render(args.case))
+    except cases.CaseError as exc:
+        print("rig render: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_set_version(args):
+    """Print the case-set version (sha256 over the IDs in cases/SET and their trees)."""
+    try:
+        print(caseset.set_version())
+    except caseset.CaseError as exc:
+        print("rig set-version: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -61,6 +87,14 @@ def build_parser():
         p = sub.add_parser(name, help="%s [not implemented: %s]" % (help_text, ticket))
         p.add_argument("args", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
         p.set_defaults(func=not_implemented(name, ticket))
+    p = sub.add_parser("render", help="render a case's TASK.md from case.yaml and the template")
+    p.add_argument("case", help="case ID (cases/<case>/)")
+    p.add_argument("--check", action="store_true",
+                   help="write nothing; exit 1 if TASK.md (at MUNGER_CASES_REF or in the "
+                        "working copy) differs from a fresh render")
+    p.set_defaults(func=cmd_render)
+    p = sub.add_parser("set-version", help="print the case-set version for cases/SET at MUNGER_CASES_REF")
+    p.set_defaults(func=cmd_set_version)
     p = sub.add_parser("init", help="start an experiment and write its PREREG skeleton")
     experiment.configure(p)
     p.set_defaults(func=experiment.run)

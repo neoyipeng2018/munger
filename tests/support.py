@@ -10,7 +10,9 @@
   ``/private/tmp/mr``.
 * :func:`run_rig` / :func:`run_report`: drive the public entry points as
   subprocesses.
-* Fixture locations: ``FIXTURES``, ``STREAM_JSON``, ``SESSION_JSONL``.
+* Fixture locations: ``FIXTURES``, ``STREAM_JSON``, ``SESSION_JSONL``;
+  ``TASK_TEMPLATE`` is #7's final template, read from
+  ``fixtures/cases/TASK_TEMPLATE.md`` (its only copy).
 
 All case content made here is synthetic and obviously fake.
 """
@@ -28,6 +30,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from rig import paths  # noqa: E402
+from rig.cases import render_task  # noqa: E402
 from rig.yaml_subset import dumps  # noqa: E402
 
 TESTS = REPO_ROOT / "tests"
@@ -151,11 +154,10 @@ _SENSORS = (
     "Example Brokers' research desk & sales, note {cid}#{n}",
 )
 
-TASK_TEMPLATE = (
-    "Placeholder template for tests (the real one lands with #23).\n"
-    "Company: {company}. As of: {as_of}. Price: {price} {currency}. "
-    "Shares in issue: {shares_in_issue}.\n"
-)
+# #7's final task template. It lives in one place, the fixture file, and the
+# synthetic case repo commits it as ``cases/TASK_TEMPLATE.md``.
+TASK_TEMPLATE_FILE = FIXTURES / "cases" / "TASK_TEMPLATE.md"
+TASK_TEMPLATE = TASK_TEMPLATE_FILE.read_text(encoding="utf-8")
 
 
 class SyntheticCase:
@@ -197,7 +199,8 @@ class SyntheticCase:
         base = "cases/%s/" % self.case_id
         out = {
             base + "case.yaml": dumps(self.case_yaml),
-            base + "TASK.md": TASK_TEMPLATE.format(**self.case_yaml),
+            # Committed as a fresh render, so `rig render <id> --check` passes.
+            base + "TASK.md": render_task(TASK_TEMPLATE, self.case_yaml),
         }
         for name, text, _ in self.reports:
             out[base + "documents/" + name] = text

@@ -37,7 +37,7 @@ class RunnerVersion(unittest.TestCase):
     def test_covers_exporter_runner_run_line_and_validity(self):
         self.assertEqual(
             sorted(RUNNER_FILES),
-            ["rig/export.py", "rig/keys.py", "rig/paths.py", "rig/runline.py", "rig/runner.py",
+            ["rig/caseset.py", "rig/export.py", "rig/keys.py", "rig/paths.py", "rig/runline.py", "rig/runner.py",
              "rig/validity.py", "rig/yaml_subset.py"],
         )
 
@@ -70,7 +70,11 @@ class RunnerVersion(unittest.TestCase):
 
     def test_changes_when_a_runner_file_is_renamed_content_unchanged(self):
         # Content alone is not enough: moving bytes between files must count.
-        a, b = sorted(RUNNER_FILES)[:2]
+        # Two runner files the CLI doesn't import at startup, so swapping them
+        # can't break `rig runner-version` itself.
+        a, b = "rig/export.py", "rig/runner.py"
+        self.assertIn(a, RUNNER_FILES)
+        self.assertIn(b, RUNNER_FILES)
         before = self.version()
         text_a = (self.copy / a).read_text(encoding="utf-8")
         text_b = (self.copy / b).read_text(encoding="utf-8")
@@ -86,6 +90,15 @@ class RunnerVersion(unittest.TestCase):
         (self.copy / "rig" / "README.md").write_text("changed\n", encoding="utf-8")
         (self.copy / "rig" / "scorer.py").write_text("# a new, non-runner module\n", encoding="utf-8")
         self.assertEqual(self.version(), before)
+
+    def test_case_set_code_is_in_but_the_task_md_renderer_is_out(self):
+        # The run path needs the tree hash and set version (rig/caseset.py);
+        # it never renders TASK.md (rig/cases.py), so renderer edits keep baselines.
+        before = self.version()
+        self.append("rig/cases.py")
+        self.assertEqual(self.version(), before)
+        self.append("rig/caseset.py")
+        self.assertNotEqual(self.version(), before)
 
     def test_missing_runner_file_is_an_error_not_a_silent_skip(self):
         (self.copy / RUNNER_FILES[0]).unlink()

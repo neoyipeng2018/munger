@@ -64,13 +64,51 @@ spelling them; it adds the repo path and the answer-key strings itself.
 executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
 `rig/runline.py` (run-line constants), `rig/validity.py` (validity), and the
 modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
-reader) and `rig/keys.py` (answer-key loader, #22). CRLF is normalised to LF
+reader), `rig/keys.py` (answer-key loader, #22) and `rig/caseset.py` (case
+tree hash and case-set version, #23: the runner records both, and the key
+loader checks `case_tree` with `case_tree_hash`). CRLF is normalised to LF
 before hashing, so line-ending settings can't change it. It is computed
 (`rig/version.py`, `python3 -m rig runner-version`), never bumped by hand.
-Baseline reuse keys on it. The reporter, scorer, case tools, docs and tests
-are not in it. **Any rig module the run path imports must be in
+Baseline reuse keys on it. The reporter, scorer, the `TASK.md` renderer
+(`rig/cases.py`), docs and tests are not in it: the run path never renders,
+and the rendered `TASK.md` is covered by the case tree hash. **Any rig module the run path imports must be in
 `RUNNER_FILES`**; a ticket that adds such an import adds the file there
 (which itself changes the version).
+
+## Case tools
+
+#23. Two modules:
+
+- `rig/caseset.py` (a `RUNNER_FILES` module): `resolve_ref(env=None)`,
+  `case_tree_hash(case_id, env=None, commit=None)`,
+  `set_ids(env=None, commit=None)`, `set_version(env=None, commit=None)`,
+  `read_at`, `check_case_id`, `CaseError`. Without `commit=` each call
+  resolves `MUNGER_CASES_REF` afresh, so a ref that moves between calls gives
+  answers from different commits. The exporter and the run record (#25,
+  #27) call `resolve_ref()` once and pass that full SHA as `commit=` to every
+  call, so the export, the tree hash and the set version agree. `commit=`
+  must be a full commit SHA in the case repo.
+- `rig/cases.py` (not in `RUNNER_FILES`): `parse_case_yaml`, `render_task`,
+  `render`, `check`; its `CaseError` is `caseset.CaseError`.
+
+- `case.yaml` has exactly `company`, `currency` (non-empty strings), `as_of`
+  (ISO `YYYY-MM-DD`), `price` (a **quoted** string such as `'82.50'` or
+  `'1,250.00'`, inserted verbatim) and `shares_in_issue` (a positive integer).
+- `python3 -m rig render <case>` renders `cases/<case>/TASK.md` in the
+  working copy from `case.yaml` and `cases/TASK_TEMPLATE.md` and prints its
+  path. Dates read `3 July 2014`; shares in issue get comma thousands
+  separators. Each `{placeholder}` is filled in one pass; an unknown one is
+  an error.
+- `python3 -m rig render <case> --check` writes nothing and exits 1 if
+  `TASK.md` differs from a fresh render, either at `MUNGER_CASES_REF` (what
+  gets exported) or in the working copy (an uncommitted hand edit).
+- The **case tree hash** is the git tree hash of `cases/<id>` at
+  `MUNGER_CASES_REF` (or `commit=`); the working copy is ignored.
+- `python3 -m rig set-version` prints the **case-set version**: the sha256 of
+  the sorted lines `<id> <tree>\n`, one per ID in `cases/SET`, everything
+  read at the one commit `MUNGER_CASES_REF` names. `SET` holds one case ID
+  per line; blank lines are ignored; a duplicate, a malformed ID or an ID
+  with no case directory is an error.
 
 ## Decision-rule constants
 
