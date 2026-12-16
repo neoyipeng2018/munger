@@ -166,6 +166,11 @@ def run_transcript_file(run_dir):
     return Path(run_dir) / "transcript.jsonl"
 
 
+def run_answer_file(run_dir):
+    """``answer.md`` (the agent's ``out/answer.md``, collected) in a run directory."""
+    return Path(run_dir) / "answer.md"
+
+
 def private_experiments_dir(env=None):
     return private_root(env) / EXPERIMENTS
 

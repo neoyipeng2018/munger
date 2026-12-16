@@ -211,7 +211,8 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   `MUNGER_PRIVATE`.
 - **Output.** JSON on stdout: `case_id`, `reports_read`, `reports_unread`
   (report file names in key order, never sensors), `read`, `total`,
-  `read_coverage`. Nothing is written to the run directory. Exit 1 (message
+  `read_coverage`, `verdict`, `verdict_hit` (below). Nothing is written to
+  the run directory. Exit 1 (message
   on stderr) for a missing run directory, transcript or case ID, a
   malformed transcript line, or a key that does not load.
 - **What a tool result is** (checked against real Claude Code 2.1.341
@@ -230,6 +231,18 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   shows, so such a `cat` does not count. #52 decides whether that should
   change; a test pins it. `tail -n 1` or a grep hitting the sensor line does
   count (the full-read diagnostic, #33, is what catches skimming).
+- **Verdict** (#32, `rig/verdict.py`, not a `RUNNER_FILES` module). Read
+  from the run directory's `answer.md` (`paths.run_answer_file`) by regex,
+  never the YAML reader: line 1 must be `---`, the block runs to the next
+  `---`, and its top-level `verdict` key gives `buy`, `pass` or `too_hard`.
+  `missing` = no answer file, no leading block or no `verdict` key;
+  `invalid` = any other value, or two `verdict` keys. Other keys are
+  ignored; the prose is never read. A BOM, CRLF, trailing spaces, quotes and
+  a ` # comment` are tolerated; upper case (`BUY`) is `invalid`.
+  `verdict_hit` is whether the verdict is in the key's
+  `defensible_verdicts`, or `null` when it is missing or invalid. API:
+  `parse_verdict(text)`, `read_verdict(path)`, `verdict_hit(verdict,
+  defensible)`.
 - **In-process API** (reporter, shakedown #36, diagnostics #32/#33):
   `score_run(run_dir, case_id=None, env=None)`,
   `score_transcript(events, key)`, `load_transcript(path)`,

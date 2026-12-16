@@ -43,7 +43,8 @@ Public API (for the reporter, shakedown #36, diagnostics #32/#33):
   its tool results with their tool and parent call.
 * :func:`score_transcript`: score parsed events against a loaded key.
 * :func:`score_run`: score a run directory (case ID from ``record.json`` or
-  given).
+  given), plus its ``answer.md`` verdict and defensible-verdict hit
+  (:mod:`rig.verdict`, #32).
 * :func:`case_score`: mean of run scores.
 
 Not a RUNNER_FILES module: the run path never imports it.
@@ -55,7 +56,7 @@ import sys
 from collections import namedtuple
 from pathlib import Path
 
-from rig import keys, paths
+from rig import keys, paths, verdict
 
 
 class ScoreError(Exception):
@@ -206,7 +207,10 @@ def score_run(run_dir, case_id=None, env=None):
     """Score the run in ``run_dir``: its ``transcript.jsonl`` against its case's key.
 
     The case ID comes from :func:`run_case_id`; the key from
-    ``keys.load_key(case_id, env)``. Returns :func:`score_transcript`'s dict.
+    ``keys.load_key(case_id, env)``. Returns :func:`score_transcript`'s dict
+    plus ``verdict`` (:func:`rig.verdict.read_verdict` of ``answer.md``;
+    ``missing`` if there is none) and ``verdict_hit`` (True/False, or None
+    when the verdict is missing or invalid; #32).
     Reads only; writes nothing. Raises :class:`ScoreError` (missing
     directory, transcript or case ID, malformed transcript, key that does
     not load).
@@ -222,7 +226,10 @@ def score_run(run_dir, case_id=None, env=None):
         key = keys.load_key(cid, env)
     except keys.AnswerKeyError as exc:
         raise ScoreError(str(exc))
-    return score_transcript(load_transcript(transcript), key)
+    result = score_transcript(load_transcript(transcript), key)
+    result["verdict"] = verdict.read_verdict(paths.run_answer_file(run_dir))
+    result["verdict_hit"] = verdict.verdict_hit(result["verdict"], key["defensible_verdicts"])
+    return result
 
 
 def case_score(run_scores):
