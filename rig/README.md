@@ -136,6 +136,14 @@ if there is any violation.
   run it before committing. `--ref` reads everything at `MUNGER_CASES_REF`
   (what an export carries). `TASK.md` is compared with a fresh render from
   `rig/cases.py`.
+  The working copy skips files git ignores and untracked `.DS_Store` files;
+  `--ref` sees everything committed.
+- **Share counts** are read from prose (`4,000,000 shares`, `4.0m shares`,
+  `Shares in issue: 4,000,000`) and from table rows labelled shares in issue
+  or outstanding. A row is checked in its latest-year column (by the header),
+  or its last numeric cell if the header has no years; earlier years may differ.
+- **Line endings.** Reports must be LF (`line_endings`); one trailing CR per
+  line is otherwise ignored, as `keys.sensor_line` does.
 - **Allowlist.** Reviewed exceptions live in the case folder at
   `cases/<case>/allow.tsv` (not exported, but part of the case tree hash).
   One per line: `<rule>\t<file or *>\t<regex on the offending line>`; `#`

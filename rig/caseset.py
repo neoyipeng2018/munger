@@ -94,7 +94,11 @@ def _pinned(commit, env):
 def _case_trees(commit, env):
     """``{case_id: tree}`` for every directory directly under ``cases/`` at ``commit``."""
     rel = paths.cases_repo_path(paths.cases_dir(env), env)
-    out = _git(["ls-tree", "-z", "--full-tree", commit, "--", rel + "/"], env).decode("utf-8")
+    raw = _git(["ls-tree", "-z", "--full-tree", commit, "--", rel + "/"], env)
+    try:
+        out = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CaseError("a path under %s at %s is not valid UTF-8 (%s)" % (rel, commit, exc))
     trees = {}
     for entry in filter(None, out.split("\0")):
         meta, path = entry.split("\t", 1)

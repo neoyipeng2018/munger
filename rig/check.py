@@ -30,6 +30,8 @@ Rules (the ``rule`` of each violation):
 ``as_of_range``        the as-of date is outside 2004-2019
 ``symlink``            a symlink anywhere in the case
 ``file_mode``          a file in the case whose mode is not 100644
+``line_endings``       a report with CRLF line endings (one trailing CR per line is
+                       otherwise ignored, as ``keys.sensor_line`` does, #73)
 =====================  ==================================================================
 
 **What is read.** By default the working copy of ``MUNGER_CASES``: authors
@@ -69,6 +71,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from collections import namedtuple
 
@@ -80,6 +83,8 @@ ALLOW_FILE = "allow.tsv"
 DOCUMENTS = "documents"
 FILE_MODE = "100644"
 SYMLINK_MODE = "120000"
+# Skipped in the working copy unless tracked (as is anything git ignores).
+JUNK_NAMES = (".DS_Store",)
 
 MAX_REPORT_WORDS = 10000
 MAX_REPORT_CHARS = 55000  # the Read tool silently truncates near 24k tokens (#10)
@@ -90,6 +95,7 @@ RULES = (
     "date_after_as_of", "banned_word", "sensor_not_unique", "sensor_pattern",
     "sensor_vocabulary", "content_after_sensor", "report_size", "dossier_size",
     "task_render", "share_count", "non_markdown", "as_of_range", "symlink", "file_mode",
+    "line_endings",
 )
 ALLOWABLE = ("date_after_as_of", "banned_word", "share_count")
 
@@ -128,6 +134,7 @@ _SHARE_UNITS = {"million": 10 ** 6, "mn": 10 ** 6, "m": 10 ** 6, "billion": 10 *
 
 def _month(name):
     return [m[:3] for m in MONTHS].index(name[:3]) + 1
+
 
 _BANNED_RES = [re.compile(b, re.I) for b in BANNED]
 _TASK_BANNED_RES = [re.compile(b, re.I) for b in TASK_BANNED]
@@ -173,7 +180,35 @@ class WorkingCopy:
                 else:
                     mode = "special"
                 out.append((mode, paths.cases_repo_path(full, self.env)))
-        return out
+        return self._without_junk(out)
+
+    def _git_paths(self, args, rels):
+        """Paths git prints (``-z``) for ``args``, fed ``rels`` on stdin; none if git can't say."""
+        try:
+            res = subprocess.run(["git"] + args, cwd=str(paths.cases_repo(self.env)),
+                                 input=b"".join(os.fsencode(r) + b"\0" for r in rels),
+                                 capture_output=True,
+                                 env=None if self.env is None else dict(self.env))
+        except OSError:
+            return set()
+        if res.returncode not in (0, 1):  # 1: nothing matched; anything else: not a repo, ...
+            return set()
+        return {os.fsdecode(p) for p in res.stdout.split(b"\0") if p}
+
+    def _without_junk(self, entries):
+        """``entries`` less what git ignores and untracked ``.DS_Store`` files.
+
+        A tracked file is never dropped: git never reports one as ignored.
+        """
+        if not entries:
+            return entries
+        rels = [rel for _, rel in entries]
+        drop = self._git_paths(["check-ignore", "-z", "--stdin"], rels)
+        junk = [rel for rel in rels if rel.rsplit("/", 1)[-1] in JUNK_NAMES]
+        if junk:
+            tracked = self._git_paths(["--literal-pathspecs", "ls-files", "-z", "--"] + junk, [])
+            drop |= set(junk) - tracked
+        return [(mode, rel) for mode, rel in entries if rel not in drop]
 
     def read(self, path):
         try:
@@ -230,11 +265,20 @@ def _text(data, where):
         raise CaseError("%s is not valid UTF-8 (%s)" % (where, exc))
 
 
-def _lines(text):
+def _raw_lines(text):
     """Lines of ``text``; a final newline ends the last line rather than starting one."""
     if text.endswith("\n"):
         text = text[:-1]
     return text.split("\n")
+
+
+def _lines(text):
+    """:func:`_raw_lines` less one trailing ``\\r`` each, as ``keys.sensor_line`` reads them (#73).
+
+    So a CRLF report's sensor is ``sensor``, not ``sensor\\r``; the CRLF itself
+    is the ``line_endings`` rule.
+    """
+    return [l[:-1] if l.endswith("\r") else l for l in _raw_lines(text)]
 
 
 # -- the allowlist -----------------------------------------------------------------------
@@ -429,6 +473,10 @@ class _Checker:
             self.add("report_size", rel, None, "%s characters > %s characters (the Read tool "
                      "silently truncates near 24k tokens)" % ("{:,}".format(chars),
                                                               "{:,}".format(MAX_REPORT_CHARS)))
+        crlf = [no for no, l in enumerate(_raw_lines(text), 1) if l.endswith("\r")]
+        if crlf:
+            self.add("line_endings", rel, crlf[0], "%d line(s) end in CRLF; reports use LF only"
+                     % len(crlf))
         as_of = datetime.date(*map(int, case["as_of"].split("-")))
         year_limit = as_of.year + (1 if as_of.month >= 4 else 0)  # 'year to March 2013' in May 2012
         shares = case["shares_in_issue"]
@@ -444,6 +492,10 @@ class _Checker:
                 if _share_count_differs(m, shares) and not self.allowed("share_count", rel, line):
                     self.add("share_count", rel, no, "%r != shares_in_issue %s"
                              % (m.group(0), "{:,}".format(shares)))
+        for no, line, found in _labelled_share_counts(_lines(text), shares):
+            if not self.allowed("share_count", rel, line):
+                self.add("share_count", rel, no, "%s != shares_in_issue %s"
+                         % (found, "{:,}".format(shares)))
 
     @staticmethod
     def _dates_after(line, as_of, year_limit):
@@ -618,6 +670,100 @@ def _share_count_differs(m, shares):
         return int(number) != shares
     scale = _SHARE_UNITS[unit.lower()]
     return abs(float(number) * scale - shares) > 0.006 * scale
+
+
+# A count labelled as shares in issue: a Markdown table row or "Shares in issue: 4,000,000".
+SHARE_LABEL_RE = re.compile(r"\bshares\s+(?:in\s+issue|outstanding)\b", re.I)
+NOT_IN_ISSUE_RE = re.compile(r"\b(?:weighted|average|diluted|treasury)\b", re.I)
+SHARE_PROSE_RE = re.compile(
+    r"\bshares\s+(?:in\s+issue|outstanding)\b(\s*\([^)]*\))?\s*"
+    r"(?::|=|\bwere\b|\bwas\b|\bof\b|\bis\b|\bare\b|\bstood\s+at\b|\btotall?ed\b)\s*"
+    r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*(million|mn|m|billion|bn)?\b", re.I)
+_CELL_NUMBER_RE = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*(million|mn|m|billion|bn)?", re.I)
+_SEPARATOR_CELL_RE = re.compile(r":?-+:?")
+_YEAR_IN_CELL_RE = re.compile(r"(?:19|20)[0-9]{2}")
+
+
+def _unit_of(label):
+    """The scale a table label or header names: (m), millions, (bn), (000s), thousands; else None."""
+    low = label.lower()
+    if re.search(r"\b(?:bn|billions?)\b", low):
+        return 10 ** 9
+    if re.search(r"\b(?:m|mn|millions?)\b", low):
+        return 10 ** 6
+    if re.search(r"(?<![0-9,.])'?000s?'?(?![0-9])|\bthousands?\b", low):
+        return 10 ** 3
+    return None
+
+
+def _count_differs(number, unit, scales, shares):
+    """Whether ``number`` (text) in ``unit`` (or else any of ``scales``) differs from ``shares``.
+
+    Scaled counts match to two decimals of their unit, as in :func:`_share_count_differs`.
+    """
+    value = float(number.replace(",", ""))
+    if unit is not None:
+        scales = [_SHARE_UNITS[unit.lower()]]
+    return all(abs(value * scale - shares) > (0 if scale == 1 else 0.006 * scale)
+               for scale in scales)
+
+
+def _cells(line):
+    return [c.strip().strip("*").strip() for c in line.strip().strip("|").split("|")]
+
+
+def _labelled_share_counts(lines, shares):
+    """``(line number, line, what was found)`` for each labelled share count that differs.
+
+    A Markdown table row whose label (first cell) names shares in issue or
+    outstanding (not weighted, average, diluted or treasury) is checked in
+    one column: the one whose header holds the latest year, or, if the
+    header has no years, the last numeric cell. Earlier years may differ
+    (buybacks, issues). The unit comes from the cell (``4.1m``), the label
+    (``(m)``, ``(000s)``, ``millions``) or the header's first cell (where a
+    raw count also passes, since that unit may be about money); a count with
+    no unit anywhere is compared as is. Prose of the form ``Shares in
+    issue: 4,000,000`` (or ``... were``, ``of``, ``stood at``) is checked too.
+    """
+    out = []
+    header = None
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("|"):
+            header = None
+            for m in SHARE_PROSE_RE.finditer(line):
+                if NOT_IN_ISSUE_RE.search(line[max(0, m.start() - 30):m.start()]):
+                    continue
+                scale = _unit_of(m.group(1) or "") or 1
+                if _count_differs(m.group(2), m.group(3), [scale], shares):
+                    out.append((i + 1, line, repr(m.group(0))))
+            continue
+        cells = _cells(line)
+        if all(_SEPARATOR_CELL_RE.fullmatch(c) for c in cells if c) and any(cells):
+            header = _cells(lines[i - 1]) if i and lines[i - 1].lstrip().startswith("|") else None
+            continue
+        label = cells[0]
+        if not SHARE_LABEL_RE.search(label) or NOT_IN_ISSUE_RE.search(label):
+            continue
+        numbers = [(j, _CELL_NUMBER_RE.fullmatch(c)) for j, c in enumerate(cells) if j]
+        numbers = [(j, m) for j, m in numbers if m]
+        if not numbers:
+            continue
+        years = {}
+        for j, _ in numbers:
+            found = _YEAR_IN_CELL_RE.findall(header[j]) if header and j < len(header) else []
+            if found:
+                years[j] = int(found[-1])
+        if years:
+            col = max(years, key=years.get)
+            m = dict(numbers)[col]
+        else:
+            col, m = numbers[-1]
+        # A header unit ("SEK million") may be about money, so a raw count also passes under it.
+        own, head = _unit_of(label), (_unit_of(header[0]) if header else None)
+        scales = [own] if own else ([head, 1] if head else [1])
+        if _count_differs(m.group(1), m.group(2), scales, shares):
+            out.append((i + 1, line, "%r (column %d of %r)" % (cells[col], col + 1, label)))
+    return out
 
 
 def _keywords(sensor):

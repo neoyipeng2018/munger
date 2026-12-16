@@ -430,5 +430,135 @@ class Output(CheckTest):
                          [("file_mode", self.doc(1)), ("symlink", "cases/C01/documents/04_extra.md")])
 
 
+# -- review follow-up: share counts in tables, working-copy junk, odd tree names ------
+
+def table(header, *rows):
+    """A Markdown table, preceded by a blank line: the header is line +1, rows from +3."""
+    out = ["", "| %s |" % " | ".join(header), "|%s" % ("---|" * len(header))]
+    out += ["| %s |" % " | ".join(r) for r in rows]
+    return "\n".join(out)
+
+
+class ShareCountTables(CheckTest):
+    # shares_in_issue is 4,000,000; a table inserted at line 4 has its first row on line 7.
+
+    def assertRowFlagged(self, text, line=7):
+        self.insert_line(self.doc(0), text)
+        got = self.assertViolations([("share_count", self.doc(0), line)])
+        self.write(self.doc(0), self.case.reports[0][1])
+        return got
+
+    def assertPasses(self, text):
+        self.insert_line(self.doc(0), text)
+        self.assertEqual(self.check(), [])
+        self.write(self.doc(0), self.case.reports[0][1])
+
+    def test_latest_year_in_millions_from_the_label(self):
+        self.assertRowFlagged(table(["Year", "2010", "2011"], ["Shares in issue (m)", "3.9", "4.1"]))
+
+    def test_raw_count_in_a_table(self):
+        self.assertRowFlagged(table(["Year", "2010", "2011"],
+                                    ["Ordinary shares in issue", "4,000,000", "4,100,000"]))
+
+    def test_thousands_from_the_label(self):
+        self.assertRowFlagged(table(["Year", "2011"], ["Shares in issue (000s)", "4,100"]))
+        self.assertPasses(table(["Year", "2011"], ["Shares in issue (000s)", "4,000"]))
+
+    def test_unit_from_the_header(self):
+        self.assertRowFlagged(table(["Millions", "2010", "2011"], ["Shares in issue", "3.9", "4.1"]))
+        self.assertPasses(table(["Millions", "2010", "2011"], ["Shares in issue", "3.8", "4.0"]))
+        # A money unit in the header does not turn a raw count into millions.
+        self.assertPasses(table(["SEK million", "2011"], ["Ordinary shares in issue", "4,000,000"]))
+
+    def test_earlier_years_may_differ(self):
+        self.assertPasses(table(["Year", "2009", "2010", "2011"],
+                                ["Shares in issue (m)", "4.4", "4.2", "4.0"]))
+
+    def test_newest_first_table_checks_the_latest_year(self):
+        self.assertPasses(table(["Year", "2011", "2010"], ["Shares in issue (m)", "4.0", "3.8"]))
+        self.assertRowFlagged(table(["Year", "2011", "2010"], ["Shares in issue (m)", "3.8", "4.0"]))
+
+    def test_other_share_rows_are_not_share_counts(self):
+        self.assertPasses(table(["Year", "2010", "2011"], ["Shares repurchased (m)", "0.5", "0.2"],
+                                ["Earnings per share", "1.2", "1.4"],
+                                ["Weighted average shares outstanding (m)", "4.3", "4.1"]))
+
+    def test_number_after_the_label_in_prose(self):
+        self.assertRowFlagged("Shares in issue: 4,100,000", line=4)
+        self.assertPasses("Shares in issue: 4,000,000; ordinary shares outstanding: 4.0 million.")
+
+    def test_allowlist_still_applies(self):
+        self.insert_line(self.doc(0), table(["Year", "2011"], ["Shares in issue (m)", "4.1"]))
+        self.write(ALLOW, "share_count\t*\tShares in issue\n")
+        self.assertEqual(self.check(), [])
+
+
+class WorkingCopyJunk(CheckTest):
+    def commit_all(self):
+        git(self.world, "add", "-A")
+        git(self.world, "commit", "-q", "-m", "commit")
+
+    def test_untracked_ds_store_is_skipped(self):
+        self.write("cases/C01/documents/.DS_Store", "junk")
+        self.write("cases/C01/.DS_Store", "junk")
+        self.assertEqual(self.check(), [])
+
+    def test_git_ignored_files_are_skipped(self):
+        self.write(".gitignore", "*.bak\n")
+        self.commit_all()
+        self.write("cases/C01/documents/01_draft.bak", "old draft\n")
+        self.assertEqual(self.check(), [])
+
+    def test_tracked_hidden_and_ignored_files_are_still_flagged(self):
+        self.write(".gitignore", "*.bak\n")
+        self.write("cases/C01/documents/.notes", "x\n")
+        self.write("cases/C01/documents/.DS_Store", "junk")
+        self.write("cases/C01/documents/01_draft.bak", "old draft\n")
+        git(self.world, "add", "-A")
+        git(self.world, "add", "-f", "cases/C01/documents/01_draft.bak")
+        git(self.world, "commit", "-q", "-m", "commit")
+        want = [("non_markdown", "cases/C01/documents/%s" % n, None)
+                for n in (".DS_Store", ".notes", "01_draft.bak")]
+        self.assertViolations(want)
+        self.assertViolations(want, "--ref")
+
+
+class LineEndings(CheckTest):
+    def crlf(self, index):
+        self.write(self.doc(index), self.read(self.doc(index)).replace("\n", "\r\n"))
+
+    def test_crlf_report_is_a_line_endings_violation_and_nothing_else(self):
+        # One trailing CR per line is dropped, as keys.sensor_line does (#73): the sensor is
+        # "sensor", not "sensor\r", so there is no content after it.
+        self.crlf(1)
+        got = self.assertViolations([("line_endings", self.doc(1), 1)])
+        self.assertIn("CRLF", got[0]["detail"])
+
+    def test_the_sensor_of_a_crlf_report_is_found_in_an_lf_report(self):
+        self.crlf(1)
+        self.insert_line(self.doc(2), self.case.reports[1][2])
+        self.assertViolations([("line_endings", self.doc(1), 1),
+                               ("sensor_not_unique", self.doc(2), 4)])
+
+    def test_a_lone_crlf_line_is_reported_at_that_line(self):
+        self.insert_line(self.doc(0), "Lorem ipsum.\r")
+        self.assertViolations([("line_endings", self.doc(0), 4)])
+
+
+class OddTreeNames(CheckTest):
+    def test_a_non_utf8_case_directory_is_an_error_not_a_traceback(self):
+        env = self.world.env
+        repo = str(self.world.cases_repo)
+        sha = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, env=env, input=b"x\n",
+                             capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "update-index", "--add", "-z", "--index-info"], cwd=repo, env=env,
+                       input=b"100644 " + sha + b"\tcases/\xff/case.yaml\0", check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "odd name"], cwd=repo, env=env, check=True)
+        res = self.world.rig("set-version")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("UTF-8", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
