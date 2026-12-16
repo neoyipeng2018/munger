@@ -941,7 +941,8 @@ nothing.
   its hash names, the baseline is below the ceiling and the case set is
   big enough; and the treatment pin is a commit on the experiment branch,
   an ancestor of FREEZE.md's commit, not `main`'s harness, with the harness
-  hash given. It holds the rig's run lock meanwhile, so no run is in flight
+  hash given, which is not `baseline_commit`'s (the experiment branch must
+  change the harness). It holds the rig's run lock meanwhile, so no run is in flight
   (a run in flight has no index line yet). Re-locking identical content
   skips the check.
 - **Ledger.** `$MUNGER_PRIVATE/ledger.json` (`paths.ledger_file`):
@@ -974,7 +975,9 @@ nothing.
   experiment branch that is neither `baseline_commit` nor an ancestor of it,
   and whose harness hash (`collect.harness_hash`) is the FREEZE entry's
   `treatment_harness_hash` (#45: no harness edit once the baseline has been
-  seen; an entry without one is refused). After the export, the run's case-set version (at the pinned case commit)
+  seen; an entry without one is refused), and which is not
+  `baseline_commit`'s harness hash (a backstop: the branch must change the
+  harness). After the export, the run's case-set version (at the pinned case commit)
   must equal PREREG's `case_set_version`. The
   hashes in force go into `record.json`'s `lock_hashes` (a baseline run
   after the FREEZE lock stamps FREEZE too). A refusal is a `RunError`:
@@ -1319,7 +1322,9 @@ written); 2 usage. Details in the module docstring.
   (`treatment_harness_hash`); the lock copies both into the ledger, and
   `run-arm` and the run gate refuse a treatment run with another harness
   hash. Commits after the freeze (FREEZE.md itself, notes) are fine;
-  harness edits are not.
+  harness edits are not. A branch whose harness hash is `baseline_commit`'s
+  (it doesn't change the harness) is refused by the reporter, the lock and
+  the run gate.
 - **FREEZE.md** opens with `## Parameters` (YAML subset,
   `experiment.FREEZE_KEYS`, read by `experiment.parse_freeze`, which
   requires exactly these keys): `experiment`, `cases` (frozen n),

@@ -56,7 +56,7 @@ FREEZE and must run on a commit of the experiment branch that is not
 ``baseline_commit`` or an ancestor of it (not ``main``'s harness), whose
 harness hash (``collect.harness_hash``) is the ``treatment_harness_hash``
 FREEZE pinned (#45: the treatment harness can't change once the baseline
-has been seen). The
+has been seen) and is not ``baseline_commit``'s harness hash. The
 result, ``{"prereg_sha256", "freeze_sha256", "baseline_commit"}`` (``None``
 when not in force), is the record's ``lock_hashes``. After the export, the
 runner calls ``check_case_set_version``: the run's case-set version must be
@@ -539,6 +539,15 @@ def run_lock_hashes(experiment, arm, repo, env=None, commit=None):
             raise LockError("a treatment run must use the harness FREEZE.md pinned (harness hash "
                             "%s, treatment_commit %s); %s has harness hash %s"
                             % (pinned, entries["freeze"].get("treatment_commit"), commit, harness))
+        # A backstop to rig lock freeze: never the baseline's harness as the treatment.
+        try:
+            base_harness = collect.harness_hash(repo, base, env)
+        except collect.CollectError as exc:
+            raise LockError(str(exc))
+        if harness == base_harness:
+            raise LockError("a treatment run must not use the baseline's harness: the experiment "
+                            "branch doesn't change the harness (%s has harness hash %s, the same "
+                            "as baseline_commit %s)" % (commit, harness, base))
     return {"prereg_sha256": in_force["prereg"], "freeze_sha256": in_force["freeze"],
             "baseline_commit": base}
 

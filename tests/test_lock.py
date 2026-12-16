@@ -34,6 +34,9 @@ FREEZE_TEXT = "# FREEZE: %s\n\nFrozen n: 10 cases x 5 runs.\n" % EXP
 ANSWER = "---\nverdict: pass\n---\n\nPlaceholder reasoning.\n"
 SIX = ("C01", "C02", "C03", "C04", "C05", "C06")  # enough for the power re-check's minimum n
 TS = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+# The harness change every test experiment branch makes (rig init's helper).
+ADDITION = ".claude/skills/addition/SKILL.md"
+ADDITION_TEXT = "# Addition\n\nThe harness change under test.\n"
 NULL_HASHES = {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
 
 
@@ -102,7 +105,10 @@ class LockWorld(unittest.TestCase):
         if case_set_version == "current":
             case_set_version = self.csv
         self.git("checkout", "-q", "-b", BRANCH, "main")
-        extra = ["--case-set-version", case_set_version] if case_set_version else []
+        # The addition under test: the experiment branch changes the harness
+        # (a treatment pin on main's harness is refused, #45).
+        self.commit_file(ADDITION, ADDITION_TEXT, push=False, message="addition")
+        extra =["--case-set-version", case_set_version] if case_set_version else []
         res = self.rig("init", "--branch", BRANCH, "--slug", "read-before-stop",
                        "--metric", "read_coverage", "--direction", "up",
                        "--hypothesis", hypothesis, *extra)
@@ -586,6 +592,23 @@ class RunGate(LockWorld):
         self.git("commit", "-q", "-m", "harness back")
         rec = self.record_of(self.run_arm("treatment", branch=BRANCH))
         self.assertEqual(rec["arm"], "treatment")
+
+    def test_treatment_pinned_on_mains_harness_is_refused(self):
+        # A backstop: rig lock freeze refuses such a pin, but a ledger entry
+        # holding one must not let the baseline's harness run as the treatment.
+        self.init()
+        self.ok_lock()
+        self.lock_freeze()
+        self.git("rm", "-q", "--", ADDITION)
+        self.git("commit", "-q", "-m", "addition gone")
+        from rig import collect
+        same = collect.harness_hash(self.repo, self.git("rev-parse", "HEAD"))
+        self.assertEqual(same, collect.harness_hash(self.repo, self.entry()["baseline_commit"]))
+        ledger = self.ledger_data()
+        ledger["experiments"][EXP]["freeze"]["treatment_harness_hash"] = same
+        self.ledger.write_text(json.dumps(ledger, indent=2, sort_keys=True) + "\n",
+                               encoding="utf-8")
+        self.refused_run("treatment", "doesn't change the harness", branch=BRANCH)
 
     def refused_run_commit(self, arm, commit, *needles):
         from rig import runner

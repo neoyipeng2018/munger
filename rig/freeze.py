@@ -80,7 +80,8 @@ exactly the text :func:`render_freeze` gives for them (prose included); the
 private ``stable-read.json`` is the list its hash names; the baseline is
 not at the ceiling and has no shortfall; and the treatment pin is a commit
 on the experiment branch, an ancestor of FREEZE.md's commit, not ``main``'s
-harness, whose harness hash is the one given.
+harness, whose harness hash is the one given and is not the baseline's
+(``baseline_commit``'s: the experiment branch must change the harness).
 
 Not a RUNNER_FILES module: the run path never imports it.
 """
@@ -352,7 +353,8 @@ def _git(repo, *args, env=None):
 
 def treatment_pin(repo, result, env=None):
     """``(commit, harness hash)`` of the experiment branch's tip, refused if it
-    is ``main``'s harness (``baseline_commit`` or an ancestor of it)."""
+    is ``main``'s harness (``baseline_commit`` or an ancestor of it) or has the
+    same harness hash as ``baseline_commit``."""
     from rig import collect
     commit = report.branch_commit(repo, result["branch"], env)
     code, _ = _git(repo, "merge-base", "--is-ancestor", commit, result["baseline_commit"],
@@ -362,9 +364,26 @@ def treatment_pin(repo, result, env=None):
                           "treatment would run main's harness"
                           % (result["branch"], commit, result["baseline_commit"]))
     try:
-        return commit, collect.harness_hash(repo, commit, env)
+        harness = collect.harness_hash(repo, commit, env)
     except collect.CollectError as exc:
         raise FreezeError(str(exc))
+    _refuse_baseline_harness(repo, harness, commit, result["baseline_commit"], env)
+    return commit, harness
+
+
+def _refuse_baseline_harness(repo, harness, commit, baseline_commit, env):
+    """FreezeError if ``harness`` is the baseline's (``baseline_commit``'s):
+    the experiment branch doesn't change the harness, so the treatment would
+    be the baseline again."""
+    from rig import collect
+    try:
+        base = collect.harness_hash(repo, baseline_commit, env)
+    except collect.CollectError as exc:
+        raise FreezeError(str(exc))
+    if harness == base:
+        raise FreezeError("the experiment branch doesn't change the harness: %s has harness "
+                          "hash %s, the same as baseline_commit %s, so the treatment would run "
+                          "the baseline's harness" % (commit, harness, baseline_commit))
 
 
 def check_treatment_pin(params, repo, branch, freeze_commit, env=None):
@@ -394,6 +413,7 @@ def check_treatment_pin(params, repo, branch, freeze_commit, env=None):
         raise FreezeError("FREEZE.md's treatment_harness_hash %s is not the harness hash of "
                           "treatment_commit %s (%s)"
                           % (params["treatment_harness_hash"], commit, actual))
+    _refuse_baseline_harness(repo, actual, commit, params["baseline_commit"], env)
 
 
 # -- rendering ------------------------------------------------------------------------

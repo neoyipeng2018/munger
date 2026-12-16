@@ -15,7 +15,7 @@ import math
 import unittest
 
 import support
-from test_lock import BRANCH, EXP, FREEZE, PREREG
+from test_lock import ADDITION, BRANCH, EXP, FREEZE, PREREG
 from test_run_arm import ArmWorld
 
 from rig import index, paths
@@ -304,6 +304,16 @@ class Refusals(FreezeWorld):
         self.assertIn("valid", res.stderr)
         self.assert_no_outputs()
 
+    def test_a_branch_that_does_not_change_the_harness_is_refused(self):
+        self.baseline(BelowCeiling.SPEC)
+        self.git("rm", "-q", "--", ADDITION)
+        self.git("commit", "-q", "-m", "addition gone")
+        res = self.freeze_report()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("doesn't change the harness", res.stderr)
+        self.assertFalse((self.repo / FREEZE).exists())
+        self.assertFalse(paths.stable_read_file(EXP, self.env).exists())
+
     def test_an_incomplete_baseline_is_refused(self):
         self.experiment(cases=2, runs=2)
         res = self.freeze_report()
@@ -404,6 +414,21 @@ class LockChecks(FreezeWorld):
         text = self.frozen()
         paths.stable_read_file(EXP, self.env).unlink()
         self.refused_freeze(text, "stable-read.json")
+
+    def test_a_pin_on_mains_harness_is_refused(self):
+        # FREEZE.md re-pinned, consistently, to a later branch commit that drops
+        # the addition: its harness is the baseline's.
+        text = self.frozen()
+        p = self.params()
+        self.git("rm", "-q", "--", ADDITION)
+        self.git("commit", "-q", "-m", "addition gone")
+        commit = self.git("rev-parse", "HEAD")
+        from rig import collect
+        same = collect.harness_hash(self.repo, commit)
+        self.assertEqual(same, collect.harness_hash(self.repo, p["baseline_commit"]))
+        text = text.replace(p["treatment_commit"], commit).replace(
+            p["treatment_harness_hash"], same)
+        self.refused_freeze(text, "doesn't change the harness")
 
     def test_a_treatment_pin_with_another_harness_is_refused(self):
         text = self.frozen()
