@@ -17,7 +17,9 @@ cases) at ``MUNGER_CASES_REF``, whose case-set version must be PREREG's.
 tip, **pinned once**: the first treatment run fixes it, and a resumed arm
 keeps the commit its earlier runs used (read from the index) even if the
 branch has moved since, so the treatment harness cannot change part-way.
-Every run gets ``commit=``; ``runner.run``'s lock gate checks it.
+Every run gets ``commit=``; ``runner.run``'s lock gate checks it. The
+commit's harness hash must also be the ``treatment_harness_hash`` FREEZE.md
+pinned (#45), checked here before anything runs and again by the gate.
 
 **The schedule.** A slot is (case, run number). Round ``k`` is run ``k`` of
 every case, in case order; round ``k`` finishes before round ``k+1``
@@ -33,6 +35,16 @@ number, ordered by ``replaces_run_id`` into one chain and passed as
 one continues its chain; an exhausted one (3 discarded attempts) stays given
 up and stops the arm (it needs a person). Lines that do not form one chain
 (a fork, a run replacing one of another slot) are a refusal.
+
+**Recovering a given-up slot** (#45). ``rig run-arm <exp> <arm> --reset-slot
+CASE RUN --reason TEXT`` (:func:`reset_slot`) runs nothing: for a slot whose
+chain is ``rerun.MAX_ATTEMPTS`` discarded attempts it appends ``{ts,
+experiment, arm, case_id, run_number, retired_run_ids, reason}`` to the
+private ``slot-resets.jsonl`` (``paths.slot_resets_file``). Retired runs stay
+on disk and in the index but belong to no slot (:func:`retired_run_ids`), so
+the next ``run-arm`` starts the slot on a fresh chain. A slot with a valid
+run, or fewer attempts, can't be reset; the case is never dropped and n never
+changes.
 
 **Stopping.** A refusal (``RunError``/``ExportError``/``RerunError``), an
 exhausted slot, a crash or a stop request (SIGINT or SIGTERM to ``rig
@@ -66,6 +78,8 @@ import collections
 import concurrent.futures
 import contextlib
 import datetime
+import fcntl
+import io
 import json
 import os
 import signal
@@ -112,7 +126,7 @@ def _read(name, which, repo, env):
 
 
 def _design(name, repo, env):
-    """``(prereg, frozen_n or None, ledger prereg entry)`` from the locked files."""
+    """``(prereg, FREEZE parameters or None, ledger prereg entry)`` from the locked files."""
     prereg_text = _read(name, "prereg", repo, env)
     try:
         prereg = experiment.parse_prereg(prereg_text)
@@ -122,16 +136,16 @@ def _design(name, repo, env):
         entries = lock.read_ledger(env)["experiments"].get(name, {})
     except lock.LockError as exc:
         raise ArmError(str(exc))
-    frozen = None
+    freeze = None
     if entries.get("freeze") is not None:
         try:
-            frozen = experiment.parse_freeze(_read(name, "freeze", repo, env))["cases"]
+            freeze = experiment.parse_freeze(_read(name, "freeze", repo, env))
         except ValueError as exc:
             raise ArmError("%s" % exc)
-        if frozen < prereg["cases"]:
+        if freeze["cases"] < prereg["cases"]:
             raise ArmError("FREEZE.md's frozen n %d is below PREREG.md's n %d: n may only grow"
-                           % (frozen, prereg["cases"]))
-    return prereg, frozen, entries["prereg"]
+                           % (freeze["cases"], prereg["cases"]))
+    return prereg, freeze, entries["prereg"]
 
 
 def _cases(prereg, n, env):
@@ -172,12 +186,13 @@ def _chain(lines, what):
     return chain
 
 
-def _slot_lines(latest, name, arm, runs_per_case):
-    """``{Slot: [index line]}`` for the arm's runs (run numbers 1..runs_per_case)."""
+def _slot_lines(latest, name, arm, runs_per_case, retired=frozenset()):
+    """``{Slot: [index line]}`` for the arm's runs (run numbers 1..runs_per_case),
+    leaving out ``retired`` runs (the chains of slots a person reset)."""
     out = collections.defaultdict(list)
     for line in latest.values():
         if (line.get("experiment") == name and line.get("arm") == arm
-                and not line.get("selftest_probe")
+                and not line.get("selftest_probe") and line["run_id"] not in retired
                 and isinstance(line.get("run_number"), int)
                 and 1 <= line["run_number"] <= runs_per_case):
             out[Slot(line.get("case_id"), line["run_number"])].append(line)
@@ -194,7 +209,8 @@ def _label(slot):
 
 def plan(name, arm, repo, env, out=sys.stderr):
     """Everything the arm needs, checked; ArmError if it must not run."""
-    prereg, frozen, entry = _design(name, repo, env)
+    prereg, freeze, entry = _design(name, repo, env)
+    frozen = None if freeze is None else freeze["cases"]
     n = prereg["cases"] if frozen is None else frozen
     runs = prereg["runs_per_case"]
     cases = _cases(prereg, n, env)
@@ -203,7 +219,7 @@ def plan(name, arm, repo, env, out=sys.stderr):
         latest = index.latest(env)
     except index.IndexFileError as exc:
         raise ArmError(str(exc))
-    lines = _slot_lines(latest, name, arm, runs)
+    lines = _slot_lines(latest, name, arm, runs, retired_run_ids(name, arm, env))
     chains = {s: _chain(lines.get(s, []), "%s %s" % (arm, _label(s))) for s in schedule}
 
     if arm == "baseline":
@@ -211,8 +227,11 @@ def plan(name, arm, repo, env, out=sys.stderr):
         if not isinstance(commit, str) or not commit:
             raise ArmError("the ledger's prereg lock for %s has no baseline_commit" % name)
     else:
+        if freeze is None:
+            raise ArmError("experiment %s has no FREEZE lock, so no treatment run: "
+                           "rig lock freeze %s" % (name, name))
         branch = prereg["branch"]
-        base = _chains_of_arm(latest, name, "baseline", schedule, runs)
+        base = _chains_of_arm(latest, name, "baseline", schedule, runs, env)
         missing = [_label(s) for s in schedule if not base[s] or base[s][-1][1] != VALID]
         if missing:
             raise ArmError("the baseline is incomplete, so no treatment run: no valid baseline "
@@ -230,6 +249,18 @@ def plan(name, arm, repo, env, out=sys.stderr):
         if commit != tip:
             print("rig run-arm: keeping the treatment commit %s pinned at the arm's start; "
                   "%s has moved on to %s" % (commit, branch, tip), file=out)
+        # FREEZE.md pins the treatment harness (#45): the branch may gain
+        # commits (FREEZE.md itself, notes), but not a harness change.
+        from rig import collect
+        try:
+            harness = collect.harness_hash(repo, commit, env)
+        except collect.CollectError as exc:
+            raise ArmError(str(exc))
+        if harness != freeze["treatment_harness_hash"]:
+            raise ArmError("the treatment commit %s has harness hash %s, not the %s FREEZE.md "
+                           "pinned (treatment_commit %s): the treatment harness must not change "
+                           "after the freeze" % (commit, harness, freeze["treatment_harness_hash"],
+                                                 freeze["treatment_commit"]))
     return {
         "experiment": name, "arm": arm, "branch": branch, "commit": commit,
         "baseline_commit": entry.get("baseline_commit"), "n": n,
@@ -242,14 +273,97 @@ def plan(name, arm, repo, env, out=sys.stderr):
     }
 
 
-def _chains_of_arm(latest, name, arm, schedule, runs):
+def _chains_of_arm(latest, name, arm, schedule, runs, env=None):
     """``{Slot: [(run_id, disposition)]}``, each slot's chain, for ``arm``."""
-    lines = _slot_lines(latest, name, arm, runs)
+    lines = _slot_lines(latest, name, arm, runs, retired_run_ids(name, arm, env))
     out = {}
     for s in schedule:
         chain = _chain(lines.get(s, []), "%s %s" % (arm, _label(s)))
         out[s] = [(rid, latest[rid].get("disposition")) for rid in chain]
     return out
+
+
+# -- resetting a given-up slot -----------------------------------------------------
+
+def _resets(name, env):
+    """Every line of the experiment's ``slot-resets.jsonl``; ArmError if malformed."""
+    path = paths.slot_resets_file(name, env)
+    try:
+        fh = open(str(path), encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ArmError("cannot read %s: %s" % (path, exc))
+    with fh:
+        fcntl.flock(fh, fcntl.LOCK_SH)
+        text = fh.read()
+    out = []
+    for no, line in enumerate(text.split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        if (not isinstance(entry, dict) or entry.get("arm") not in ARMS
+                or not isinstance(entry.get("retired_run_ids"), list)):
+            raise ArmError("%s:%d is not a slot reset" % (path, no))
+        out.append(entry)
+    return out
+
+
+def retired_run_ids(name, arm, env=None):
+    """Run IDs of ``arm``'s slots that a person reset (``--reset-slot``): they no
+    longer belong to any slot's chain, so the slot starts a fresh chain."""
+    return frozenset(rid for e in _resets(name, env) if e["arm"] == arm
+                     for rid in e["retired_run_ids"])
+
+
+def reset_slot(name, arm, case_id, run_number, reason, repo=None, env=None):
+    """Give a slot that was given up (``rerun.MAX_ATTEMPTS`` discarded attempts) a
+    fresh chain: its attempts are retired (kept on disk and in the index, left
+    out of the slot) and the reset is appended to ``slot-resets.jsonl`` with the
+    person's ``reason``. Only a given-up slot can be reset, so a valid run is
+    never replaced; nothing runs here. Returns the entry; raises ArmError."""
+    from rig import export, rerun
+    if arm not in ARMS:
+        raise ArmError("arm must be one of %s, got %r" % (", ".join(ARMS), arm))
+    if not isinstance(name, str) or not lock.EXPERIMENT_RE.match(name):
+        raise ArmError("experiment must be NNN-<slug>, got %r" % (name,))
+    if not isinstance(reason, str) or not reason.strip():
+        raise ArmError("a slot reset needs a reason (--reason)")
+    try:
+        run_number = int(run_number)
+    except (TypeError, ValueError):
+        raise ArmError("the run number must be an integer, got %r" % (run_number,))
+    try:
+        repo = export.repo_root(repo, env)
+    except export.ExportError as exc:
+        raise ArmError(str(exc))
+    slot = Slot(case_id, run_number)
+    with _arm_locked(name, "%s --reset-slot" % arm, env):
+        p = plan(name, arm, repo, env, out=io.StringIO())
+        if slot not in p["chains"]:
+            raise ArmError("%s is not a slot of the %s arm (cases %s, runs 1-%d)"
+                           % (_label(slot), arm, ", ".join(p["cases"]), p["runs_per_case"]))
+        chain = p["chains"][slot]
+        if slot in p["done"] or len(chain) < rerun.MAX_ATTEMPTS:
+            raise ArmError("%s %s was not given up (%d attempt(s)%s): only a slot with no valid "
+                           "run after %d attempts can be reset"
+                           % (arm, _label(slot), len(chain),
+                              ", ending in a valid run" if slot in p["done"] else "",
+                              rerun.MAX_ATTEMPTS))
+        entry = {"ts": _utc(), "experiment": name, "arm": arm, "case_id": case_id,
+                 "run_number": run_number, "retired_run_ids": list(chain),
+                 "reason": reason.strip()}
+        path = paths.slot_resets_file(name, env)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path), "a", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    return entry
 
 
 # -- the run list ------------------------------------------------------------------
@@ -420,6 +534,19 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
 # -- CLI ---------------------------------------------------------------------------
 
 def run(args):
+    if args.reset_slot is not None or args.reason is not None:
+        if args.reset_slot is None or args.reason is None or not args.reason.strip():
+            print("rig run-arm: --reset-slot CASE RUN and a non-blank --reason go together",
+                  file=sys.stderr)
+            return 2
+        try:
+            entry = reset_slot(args.experiment, args.arm, args.reset_slot[0], args.reset_slot[1],
+                               args.reason, repo=args.repo)
+        except ArmError as exc:
+            print("rig run-arm: refused: %s" % exc, file=sys.stderr)
+            return 1
+        print(json.dumps(entry, indent=2, sort_keys=True))
+        return 0
     # A SIGINT or SIGTERM stops the arm gracefully: no new slot starts, the
     # runs in flight finish and are recorded (their claude is in its own
     # session, so a terminal's Ctrl-C does not reach it). Later ones do the

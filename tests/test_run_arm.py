@@ -24,7 +24,7 @@ import time
 import unittest
 
 import support
-from test_lock import BRANCH, EXP, FREEZE, PREREG, LockWorld
+from test_lock import BRANCH, EXP, FREEZE, PREREG, SIX, LockWorld
 from test_run_record import ANSWER
 
 from rig import index, paths
@@ -33,16 +33,14 @@ INFRA = {"fixture": None, "exit": 1}  # discarded: infra_failed
 WRONG_VERSION = "9.9.9 (Claude Code)"  # the runner refuses the run before it starts
 
 
-def freeze_text(cases):
-    return ("# FREEZE: %s\n\n## Parameters\n\n```yaml\ncases: %d\n```\n\nFrozen n: %d cases.\n"
-            % (EXP, cases, cases))
-
-
 class ArmWorld(LockWorld):
-    CASES = ("C01", "C02", "C03", "C04", "C05")
+    CASES = SIX
 
     def setUp(self):
         super().setUp()
+        # The real self-test gate (a planted pass), not the bypass: the
+        # freeze reporter (#45) refuses bypassed baseline runs.
+        support.plant_selftest_pass(self.env)
         self.install()
 
     # -- setup -----------------------------------------------------------------
@@ -50,7 +48,7 @@ class ArmWorld(LockWorld):
     def install(self, **fake):
         settings = dict(fixture="own_text", answer=ANSWER)  # no sensor in a tool result: valid for any case
         settings.update(fake)
-        support.install_fake_claude(self.env, self.record, **settings)
+        support.install_fake_claude(self.env, self.record, selftest_bypass=False, **settings)
 
     def experiment(self, cases=4, runs=2, lock=True):
         """``rig init``, then set n and runs in PREREG's ## Parameters, commit,
@@ -64,8 +62,10 @@ class ArmWorld(LockWorld):
         self.baseline_commit = self.git("rev-parse", "main")
 
     def freeze(self, cases):
-        self.commit_file(FREEZE, freeze_text(cases))
-        self.ok_lock("freeze")
+        """The reporter's FREEZE.md for the complete baseline, locked; ``cases``
+        is the frozen n it must give (the re-check's minimum is 6)."""
+        self.lock_freeze(baseline=False)
+        self.assertEqual(self.entry("freeze")["cases"], cases)
 
     # -- running ---------------------------------------------------------------
 
@@ -373,14 +373,13 @@ class CaseSet(ArmWorld):
     def test_both_arms_run_the_same_cases_when_set_order_changes_but_not_its_version(self):
         # case_set_version hashes the sorted IDs, so reordering cases/SET
         # keeps the version: the arm's cases must not depend on file order.
-        self.experiment(cases=4, runs=1)
+        self.experiment(cases=6, runs=2)
         self.ok_arm("baseline")
-        self.assertEqual(self.valid_slots("baseline"),
-                         self.slots(["C01", "C02", "C03", "C04"], 1))
-        self.reorder_set(["C05", "C04", "C03", "C02", "C01"])
+        self.assertEqual(self.valid_slots("baseline"), self.slots(list(SIX), 2))
+        self.reorder_set(["C06", "C05", "C04", "C03", "C02", "C01"])
         res = self.rig("set-version")
         self.assertEqual(res.stdout.strip(), self.csv, "the version is unchanged")
-        self.freeze(4)
+        self.freeze(6)
         self.ok_arm("treatment")
         self.assertEqual(self.valid_slots("treatment"), self.valid_slots("baseline"))
 
@@ -409,40 +408,24 @@ class Refusals(ArmWorld):
         self.assertEqual(len(self.calls()), calls)
 
     def test_treatment_is_refused_while_the_baseline_is_incomplete(self):
-        self.experiment(cases=2, runs=1)
-        self.freeze(2)
-        self.failed_arm("treatment", "baseline is incomplete", "C01 run 1", "C02 run 1")
-        self.assert_nothing_ran()
+        # FREEZE adds cases (n 4 -> 6): their baseline must finish first.
+        self.experiment(cases=4, runs=2)
+        self.ok_arm("baseline")
+        self.freeze(6)
+        calls = len(self.calls())
+        self.failed_arm("treatment", "baseline is incomplete", "C05 run 1", "C06 run 2")
+        self.assertEqual(len(self.calls()), calls)
         # Baseline slots discarded and given up are still incomplete.
-        self.install(sequence=[INFRA] * 6)
+        self.install(sequence=[{}] * calls + [INFRA] * 6)
         self.failed_arm("baseline", "giving up")
         calls = len(self.calls())
-        self.assertEqual(calls, 6)
-        self.failed_arm("treatment", "baseline is incomplete", "C01 run 1", "C02 run 1")
+        self.failed_arm("treatment", "baseline is incomplete", "C05 run 1", "C06 run 1")
         self.assertEqual(len(self.calls()), calls)
 
     def test_too_few_cases_in_the_set_is_refused(self):
-        self.experiment(cases=6, runs=1)
-        self.failed_arm("baseline", "cases/SET", "6")
+        self.experiment(cases=7, runs=1)
+        self.failed_arm("baseline", "cases/SET", "7")
         self.assert_nothing_ran()
-
-    def test_freeze_without_a_parameters_block_is_refused(self):
-        self.experiment(cases=1, runs=1)
-        self.ok_arm("baseline")
-        self.commit_file(FREEZE, "# FREEZE: %s\n\nFrozen n: 1 cases.\n" % EXP)
-        self.ok_lock("freeze")
-        calls = len(self.calls())
-        self.failed_arm("treatment", "FREEZE.md", "## Parameters")
-        self.failed_arm("baseline", "FREEZE.md", "## Parameters")
-        self.assertEqual(len(self.calls()), calls)
-
-    def test_frozen_n_below_preregistered_n_is_refused(self):
-        self.experiment(cases=2, runs=1)
-        self.ok_arm("baseline")
-        self.freeze(1)
-        calls = len(self.calls())
-        self.failed_arm("treatment", "frozen n 1", "2")
-        self.assertEqual(len(self.calls()), calls)
 
     def test_unknown_arm_is_a_usage_error(self):
         res = self.rig("run-arm", EXP, "control")
@@ -451,15 +434,16 @@ class Refusals(ArmWorld):
 
 class Treatment(ArmWorld):
     def test_treatment_runs_on_the_branch_tip_pinned_for_the_whole_arm(self):
-        self.experiment(cases=2, runs=2)
+        self.experiment(cases=6, runs=2)
         self.ok_arm("baseline")
-        self.freeze(2)
+        self.freeze(6)
         tip = self.git("rev-parse", BRANCH)
         base_calls = len(self.calls())
-        # Interrupted after the first run.
+        # Interrupted part-way through round 1 (up to 3 slots are in flight
+        # when the second run's version check fails).
         self.install(version_sequence=[None] * (base_calls + 1) + [WRONG_VERSION])
         self.failed_arm("treatment", "refused")
-        self.assertEqual(len(self.records("treatment")), 1)
+        self.assertIn(len(self.records("treatment")), (1, 2))
         # The branch moves on; the resumed arm keeps the commit it started with.
         moved = self.commit_file("experiments/%s/NOTES.md" % EXP, "later\n")
         self.assertNotEqual(moved, tip)
@@ -469,8 +453,8 @@ class Treatment(ArmWorld):
         self.assertIn(moved, res.stderr)
 
         recs = self.records("treatment")
-        self.assertEqual(self.valid_slots("treatment"), self.slots(["C01", "C02"], 2))
-        self.assertEqual(len(recs), 4)
+        self.assertEqual(self.valid_slots("treatment"), self.slots(list(SIX), 2))
+        self.assertEqual(len(recs), 12)
         self.assertEqual({(r["branch"], r["harness_commit"]) for r in recs}, {(None, tip)})
         rl = self.run_list("treatment")
         self.assertEqual((rl["arm"], rl["commit"], rl["branch"], rl["complete"]),
@@ -479,17 +463,88 @@ class Treatment(ArmWorld):
         self.assertEqual(self.run_list("baseline")["commit"], self.baseline_commit)
 
     def test_frozen_n_grows_both_arms(self):
-        self.experiment(cases=1, runs=1)
+        # The order #45 settles: FREEZE (with the grown n) is locked first,
+        # then the added cases' baseline runs, then the treatment.
+        self.experiment(cases=4, runs=2)
         self.ok_arm("baseline")
-        self.assertEqual(self.valid_slots("baseline"), [("C01", 1)])
-        self.freeze(2)
-        # The baseline lacks the added case, so no treatment yet.
-        self.failed_arm("treatment", "baseline is incomplete", "C02 run 1")
-        # The baseline arm now runs to the frozen n: only C02 is new.
+        first = self.slots(["C01", "C02", "C03", "C04"], 2)
+        self.assertEqual(self.valid_slots("baseline"), first)
+        self.freeze(6)
+        # The baseline lacks the added cases, so no treatment yet.
+        self.failed_arm("treatment", "baseline is incomplete", "C05 run 1", "C06 run 1")
+        # The baseline arm now runs to the frozen n: only C05 and C06 are new.
+        calls = len(self.calls())
         self.ok_arm("baseline")
-        self.assertEqual(self.valid_slots("baseline"), [("C01", 1), ("C02", 1)])
+        self.assertEqual(len(self.calls()) - calls, 4)
+        self.assertEqual(self.valid_slots("baseline"), self.slots(list(SIX), 2))
+        self.assertEqual(self.run_list("baseline")["frozen_n"], 6)
         self.ok_arm("treatment")
-        self.assertEqual(self.valid_slots("treatment"), [("C01", 1), ("C02", 1)])
+        self.assertEqual(self.valid_slots("treatment"), self.slots(list(SIX), 2))
+
+    def test_a_harness_edit_after_the_freeze_refuses_the_treatment(self):
+        self.experiment(cases=6, runs=2)
+        self.ok_arm("baseline")
+        self.freeze(6)
+        self.commit_file("CLAUDE.md", "Read everything.\n", message="harness edit")
+        calls = len(self.calls())
+        self.failed_arm("treatment", "harness hash", "must not change after the freeze")
+        self.assertEqual(len(self.calls()), calls)
+
+
+class ResetSlot(ArmWorld):
+    """A slot given up after 3 discarded attempts needs a person: ``--reset-slot
+    CASE RUN --reason TEXT`` retires its chain (kept on disk and in the index)
+    and the next run-arm starts a fresh one (#45's recovery path)."""
+
+    def reset(self, case, run, reason="infra outage, fixed", arm="baseline"):
+        return self.rig("run-arm", EXP, arm, "--reset-slot", case, str(run), "--reason", reason)
+
+    def test_a_given_up_slot_is_reset_and_refilled(self):
+        self.experiment(cases=1, runs=2)
+        self.install(sequence=[INFRA, INFRA, INFRA])
+        self.failed_arm("baseline", "no valid run after 3 attempts")
+        given_up = [r["run_id"] for r in self.records()]
+        self.assertEqual(len(given_up), 3)
+
+        res = self.reset("C01", 1)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        entry = json.loads(res.stdout)
+        self.assertEqual((entry["case_id"], entry["run_number"], entry["arm"], entry["reason"]),
+                         ("C01", 1, "baseline", "infra outage, fixed"))
+        self.assertEqual(entry["retired_run_ids"], given_up)
+        logged = support.read_jsonl(paths.slot_resets_file(EXP, self.env))
+        self.assertEqual(logged, [entry])
+        self.assertEqual(len(self.calls()), 3, "a reset runs nothing")
+
+        self.install(sequence=None)
+        self.ok_arm("baseline")
+        recs = self.records()
+        self.assertEqual(len(recs), 5)  # the 3 retired attempts stay on disk and in the index
+        fresh = [r for r in recs if r["run_id"] not in given_up and r["run_number"] == 1]
+        self.assertEqual(len(fresh), 1)
+        self.assertIsNone(fresh[0]["replaces_run_id"], "a fresh chain")
+        self.assertEqual(self.valid_slots("baseline"), [("C01", 1), ("C01", 2)])
+        slot = self.run_list("baseline")["slots"][0]
+        self.assertEqual([a["run_id"] for a in slot["attempts"]], [fresh[0]["run_id"]])
+
+    def test_only_a_given_up_slot_can_be_reset(self):
+        self.experiment(cases=1, runs=2)
+        self.install(sequence=[INFRA])
+        self.ok_arm("baseline")
+        for case, run, needle in (("C01", 1, "not given up"), ("C01", 2, "not given up"),
+                                  ("C02", 1, "not a slot"), ("C01", 3, "not a slot")):
+            res = self.reset(case, run)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn(needle, res.stderr)
+        self.assertFalse(paths.slot_resets_file(EXP, self.env).exists())
+
+    def test_a_reset_needs_a_reason(self):
+        self.experiment(cases=1, runs=2)
+        for args in (["--reset-slot", "C01", "1"], ["--reset-slot", "C01", "1", "--reason", " "],
+                     ["--reason", "why"]):
+            res = self.rig("run-arm", EXP, "baseline", *args)
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":

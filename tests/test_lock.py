@@ -31,6 +31,8 @@ CSV = "csv-0123456789abcdef"
 HYPOTHESIS = ("A Stop hook that blocks the stop until every report has been read to its "
               "last line raises read coverage.")
 FREEZE_TEXT = "# FREEZE: %s\n\nFrozen n: 10 cases x 5 runs.\n" % EXP
+ANSWER = "---\nverdict: pass\n---\n\nPlaceholder reasoning.\n"
+SIX = ("C01", "C02", "C03", "C04", "C05", "C06")  # enough for the power re-check's minimum n
 TS = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
 NULL_HASHES = {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
 
@@ -91,8 +93,9 @@ class LockWorld(unittest.TestCase):
     def rig(self, *args):
         return support.run_rig(list(args), self.env, cwd=self.repo)
 
-    def init(self, hypothesis=HYPOTHESIS, case_set_version="current", push=True):
+    def init(self, hypothesis=HYPOTHESIS, case_set_version="current", push=True, design=None):
         # "current": the case repo's real case-set version, so runs pass the gate.
+        # design=(cases, runs) sets n and runs per case in PREREG's ## Parameters.
         if case_set_version == "current":
             case_set_version = self.csv
         self.git("checkout", "-q", "-b", BRANCH, "main")
@@ -101,8 +104,53 @@ class LockWorld(unittest.TestCase):
                        "--metric", "read_coverage", "--direction", "up",
                        "--hypothesis", hypothesis, *extra)
         self.assertEqual(res.returncode, 0, res.stderr)
+        if design is not None:
+            self.set_design(*design, push=False)
         if push:
             self.push()
+
+    def set_design(self, cases, runs, push=True):
+        """Set n and runs per case in PREREG.md's ## Parameters and commit."""
+        text = self.edit_prereg("cases: 10\n", "cases: %d\n" % cases)
+        text = text.replace("runs_per_case: 5\n", "runs_per_case: %d\n" % runs, 1)
+        self.commit_file(PREREG, text, push=push)
+
+    # -- the freeze (#45) ------------------------------------------------------
+
+    def go_live(self, **fake):
+        """Runs from here on pass the real self-test gate (a planted pass), not
+        the bypass the reporter refuses; the fake replays ``own_text`` (no sensor
+        in any tool result: valid for any case, coverage 0) unless ``fake`` says
+        otherwise."""
+        support.plant_selftest_pass(self.env)
+        settings = dict(fixture="own_text", answer=ANSWER)
+        settings.update(fake)
+        support.install_fake_claude(self.env, self.record, selftest_bypass=False, **settings)
+
+    def report(self, *args):
+        return support.run_report(list(args), self.env, cwd=self.repo, timeout=600)
+
+    def run_baseline(self):
+        res = support.run_rig(["run-arm", EXP, "baseline"], self.env, cwd=self.repo, timeout=600)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res
+
+    def write_freeze(self):
+        res = self.report("freeze", EXP)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return (self.repo / FREEZE).read_text(encoding="utf-8")
+
+    def lock_freeze(self, baseline=True):
+        """The baseline (unless already run), the reporter's FREEZE.md, committed,
+        pushed and locked. PREREG must be locked, with a small design."""
+        if baseline:
+            self.go_live()
+            self.run_baseline()
+        self.write_freeze()
+        commit = self.commit_file(FREEZE, (self.repo / FREEZE).read_text(encoding="utf-8"),
+                                  message="FREEZE")
+        self.ok_lock("freeze")
+        return commit
 
     def push(self):
         self.git("push", "-q", "origin", BRANCH)
@@ -372,6 +420,8 @@ class LockPrereg(LockWorld):
 
 
 class LockFreeze(LockWorld):
+    CASES = SIX
+
     def test_freeze_needs_the_prereg_lock_first(self):
         self.init()
         self.commit_file(FREEZE, FREEZE_TEXT)
@@ -379,16 +429,18 @@ class LockFreeze(LockWorld):
         self.assertFalse(self.ledger.exists())
 
     def test_freeze_is_locked_beside_the_prereg(self):
-        self.init()
+        self.init(design=(1, 2))
         self.ok_lock()
-        commit = self.commit_file(FREEZE, FREEZE_TEXT)
-        self.ok_lock("freeze")
+        commit = self.lock_freeze()
         entry = self.entry("freeze")
         self.assertEqual(entry["file"], FREEZE)
         self.assertEqual(entry["commit"], commit)
-        self.assertEqual(set(entry), {"file", "commit", "sha256", "ts", "branch", "remote_url"})
+        self.assertEqual(set(entry), {"file", "commit", "sha256", "ts", "branch", "remote_url",
+                                      "cases", "treatment_commit", "treatment_harness_hash"})
         self.assertEqual((entry["branch"], entry["remote_url"]), (BRANCH, self.origin_url))
         self.assertEqual(entry["sha256"], sha256(self.repo / FREEZE))
+        self.assertEqual(entry["cases"], 6)  # 1 case, raised to the re-check's minimum
+        self.assertEqual(entry["treatment_commit"], self.git("rev-parse", "%s~1" % BRANCH))
         self.assertIn("prereg", self.ledger_data()["experiments"][EXP])
 
     def test_unpushed_freeze_is_refused(self):
@@ -402,30 +454,38 @@ class LockFreeze(LockWorld):
 class RunGate(LockWorld):
     """``runner.run(..., experiment=, arm=)`` enforces the locks."""
 
+    CASES = SIX
+
     def run_arm(self, arm, branch="main", **kw):
         from rig import runner
         return runner.run("C01", branch, repo=str(self.repo), env=self.env,
                           experiment=EXP, arm=arm, **kw)
 
+    def run_dirs(self):
+        runs = self.world.private / "runs"
+        return sorted(p for p in os.listdir(str(runs)) if p != "index.jsonl") \
+            if runs.is_dir() else []
+
     def refused_run(self, arm, *needles, branch="main"):
         from rig import runner
+        calls, dirs = len(support.fake_claude_calls(self.record)), self.run_dirs()
         with self.assertRaises(runner.RunError) as cm:
             self.run_arm(arm, branch=branch)
         for needle in needles:
             self.assertIn(needle, str(cm.exception))
-        self.assertEqual(support.fake_claude_calls(self.record), [], "claude must not run")
-        runs = self.world.private / "runs"
-        left = [p for p in os.listdir(str(runs)) if p != "index.jsonl"] if runs.is_dir() else []
-        self.assertEqual(left, [], "a refused run leaves no run directory")
+        self.assertEqual(len(support.fake_claude_calls(self.record)), calls,
+                         "claude must not run")
+        self.assertEqual(self.run_dirs(), dirs, "a refused run leaves no run directory")
         self.assertEqual(os.listdir(str(self.world.export_root)), [], "no export is left")
 
     def record_of(self, res):
         self.assertEqual(res.errors, [])
         return json.loads((res.run_dir / "record.json").read_text(encoding="utf-8"))
 
-    def lock_freeze(self):
-        self.commit_file(FREEZE, FREEZE_TEXT)
-        self.ok_lock("freeze")
+    def init(self, *args, **kw):
+        # Small enough for a real baseline (1 case x 2 runs) before a freeze.
+        kw.setdefault("design", (1, 2))
+        super().init(*args, **kw)
 
     def test_baseline_without_a_prereg_lock_is_refused(self):
         self.init()
@@ -460,7 +520,7 @@ class RunGate(LockWorld):
         self.init()
         self.ok_lock()
         locked = (self.repo / PREREG).read_bytes()
-        self.commit_file(PREREG, self.edit_prereg("runs_per_case: 5\n", "runs_per_case: 2\n"))
+        self.commit_file(PREREG, self.edit_prereg("runs_per_case: 2\n", "runs_per_case: 3\n"))
         (self.repo / PREREG).write_bytes(locked)
         self.refused_run("baseline", "refs/heads/%s" % BRANCH, "does not match")
 
@@ -496,6 +556,7 @@ class RunGate(LockWorld):
         self.init()
         self.ok_lock()
         self.lock_freeze()
+        calls = len(support.fake_claude_calls(self.record))  # the baseline's
         from rig import runner
         base = self.entry()["baseline_commit"]
         for commit in (base, older):
@@ -508,7 +569,20 @@ class RunGate(LockWorld):
         other = self.commit_file("x.md", "x\n", push=False)
         self.git("checkout", "-q", BRANCH)
         self.refused_run_commit("treatment", other, "experiment branch")
-        self.assertEqual(support.fake_claude_calls(self.record), [])
+        self.assertEqual(len(support.fake_claude_calls(self.record)), calls)
+
+    def test_treatment_with_a_harness_changed_after_the_freeze_is_refused(self):
+        self.init()
+        self.ok_lock()
+        self.lock_freeze()
+        self.commit_file(".claude/settings.json", '{"hooks": {}}\n', message="harness edit")
+        self.refused_run("treatment", "harness", "FREEZE.md pinned", branch=BRANCH)
+        # A later commit that leaves the harness alone still runs.
+        self.commit_file("experiments/%s/NOTES.md" % EXP, "notes\n")
+        self.git("rm", "-q", "--", ".claude/settings.json")
+        self.git("commit", "-q", "-m", "harness back")
+        rec = self.record_of(self.run_arm("treatment", branch=BRANCH))
+        self.assertEqual(rec["arm"], "treatment")
 
     def refused_run_commit(self, arm, commit, *needles):
         from rig import runner

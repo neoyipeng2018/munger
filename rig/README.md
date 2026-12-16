@@ -924,13 +924,31 @@ nothing.
   `case_set_version` nor the `## Run line` section may still hold
   `rule.PENDING_MARK`. The rest of the file is not searched for it.
 - **Order (FREEZE).** FREEZE needs the PREREG lock first.
+- **Valid (FREEZE, #45).** A lock can't be changed, and a FREEZE.md
+  `run-arm` refuses would leave the experiment stuck for good, so `rig lock
+  freeze` checks the file first (`freeze.check_lockable`, *Freeze* below):
+  its `## Parameters` parse (`experiment.parse_freeze`); it names this
+  experiment; its frozen n is not below PREREG's; every listed baseline run
+  is in the index (`index.latest`), collected, `arm: baseline`, `valid` and
+  made under the locked PREREG (`lock_hashes.prereg_sha256`); no baseline
+  run of the experiment is unfinished or unclassified, or made with the
+  self-test gate bypassed; then the whole freeze is **recomputed** from the
+  baseline runs and every parameter must equal the file's (the listed runs
+  are exactly the baseline's valid runs, the frozen n is what the power
+  re-check gives), the baseline is below the ceiling and the case set is
+  big enough; and the treatment pin is a commit on the experiment branch,
+  an ancestor of FREEZE.md's commit, not `main`'s harness, with the harness
+  hash given. It holds the rig's run lock meanwhile, so no run is in flight
+  (a run in flight has no index line yet). Re-locking identical content
+  skips the check.
 - **Ledger.** `$MUNGER_PRIVATE/ledger.json` (`paths.ledger_file`):
   `{"schema": 1, "experiments": {"<exp>": {"prereg": E, "freeze": E}}}`, with
   `E = {file, commit, sha256, ts, branch, remote_url}` (`file`
   repo-relative, `sha256` of the file's bytes, `ts` UTC
   `YYYY-MM-DDTHH:MM:SSZ`, `branch` the experiment branch, `remote_url`
   `origin`'s URL); the PREREG entry adds `baseline_commit` and
-  `case_set_version`. Updated under an `flock` on `paths.ledger_lock_file`
+  `case_set_version`; the FREEZE entry adds `cases` (the frozen n),
+  `treatment_commit` and `treatment_harness_hash`. Updated under an `flock` on `paths.ledger_lock_file`
   and written atomically (temp file in the same folder, `os.replace`, then
   an fsync of the folder). A ledger that doesn't parse is a refusal, never
   overwritten. Re-locking identical content is a no-op (the first entry
@@ -950,8 +968,10 @@ nothing.
   at `refs/heads/<branch>` (local, works offline) must both equal it. A
   baseline needs PREREG in force and must run on exactly `baseline_commit`;
   a treatment needs PREREG and FREEZE and must run on a commit of the
-  experiment branch that is neither `baseline_commit` nor an ancestor of it.
-  After the export, the run's case-set version (at the pinned case commit)
+  experiment branch that is neither `baseline_commit` nor an ancestor of it,
+  and whose harness hash (`collect.harness_hash`) is the FREEZE entry's
+  `treatment_harness_hash` (#45: no harness edit once the baseline has been
+  seen; an entry without one is refused). After the export, the run's case-set version (at the pinned case commit)
   must equal PREREG's `case_set_version`. The
   hashes in force go into `record.json`'s `lock_hashes` (a baseline run
   after the FREEZE lock stamps FREEZE too). A refusal is a `RunError`:
@@ -972,9 +992,11 @@ resume).
   experiment `branch` come from PREREG.md's `## Parameters`
   (`experiment.parse_prereg`), read only through `lock.read_locked`. Once
   FREEZE is locked, n is the **frozen n**: `cases` in FREEZE.md's own
-  `## Parameters` YAML-subset block (`experiment.parse_freeze`; #45 owns the
-  rest of that block), for both arms. A FREEZE without that block, or a
-  frozen n below PREREG's, is refused. The cases are the first n IDs of
+  `## Parameters` YAML-subset block (`experiment.parse_freeze`, *Freeze*
+  below), for both arms. A FREEZE without a valid block, or a frozen n
+  below PREREG's, is refused (and `rig lock freeze` refuses to lock one).
+  After the freeze the baseline arm fills only the added cases' slots (the
+  next IDs in sorted order); the treatment waits for them. The cases are the first n IDs of
   `cases/SET` **in sorted order** at `MUNGER_CASES_REF`, whose case-set
   version must be PREREG's. Not file order: the version hashes the sorted
   IDs, so a reordered SET keeps its version, and both arms must still run
@@ -983,8 +1005,10 @@ resume).
   treatment runs on the experiment branch's tip, **pinned once**: the first
   treatment run fixes it, and a resumed arm keeps the commit its earlier
   runs used (from the index) even if the branch has moved since (it says
-  so on stderr). Runs get `commit=`, so the record's `branch` is `null`;
-  the run list names the branch.
+  so on stderr). Its harness hash must be FREEZE.md's
+  `treatment_harness_hash`, else the treatment is refused before anything
+  runs (the run gate checks it again). Runs get `commit=`, so the record's
+  `branch` is `null`; the run list names the branch.
 - **Schedule.** A slot is (case, run number). Round k is run k of every
   case, in case order; round k finishes before round k+1 starts (the
   pre-registered "run order within an arm"), with up to
@@ -998,6 +1022,17 @@ resume).
   is skipped, a half-done one continues its chain, an exhausted one stays
   given up (and stops the arm: it needs a person). Lines that are not one
   chain are a refusal.
+- **Recovering a given-up slot** (#45). `rig run-arm <exp> <arm>
+  --reset-slot CASE RUN --reason TEXT` runs nothing: if that slot's chain is
+  3 discarded attempts (no valid run), it appends `{ts, experiment, arm,
+  case_id, run_number, retired_run_ids, reason}` to the private
+  `slot-resets.jsonl` (`paths.slot_resets_file`) and prints it. Retired runs
+  stay on disk and in the index (append-only) but belong to no slot, so the
+  next `run-arm` starts the slot on a fresh chain of up to 3 attempts. A
+  slot with a valid run or fewer attempts can't be reset (exit 1); without a
+  non-blank `--reason` it is a usage error (exit 2). The case is never
+  dropped and n never changes. Fix the cause first (the attempts' failed
+  checks are in the run list).
 - **Stopping.** A refusal part-way, an exhausted slot, a crash or SIGINT /
   SIGTERM stops new slots from starting; the runs in flight finish and are
   recorded. A second signal does the same (dying would leave their `claude`,
@@ -1194,6 +1229,85 @@ Full rules in the module docstring.
   shingled, though its company name is caught; a paraphrase shorter than 8
   words is not caught.
 
+## Freeze (`experiment_report.py freeze <exp>`)
+
+#45, `rig/freeze.py` (not a `RUNNER_FILES` module), with the stages' shared
+plumbing in `rig/report.py`. Run in the public repo with the experiment
+branch checked out (or `--repo`), once the baseline arm is complete and
+before any treatment run. Exit 0 when FREEZE.md is written or the
+experiment stopped at the ceiling; 1 on a refusal (on stderr; nothing public
+written); 2 usage. Details in the module docstring.
+
+- **Inputs.** PREREG.md through `lock.read_locked`; the baseline's runs as
+  `rig run-arm` sees them (`arm.plan`: the valid run ending each slot's
+  chain, for PREREG's n cases x runs); each scored with `score.score_run`.
+  It holds the rig's run lock while it reads them.
+- **Refusals.** FREEZE.md already locked; another branch checked out; a
+  `run-arm` or shakedown running; a baseline slot without a valid run; a
+  baseline run of the experiment unfinished or unclassified; **any baseline
+  run of the experiment made with the self-test gate bypassed**; a used run
+  not collected, not valid, under another PREREG, harness commit, case or
+  case-set version; an answer key for another case tree; a leak.
+- **Ceiling.** Case score = mean of its runs' read coverage; the baseline
+  mean = mean of the case scores. Above `rule.CEILING` (85%): outcome
+  **Stopped at ceiling**, written to `RESULT.md`'s generated `outcome`
+  section and `results.public.json` (`stage: freeze`, `outcome`,
+  `stopped_at_ceiling`, `mean_read_coverage`, `ceiling`, `n`,
+  `runs_per_case`, `case_set_version`, `baseline_commit`,
+  `baseline_run_ids`), recorded privately; no FREEZE.md.
+- **Power re-check.** `stats.power_recheck` on the case scores' runs; frozen
+  n = PREREG's n + `cases_to_add` (n only grows). The added cases are the
+  next IDs of `cases/SET` in sorted order, so **spare cases must be in
+  `cases/SET` before PREREG is locked** (the case-set version pins the set)
+  and must sort after the first n. If the set is too small (shortfall) the
+  numbers are recorded privately, no FREEZE.md is written, and it exits 1:
+  that case set can't reach the pre-registered power.
+- **Stable-read list.** Per case, the reports read in at least
+  `ceil(rule.STABLE_READ x runs)` of its baseline runs, in key order, saved
+  as `stable-read.json` in the private twin (`paths.stable_read_file`:
+  `{schema, experiment, rule: {stable_read, runs_per_case, min_reads},
+  baseline_run_ids, stable_read: {case: [file]}}`); FREEZE.md publishes only
+  the sha256 of that file's bytes. It covers PREREG's n cases; an added
+  case's stable-read reports follow the same rule from its own baseline
+  runs (#46), which all finish before any treatment run.
+- **Treatment pin.** FREEZE.md records the experiment branch's tip when it
+  is generated (`treatment_commit`) and its harness hash
+  (`treatment_harness_hash`); the lock copies both into the ledger, and
+  `run-arm` and the run gate refuse a treatment run with another harness
+  hash. Commits after the freeze (FREEZE.md itself, notes) are fine;
+  harness edits are not.
+- **FREEZE.md** opens with `## Parameters` (YAML subset,
+  `experiment.FREEZE_KEYS`, read by `experiment.parse_freeze`, which
+  requires exactly these keys): `experiment`, `cases` (frozen n),
+  `prereg_cases`, `runs_per_case`, `case_set_version`, `baseline_commit`,
+  `treatment_commit`, `treatment_harness_hash`, `mean_read_coverage`,
+  `ceiling`, `stopped_at_ceiling` (false), `sigma2`, `target_lift`,
+  `assumed_omega`, `z_alpha`, `z_beta`, `power`, `min_cases`, `n_required`,
+  `cases_to_add`, `stable_read_sha256`, `baseline_run_ids` (ordered by case,
+  then run number). The prose below is rendered from the same values: the
+  ceiling result, the power inputs and result, the stable-read hash, the
+  pin, the run IDs and the next steps. No case ID, report name or per-case
+  number is public.
+- **The order after it** (settled by #45): commit and push FREEZE.md, `rig
+  lock freeze <exp>` (which recomputes and checks it); `rig run-arm <exp>
+  baseline` (runs only the added cases, using the frozen n); `rig run-arm
+  <exp> treatment` (refused until every baseline slot of the frozen n has a
+  valid run).
+- **Private outputs** (`rig/report.py`): `results.json`
+  (`paths.private_results_file`, one key per stage; `freeze` holds per case
+  its opaque ID, mean and runs (run ID, run number, coverage, reports read
+  and unread), the power inputs and result, `frozen_n`, `set_size`,
+  `shortfall`, `stable_read`, and the pin) and `PRIVATE.md`
+  (`paths.private_report_file`, generated section `freeze`).
+- **Shared plumbing for #46/#47** (`rig/report.py`): generated sections are
+  `<!-- generated: <name> -->` ... `<!-- /generated: <name> -->`
+  (`set_section` replaces only what is between them; `result_skeleton`
+  starts a new RESULT.md with the human sections Interpretation, Next step,
+  Merge line and Kept-addition tag); `update_private_results(name, stage,
+  data)`; `opaque_ids(cases)` (the frozen cases, sorted, as `C01`...). Check
+  every public text with `leak.check_text` before writing anything, then
+  write each with `leak.write_public`.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
@@ -1218,4 +1332,9 @@ tests/fixtures/ transcripts/stream-json/ and transcripts/session-jsonl/
 Private case repo (at `MUNGER_CASES`): `cases/<case_id>/{case.yaml, TASK.md,
 documents/NN_<genre>.md}`, `cases/TASK_TEMPLATE.md`, `cases/SET`.
 `MUNGER_PRIVATE`: `keys/<case_id>.yaml` (+ `.md`), `runs/index.jsonl`,
-`runs/<run_id>/`, `experiments/NNN-<slug>/`, `ledger.json`.
+`runs/<run_id>/`, `experiments/NNN-<slug>/` (`<arm>-runs.json`,
+`slot-resets.jsonl`, `stable-read.json`, `results.json`, `PRIVATE.md`),
+`ledger.json`.
+
+Public repo: `experiments/NNN-<slug>/{PREREG.md, FREEZE.md, RESULT.md,
+results.public.json}`.

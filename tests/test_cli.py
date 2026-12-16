@@ -9,6 +9,7 @@ RIG_SUBCOMMANDS = (
     "selftest", "shakedown", "init", "lock", "run-arm", "leak-check",
 )
 REPORT_STAGES = ("freeze", "confirm", "final")
+REPORT_STUBBED = ("confirm", "final")  # freeze landed in #45
 # Subcommands whose ticket has landed; every other one is still a stub.
 IMPLEMENTED = ("render", "set-version", "key", "init", "check", "export", "score",
                "run", "lock", "selftest", "leak-check", "shakedown", "run-arm")
@@ -83,6 +84,7 @@ class ReporterCli(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             for stage in REPORT_STAGES:
                 self.assertIn(stage, res.stdout)
+            for stage in REPORT_STUBBED:
                 with self.subTest(stage=stage):
                     stub = support.run_report([stage, "001-read-before-stop"], env, cwd=tmp)
                     self.assertEqual(stub.returncode, EXIT_NOT_IMPLEMENTED)
@@ -92,6 +94,18 @@ class ReporterCli(unittest.TestCase):
                     self.assertEqual(opt_first.returncode, EXIT_NOT_IMPLEMENTED, opt_first.stderr)
                     self.assertIn("not implemented", opt_first.stderr)
             self.assertEqual(support.run_report(["publish"], env, cwd=tmp).returncode, 2)
+
+    def test_freeze_is_not_a_stub(self):
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            res = support.run_report(["freeze", "001-read-before-stop", "--dry-run"], env, cwd=tmp)
+            self.assertEqual(res.returncode, 2, res.stderr)  # an unknown option: usage error
+            res = support.run_report(["freeze"], env, cwd=tmp)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            res = support.run_report(["freeze", "001-read-before-stop"], env, cwd=tmp)
+            self.assertEqual(res.returncode, 1, res.stderr)  # not a git repository: refused
+            self.assertIn("refused", res.stderr)
+            self.assertNotIn("not implemented", res.stderr)
 
     def test_reporter_is_named_as_fixed_by_19(self):
         self.assertTrue((support.REPO_ROOT / "scripts" / "experiment_report.py").is_file())

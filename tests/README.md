@@ -51,6 +51,14 @@ Import it first in every test module (it puts the repo root on `sys.path`).
   it, and its record says `selftest_bypassed: true`);
   `install_fake_claude(..., selftest_bypass=False)` leaves it out, for the
   gate's own tests (`test_selftest.py`).
+- **Runs the reporter accepts** (#45). The freeze reporter (and `rig lock
+  freeze`) refuse bypassed baseline runs, so tests whose runs reach them use
+  `support.plant_selftest_pass(env)` (a passed attempt for this
+  RUNNER_VERSION and the fake's default version in the world's
+  `selftest.json`) with `install_fake_claude(..., selftest_bypass=False)`:
+  `test_run_arm.ArmWorld` does, and `test_lock.LockWorld.go_live()`. The
+  planted pass is for the RUNNER_VERSION at plant time: editing a
+  `RUNNER_FILES` module while such tests run makes their runs refused.
 
 ## `fixtures/cases/` and `fixtures/render/`
 
@@ -137,6 +145,7 @@ Protocol (environment variables the rig passes through):
 | `FAKE_CLAUDE_ANSWER` | Text written to `<cwd>/out/answer.md`. |
 | `FAKE_CLAUDE_SESSION` | Session scenario: a folder in `fixtures/transcripts/session-jsonl/` (`read_all`) or an absolute path. Written as `<session-id>.jsonl` and `<session-id>/subagents/*.jsonl` under `<claude home>/projects/<slug>/`: `<claude home>` is `$CLAUDE_CONFIG_DIR` or `$HOME/.claude` (so `$MUNGER_CLAUDE_HOME` in a world), `<slug>` the cwd with every non-alphanumeric character replaced by `-` (`paths.claude_project_dir`). Refuses (exit 98) to write under the real user's home. |
 | `FAKE_CLAUDE_PROJECT_FILES` | JSON object `{path relative to the project folder: text}`: other files Claude Code may leave in `<claude home>/projects/<slug>/` (e.g. `<session>.jsonl.superseded-<ts>`, `memory/MEMORY.md`), written after the session. Refuses (exit 98) the real home. |
+| `FAKE_CLAUDE_READS` | Which reports each run reads (#45): a JSON object `{marker: [[position, ...], ...]}`. The marker is a string in the prompt (a synthetic case's company, `Example Holdings C01`, from its `TASK.md`); the Nth run call whose prompt holds it (counted in the record, whose start lines carry `reads_marker`) reads element N's 1-based positions among the export's `documents/` in file-name order (past the end: the last element). Each read is a `Bash` `cat` whose tool result is the whole report, inserted after the fixture's first line, so it needs a fixture (`own_text`: no sensor anywhere else). Rounds run one after another, so the Nth run of a case is its run number N (unless a run was re-run). `test_freeze.py` uses it to give each run a known read coverage. |
 | `FAKE_CLAUDE_STDERR` | Text written to stderr. |
 | `FAKE_CLAUDE_STALL_AFTER_LINE`, `FAKE_CLAUDE_STALL_SECONDS` | Mid-stream pause: after line K of the replayed fixture (1-based, flushed), sleep N seconds (a float), then replay the rest. Set both or neither (exit 98 otherwise). A run that goes quiet partway through, for #29's stall rule with a short timeout: `install_fake_claude(env, rec, fixture="read_all", stall_after_line=1, stall_seconds=600)` and `rig run --timeout 2` leave a one-line transcript. |
 | `FAKE_CLAUDE_STALL` | Seconds to sleep before exiting (`forever` = a day): a hung run, for the runner's timeout. |

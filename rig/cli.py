@@ -229,6 +229,12 @@ def _configure_run_arm(parser):
     parser.add_argument("--stall-seconds", type=_positive_seconds, default=None,
                         help="kill a run once no stream event has arrived for this many "
                              "seconds (default: rig/runner.py's STALL_MINUTES, 10 minutes)")
+    parser.add_argument("--reset-slot", nargs=2, metavar=("CASE", "RUN"), default=None,
+                        help="instead of running: give a slot that was given up (no valid run "
+                             "after 3 attempts) a fresh chain of attempts, recorded with "
+                             "--reason; the next run-arm fills it")
+    parser.add_argument("--reason", default=None,
+                        help="why the slot is reset (required with --reset-slot)")
 
 
 def cmd_run_arm(args):

@@ -262,6 +262,30 @@ def arm_run_list_file(name, arm, env=None):
     return private_experiment_dir(name, env) / ("%s-runs.json" % arm)
 
 
+def slot_resets_file(name, env=None):
+    """``slot-resets.jsonl`` in experiment ``name``'s private twin: the slots a
+    person reset after they were given up (``rig run-arm --reset-slot``, #45)."""
+    return private_experiment_dir(name, env) / "slot-resets.jsonl"
+
+
+def private_results_file(name, env=None):
+    """``results.json`` in experiment ``name``'s private twin: the reporter's
+    private results, one key per stage (#45-#47)."""
+    return private_experiment_dir(name, env) / "results.json"
+
+
+def private_report_file(name, env=None):
+    """``PRIVATE.md`` in experiment ``name``'s private twin: the reporter's
+    private write-up, one generated section per stage (#45-#47)."""
+    return private_experiment_dir(name, env) / "PRIVATE.md"
+
+
+def stable_read_file(name, env=None):
+    """``stable-read.json`` in experiment ``name``'s private twin: the frozen
+    stable-read report list; FREEZE.md publishes only its sha256 (#45)."""
+    return private_experiment_dir(name, env) / "stable-read.json"
+
+
 def runs_lock_file(env=None):
     """``runs.lock``: the rig's run lock (rig/runlock.py), the ``flock`` that
     keeps ``rig run-arm`` (#41) and ``rig shakedown`` (#36) from running at

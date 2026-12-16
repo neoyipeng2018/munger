@@ -387,6 +387,28 @@ assert_claude_is_fake(os.environ)
 SELFTEST_BYPASS = "RIG_SELFTEST_BYPASS"
 
 
+FAKE_CLAUDE_VERSION = "2.1.341 (Claude Code)"  # what the fake's --version prints by default
+
+
+def plant_selftest_pass(env):
+    """Record a passed ``rig selftest`` attempt for this RUNNER_VERSION and the
+    fake's default ``claude --version``, so runs go through the real gate
+    (#34) rather than the test-only bypass. The reporter (#45) refuses
+    bypassed runs, so any test whose runs reach it needs this, with
+    ``install_fake_claude(..., selftest_bypass=False)``."""
+    res = run_rig(["runner-version"], env)
+    if res.returncode != 0:
+        raise AssertionError("rig runner-version failed: %s" % res.stderr)
+    path = paths.selftest_file(env)
+    assert_not_real(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema": 1, "attempts": [{
+        "attempt_id": "st-planted-pass", "passed": True,
+        "runner_version": res.stdout.strip(), "claude_version": FAKE_CLAUDE_VERSION,
+        "ended_at": "2026-01-01T00:00:00Z"}]}), encoding="utf-8")
+    return path
+
+
 def install_fake_claude(env, record, selftest_bypass=True, **settings):
     """Point ``env`` at the fake claude; returns ``env`` (changed in place).
 
