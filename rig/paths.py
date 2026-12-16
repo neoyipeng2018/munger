@@ -208,6 +208,29 @@ def run_answer_file(run_dir):
     return Path(run_dir) / "answer.md"
 
 
+def run_stderr_file(run_dir):
+    """``stderr.log`` (claude's stderr) in a run directory."""
+    return Path(run_dir) / "stderr.log"
+
+
+def run_addition_log_file(run_dir):
+    """``addition-log.jsonl`` in a run directory: ``$RIG_ADDITION_LOG``, which an
+    addition (a hook) may append to. Outside the export, under the private root."""
+    return Path(run_dir) / "addition-log.jsonl"
+
+
+def claude_project_slug(cwd):
+    """The folder name Claude Code gives a session's project: the cwd with every
+    character other than ``A-Z``, ``a-z``, ``0-9`` replaced by ``-``."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+
+def claude_project_dir(cwd, env=None):
+    """``<MUNGER_CLAUDE_HOME>/projects/<slug>/``: where Claude Code persists the
+    sessions of a run whose cwd is ``cwd`` (``<session>.jsonl``, ``<session>/subagents/``)."""
+    return claude_projects_dir(env) / claude_project_slug(os.path.abspath(str(cwd)))
+
+
 def private_experiments_dir(env=None):
     return private_root(env) / EXPERIMENTS
 

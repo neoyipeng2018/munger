@@ -298,12 +298,57 @@ class PreregContents(Base):
         self.assertNotIn(rule.PENDING_MARK, s)  # the value lives only in ## Parameters
         self.assertIn("case_set_version: %s" % rule.PENDING_MARK, self.section("Parameters"))
 
-    def test_run_line_is_a_marked_placeholder_for_26(self):
+    def test_run_line_is_rendered_from_the_rig_constants(self):
+        # #26: the run line is no longer pending. Values written by hand, so a
+        # change to rig/runline.py must change this test too.
         s = self.section("Run line")
-        self.assertIn(rule.PENDING_MARK, s)
-        self.assertIn("#26", s)
-        for field in ("Model:", "Effort:", "Command:"):
-            self.assertIn(field, s)
+        self.assertNotIn(rule.PENDING_MARK, s)
+        self.assertIn("- Model: `claude-sonnet-5-5`", s)
+        self.assertIn("- Effort: `medium`", s)
+        self.assertIn("- Max turns: 60", s)
+        self.assertIn("- Tools: `Read,Bash,Edit,Write,Skill,Task,ToolSearch`", s)
+        command = re.search(r"```sh\n(.*?)\n```", s, re.S).group(1)
+        expected = (
+            "cd {EXPORT} && \\\n"
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 RIG_ADDITION_LOG={RUN_DIR}/addition-log.jsonl \\\n"
+            "claude -p {PROMPT} \\\n"
+            "  --model claude-sonnet-5-5 \\\n"
+            "  --effort medium \\\n"
+            "  --setting-sources project \\\n"
+            "  --strict-mcp-config \\\n"
+            "  --tools Read,Bash,Edit,Write,Skill,Task,ToolSearch \\\n"
+            "  --allowedTools Read,Bash,Edit,Write,Skill,Task,ToolSearch \\\n"
+            "  --permission-mode dontAsk \\\n"
+            "  --settings '{\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true,"
+            "\"allowUnsandboxedCommands\":false,\"filesystem\":{\"denyRead\":[\"/Users\","
+            "\"{EXPORT_ROOT}\"],\"allowRead\":[\"{EXPORT}\"],\"denyWrite\":[\"{EXPORT}/.claude\","
+            "\"{EXPORT}/CLAUDE.md\",\"{EXPORT}/AGENTS.md\",\"{EXPORT}/TASK.md\","
+            "\"{EXPORT}/documents\"]}}}' \\\n"
+            "  --disallowedTools 'Read(//Users/**)' 'Edit(//Users/**)' 'Write(//Users/**)' "
+            "'Edit(/{EXPORT}/.claude/**)' 'Write(/{EXPORT}/.claude/**)' 'Edit(/{EXPORT}/CLAUDE.md)' "
+            "'Write(/{EXPORT}/CLAUDE.md)' 'Edit(/{EXPORT}/AGENTS.md)' 'Write(/{EXPORT}/AGENTS.md)' "
+            "'Bash(chmod *)' 'Bash(chflags *)' \\\n"
+            "  --max-turns 60 \\\n"
+            "  --include-hook-events \\\n"
+            "  --session-id {SESSION_ID} \\\n"
+            "  --output-format stream-json \\\n"
+            "  --verbose \\\n"
+            "  < /dev/null > {RUN_DIR}/transcript.jsonl 2> {RUN_DIR}/stderr.log"
+        )
+        self.assertEqual(command, expected)
+        for needle in ("{EXPORT_ROOT}", "`/private/tmp/mr`", "{PROMPT}", "TASK.md",
+                       "The documents folder is {EXPORT}/documents. Write your answer to "
+                       "{EXPORT}/out/answer.md.", "--no-session-persistence", "CLAUDE_CONFIG_DIR",
+                       "#18", "parent folder", "owned"):
+            self.assertIn(needle, s)
+
+    def test_run_line_does_not_depend_on_the_environment(self):
+        # PREREG.md is hashed into the ledger: the same text whatever the roots.
+        from rig import experiment
+        a = experiment.render_prereg("001-x", "b", "read_coverage", "up", "H.", 10, 5)
+        with mock.patch.dict(os.environ, {paths.EXPORT_ROOT: "/elsewhere/mr", "HOME": "/nowhere"}):
+            b = experiment.render_prereg("001-x", "b", "read_coverage", "up", "H.", 10, 5)
+        self.assertEqual(a, b)
 
     def test_rule_parameters(self):
         s = self.section("Rule parameters")
@@ -461,10 +506,9 @@ class PendingMarkOnlyOnPendingFields(Base):
         self.w.checkout_new("coverage-read-before-stop")
         self.ok(self.w.init("coverage-read-before-stop", "read-before-stop",
                             "--case-set-version", "abc123def"))
-        text = self.w.prereg("001-read-before-stop")
-        run_line = re.search(r"^## Run line\n.*?(?=^## )", text, re.S | re.M).group(0)
-        rest = text.replace(run_line, "")
-        self.assertNotIn(rule.PENDING_MARK, rest)
+        # With the case-set version given and the run line rendered (#26),
+        # nothing is pending.
+        self.assertNotIn(rule.PENDING_MARK, self.w.prereg("001-read-before-stop"))
 
 
 class ParsePrereg(Base):

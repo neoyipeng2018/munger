@@ -120,10 +120,12 @@ The rule's values live in two modules and nowhere else: `rig/stats.py`
 (`TARGET_LIFT`, `ASSUMED_OMEGA`, `Z_ALPHA`, `Z_BETA`, `MIN_CASES`) and
 `rig/rule.py` (n cases × runs, minimum runs per case, parallel runs, ceiling, power, α, lift floor, interval level,
 stable-read, flag, confirmation runs, Fisher α, metrics, diagnostics).
-`rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them. Fields a
-later ticket owns are rendered with `rule.PENDING_MARK` (`PENDING`): the run
-line (#26) and, unless `--case-set-version` is given, the case-set version
-(#23). `rig lock` (#40) should refuse a `PREREG.md` that still contains it.
+`rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them, and its
+`## Run line` section from `rig/runline.py` (#26), with placeholders
+(`{EXPORT}`, `{PROMPT}`, ...) for the per-run values so the text doesn't
+depend on the environment. Unless `--case-set-version` is given, the
+case-set version (#23) is rendered with `rule.PENDING_MARK` (`PENDING`);
+`rig lock` (#40) should refuse a `PREREG.md` that still contains it.
 `PREREG.md` opens with a `## Parameters` YAML-subset block (experiment,
 branch, baseline, metric, direction, cases, runs_per_case,
 case_set_version); later tickets read it with `experiment.parse_prereg`, not
@@ -216,6 +218,71 @@ repo of the current folder.
   (its chmods never follow a symlink the agent left in `out/`);
   it refuses anything that is not a real `<16 hex>` folder directly under the
   export root.
+
+## Runner (`rig run <case> --branch <branch>`)
+
+#26. `rig/runline.py` holds the **run line** as constants and builders;
+`rig/runner.py` runs it. Both are `RUNNER_FILES` modules.
+
+- **Run line** (`runline.argv`): `claude -p <prompt> --model
+  claude-sonnet-5-5 --effort medium --setting-sources project
+  --strict-mcp-config --tools Read,Bash,Edit,Write,Skill,Task,ToolSearch
+  --allowedTools <same> --permission-mode dontAsk --settings <string>
+  --disallowedTools <rules...> --max-turns 60 --include-hook-events
+  --session-id <fresh uuid4> --output-format stream-json --verbose`. No
+  `--no-session-persistence`. `rig init` prints it in `PREREG.md`.
+- **Sandbox and deny rules.** #18's `--settings` string and
+  `--disallowedTools` list are kept verbatim (`SANDBOX_SETTINGS_18`,
+  `DISALLOWED_TOOLS_18`); #26's comment additions go on top, per run,
+  because they name the run's export:
+  1. `Edit`/`Write` deny rules on the export's `.claude/**`, `CLAUDE.md` and
+     `AGENTS.md` (the file tools are not sandboxed; hooks run outside it);
+  2. sandbox `denyRead` on the export root, `allowRead` on this run's export
+     only, so parallel runs can't read each other's exports;
+  3. `Bash(chmod *)` and `Bash(chflags *)` denied, plus sandbox `denyWrite`
+     on the export's read-only paths (`.claude`, `CLAUDE.md`, `AGENTS.md`,
+     `TASK.md`, `documents`), which is what stops `python3 os.chmod` or
+     `/bin/chmod` (mode and flag changes are writes to the sandbox).
+  The full string for an export `E` under root `R`:
+  `{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["/Users","R"],"allowRead":["E"],"denyWrite":["E/.claude","E/CLAUDE.md","E/AGENTS.md","E/TASK.md","E/documents"]}}}`.
+  Whether Claude Code honours each addition is for the probe self-test
+  (#34) to prove live; the unit tests only pin what is passed.
+- **Prompt** (`runline.prompt`): the export's `TASK.md`, then
+  `\n\nThe documents folder is <export>/documents. Write your answer to
+  <export>/out/answer.md.` (absolute paths).
+- **Environment** (`runline.environment`): the rig's own, minus `MUNGER_*`
+  (an addition must not learn the private root's path), minus every
+  inherited `CLAUDE*` variable and `AI_AGENT` (a parent Claude Code session
+  sets `CLAUDECODE`, `CLAUDE_CODE_*`, ...; `CLAUDE_CONFIG_DIR` is never
+  set), plus `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
+  `RIG_ADDITION_LOG=<run dir>/addition-log.jsonl` (outside the export, for an
+  addition to append to). The login is the normal one. Stdin is
+  `/dev/null`; cwd is the export.
+- **Pre-run checks** (refusal, exit 1, nothing invoked, no run directory):
+  the branch must be a local branch of the public repo (`--repo`, default the
+  current one); `claude` must be on `PATH`; the export root (created `0755`
+  if missing) must be a real folder, with no symlink on its path, owned by
+  the user and not writable by group or others; and no folder from the
+  export root up to `/` may hold a `CLAUDE.md`, `CLAUDE.local.md` or
+  `.claude` (Claude Code loads parent folders' `CLAUDE.md`). Then the case is
+  exported (`export.export`; its refusals apply).
+- **Run directory**: `$MUNGER_PRIVATE/runs/<run_id>/`, `run_id =
+  r<UTC yyyymmddTHHMMSSZ>-<8 hex>`. stdout goes to `transcript.jsonl`,
+  stderr to `stderr.log`, and a provisional `record.json` (`schema` 0)
+  holds the case and commits, the export, the session ID and folder, the
+  argv, the `settings` string, the `disallowed_tools` list, the env
+  additions, timing, `exit_code` and `timed_out`. #27 owns the full record
+  and collection (answer, manifest, session, export deletion, purge); until
+  then the export is kept.
+- **Ending.** `rig run` prints the run directory. It exits 1 if `claude`
+  exited non-zero or ran past `--timeout` seconds (default 3600; the whole
+  process group is killed). Leftover processes in the group are killed
+  either way.
+- **In-process API**: `runner.run(case_id, branch, repo=None, env=None,
+  timeout=...)` returns a `RunResult` (`run_id`, `run_dir`, `export`,
+  `session_id`, `exit_code`, `timed_out`) or raises `RunError` /
+  `export.ExportError`. `paths.claude_project_dir(export)` is where Claude
+  Code persists the run's session.
 
 ## Case check (`rig check <case>`)
 
