@@ -1507,6 +1507,49 @@ written, public or private); 2 usage. Details in the module docstring.
   `final.RESULT_SECTIONS`, a new public number a key in
   `final.public_results` (and in `leak.PUBLIC_JSON_KEYS`, with a test).
 
+### Cost and activity (#50)
+
+`rig/costactivity.py` (not a `RUNNER_FILES` module; details in its
+docstring). `final.compute` calls `costactivity.compute`; the stage adds
+RESULT.md's `cost-activity` section, `results.public.json`'s
+`cost_activity` and `results.json`'s `final.cost_activity`. It reads the
+records' `telemetry` and `activity` (re-parsed with `telemetry.parse` if a
+record lacks them), the transcripts and the keys, and knows nothing about
+which addition a branch carries.
+
+- **Cost** (story 27), over the main runs (run numbers 1..`runs_per_case`)
+  of each arm: per run `cost_usd` (the last result's `total_cost_usd`),
+  `turns` and the four token counts summed over `models`; per arm their
+  total, mean and median, `runs_without_cost`, and the served efforts.
+- **Firings** per arm (main runs): activity entries counted by `mechanism`,
+  `event`, `action` and `source` (`stream` and `addition_log` kept apart:
+  a hook's firing and the line it logged are one firing).
+- **The treatment's mechanism** (story 73): the `(mechanism, event)` of
+  every hook entry and every addition-log line in the treatment's scored
+  runs. Skill and subagent calls are left out: the agent can make them in
+  either arm. **If any scored baseline run (confirmation and reused runs
+  included) has an entry with one of those signatures, `final` refuses and
+  writes nothing**: the arms were not what was pre-registered. A treatment
+  with no hook or addition-log entry has nothing to check, and the section
+  says so.
+- **What the firings named, and what was read afterwards.** `items` are
+  matched to the run's reports by file name (last path component); others
+  are only counted. Each report named is taken at its first naming in a
+  run, at the entry's `turn_index`; an addition-log line without one takes
+  the paired stream entry's (same `mechanism` and `event`, same place in
+  order, only if the counts match), else its timing is unknown. A tool
+  result is *after* turn `t` if its call was in a main-agent message
+  numbered above `t` (a subagent's calls: their `Task` call's message).
+  Read afterwards = the sensor is in such a result; in full = those results
+  cover all its content lines (the full-read attribution); how = the tool
+  of the first result showing the sensor (`subagent` for a subagent's).
+- **Public text.** Reports only by position, cases by opaque ID; no
+  activity `message`, item text or report name. Event, tool and effort
+  names are published only if they look like identifiers (else `other`);
+  an event name only if Claude Code itself reported it (a stream entry's
+  event), since an addition-log line's event is whatever the hook wrote.
+  With no mechanism to check, `baseline_firings` is `null`.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
