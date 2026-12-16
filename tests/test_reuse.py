@@ -296,8 +296,9 @@ class NotEligible(ReuseWorld):
                 self.assertEqual(self.run_list2()["reuse_misses"], [])
 
     def test_a_run_made_under_the_selftest_bypass_is_not_reused_by_a_gated_arm(self):
-        # The fake has no rig selftest pass, so these runs are bypassed: the
-        # reporter must refuse them, so a gated arm must not inherit one.
+        # Runs made under the test-only bypass: the reporter must refuse
+        # them, so a gated arm must not inherit one.
+        self.install(selftest_bypass=True)
         first = self.first_baseline(cases=1, runs=1)
         rid = first[("C01", 1)]
         self.assertTrue(index.latest(self.env)[rid]["selftest_bypassed"])

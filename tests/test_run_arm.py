@@ -46,9 +46,10 @@ class ArmWorld(LockWorld):
     # -- setup -----------------------------------------------------------------
 
     def install(self, **fake):
-        settings = dict(fixture="own_text", answer=ANSWER)  # no sensor in a tool result: valid for any case
+        settings = dict(fixture="own_text", answer=ANSWER,  # no sensor in a tool result: valid for any case
+                        selftest_bypass=False)
         settings.update(fake)
-        support.install_fake_claude(self.env, self.record, selftest_bypass=False, **settings)
+        support.install_fake_claude(self.env, self.record, **settings)
 
     def experiment(self, cases=4, runs=2, lock=True):
         """``rig init``, then set n and runs in PREREG's ## Parameters, commit,
