@@ -6,6 +6,11 @@ Run from the repo root:
 python3 -m unittest discover -s tests
 ```
 
+This is the one supported command. It works whether or not `tests/` has an
+`__init__.py` (test modules `import support` from the start directory). Bare
+`python3 -m unittest` is not supported: with `tests/__init__.py` present it
+imports the modules as `tests.*`, and `import support` fails.
+
 Conventions are in `rig/README.md`. In short: standard library only, drive
 public entry points, and never touch the real `~/munger-private`,
 `~/.claude` or `/private/tmp/mr`.
