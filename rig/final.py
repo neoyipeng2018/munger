@@ -129,6 +129,17 @@ def _floor():
     return "%g" % (100 * rule.LIFT_FLOOR)
 
 
+def _lift_points(lift):
+    """The mean lift (an exact fraction) in points, to one decimal unless that
+    would put it on the other side of the floor (4.977 is "4.98", not "5.0")."""
+    exact = 100 * lift
+    for digits in range(1, 10):
+        text = "%.*f" % (digits, exact)
+        if (Fraction(text) >= 100 * LIFT_FLOOR) == (lift >= LIFT_FLOOR):
+            return text
+    return str(float(exact))
+
+
 def _float(x):
     """JSON-safe: an infinite interval bound is ``None``."""
     x = float(x)
@@ -555,7 +566,7 @@ def _reason(result):
     if result["outcome"] == OUTCOME_REGRESSION:
         return ("A regression flag was confirmed, which vetoes the merge whatever the lift "
                 "(%s)." % ("p = %.4g, mean lift %s points" % (result["p"],
-                                                              _points(float(result["lift"])))))
+                                                              _lift_points(result["lift"]))))
     if result["outcome"] == OUTCOME_WIN:
         return ("The lift is significant (p = %.4g < %g) and at least the %s-point floor, with "
                 "no confirmed regression." % (result["p"], rule.ALPHA, floor))
@@ -587,7 +598,7 @@ def render_outcome(result):
     lines = ["## Outcome", "",
              "**%s.** %s" % (result["outcome"], _reason(result)), "",
              "- Mean lift in read coverage: **%s points** (%g%% sign-flip interval by test "
-             "inversion: %s)." % (_points(float(result["lift"])), 100 * rule.INTERVAL_LEVEL,
+             "inversion: %s)." % (_lift_points(result["lift"]), 100 * rule.INTERVAL_LEVEL,
                                   _interval_text(result["interval"])),
              "- Exact one-sided sign-flip test over all 2^%d flips of the per-case mean "
              "differences: p = %.4g (alpha %g)." % (n, result["p"], rule.ALPHA),
@@ -837,7 +848,7 @@ def run_final(name, repo=None, env=None, out=sys.stdout):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         leak.write_public(path, body, env, forbidden=forbidden)
     print("%s: mean lift %s points (%s), p = %.4g, %d cases; wrote %s and %s"
-          % (result["outcome"], _points(float(result["lift"])),
+          % (result["outcome"], _lift_points(result["lift"]),
              _interval_text(result["interval"]), result["p"], len(result["cases"]),
              result_path, json_path), file=out)
     return 0

@@ -28,7 +28,9 @@ from fractions import Fraction
 import support
 from test_confirm import CONFIRM, READ_12, READ_123, SIX, ConfirmWorld, fisher
 from test_freeze import FILES, RESULT, RESULTS_PUBLIC
+from test_freeze import marker
 from test_lock import ADDITION, BRANCH, EXP
+from test_reuse import SECOND, ReuseWorld
 from test_run_arm import INFRA
 
 from rig import paths
@@ -298,6 +300,94 @@ class NotShownUnderTheFloor(FinalWorld):
         self.assertIn("4.6 points", text)
 
 
+class NotShownJustUnderTheFloor(FinalWorld):
+    # C01-C04 have 8 reports, C05-C06 have 9 (#20 allows 8-10). The baseline
+    # reads the first 6 in both runs; the treatment reads 7 then 6 in C01-C03
+    # (+1/16 each) and in C05-C06 (+1/18 each), and 6 in C04 (0). Mean lift
+    # (3/16 + 2/18) / 6 = 43/864 = 4.977 points: under the 5-point floor,
+    # though "%.1f" rounds it to 5.0. p = 2/64 (F = {} and {C04}): significant.
+    # Interval: at delta = 1/36, F = {}, {C04}, {C04, C05} and {C04, C06} have
+    # a sum <= 0 (4/64, accepted; just below, 2/64); at delta = 1/16 the 8
+    # subsets of C01-C03 have a sum >= 0 (8/64, accepted; above, 1/64). So
+    # 1/36 to 1/16.
+    REPORTS = {"C01": 8, "C02": 8, "C03": 8, "C04": 8, "C05": 9, "C06": 9}
+    SIX_READ = [1, 2, 3, 4, 5, 6]
+    SEVEN_READ = [1, 2, 3, 4, 5, 6, 7]
+
+    def test_the_lift_is_never_printed_as_reaching_the_floor_it_misses(self):
+        base = {c: [self.SIX_READ] for c in SIX}
+        treat = {c: [self.SEVEN_READ, self.SIX_READ] for c in ("C01", "C02", "C03", "C05",
+                                                                "C06")}
+        treat["C04"] = [self.SIX_READ]
+        self.through_confirm(base, treat)
+        res = self.ok_final()
+        pub = self.public()
+        self.assertEqual(pub["outcome"], "Not shown")
+        self.assertEqual(pub["p"], 1 / 32)
+        self.assertAlmostEqual(pub["mean_lift"], 43 / 864)
+        self.assertAlmostEqual(pub["interval"][0], 1 / 36)
+        self.assertAlmostEqual(pub["interval"][1], 1 / 16)
+        text = self.result_md()
+        self.assertIn("under the 5-point floor", text)
+        # Not "5.0 points", which reads as meeting the floor.
+        self.assertIn("**4.98 points**", text)
+        self.assertNotIn("5.0 points", text)
+        self.assertIn("mean lift 4.98 points", res.stdout)
+
+
+class Worse(FinalWorld):
+    # Cases where the treatment does worse than the baseline. With 2 runs the
+    # treatment must read every stable-read report in both runs (or be
+    # flagged), so a negative difference comes from a baseline that read an
+    # extra, not stable-read, report in one run. 9 reports a case: C01-C04's
+    # baseline reads the first 6 in both runs and the treatment 7 then 6
+    # (+1/18 each); C05-C06's baseline reads 7 then 6 and the treatment 6 in
+    # both (-1/18 each). Baseline sigma2 = 2 x (1/162) / 6 = 1/486, so the
+    # power re-check still needs only 6 cases (2.169^2 x 1.206 = 5.7).
+    # Differences (1, 1, 1, 1, -1, -1)/18, mean 1/54 (1.9 points). p: F has a
+    # sum <= 0 when it holds at least as many of C01-C04 as... none of them
+    # more than of C05-C06: 1 (no negative case) + 2 x (1 + 4) (one) + (1 + 4 +
+    # 6) (both) = 22, p = 22/64 = 11/32. Interval: at delta = -1/18, d - delta
+    # = (2, 2, 2, 2, 0, 0)/18 and the 4 subsets of C05-C06 have a sum >= 0
+    # (4/64, accepted; below, 1/64): lower bound -1/18. Mirror image above:
+    # upper bound 1/18. Variances: run-to-run 2/162/6 = 1/486 (baseline) and
+    # 4/162/6 = 1/243 (treatment); between cases, case means (12, 12, 12, 12,
+    # 13, 13)/18 and the mirror: 1/1215 each; the differences 4/1215.
+    REPORTS = {c: 9 for c in SIX}
+    SIX_READ = [1, 2, 3, 4, 5, 6]
+    SEVEN_READ = [1, 2, 3, 4, 5, 6, 7]
+
+    def test_cases_that_got_worse_are_counted_and_widen_the_interval(self):
+        base = {c: [self.SIX_READ] for c in SIX[:4]}
+        base.update({c: [self.SEVEN_READ, self.SIX_READ] for c in SIX[4:]})
+        treat = {c: [self.SEVEN_READ, self.SIX_READ] for c in SIX[:4]}
+        treat.update({c: [self.SIX_READ] for c in SIX[4:]})
+        self.through_confirm(base, treat)
+        self.ok_final()
+        pub = self.public()
+        self.assertEqual(pub["outcome"], "Not shown")
+        self.assertEqual(pub["p"], 11 / 32)
+        self.assertAlmostEqual(pub["mean_lift"], 1 / 54)
+        self.assertAlmostEqual(pub["interval"][0], -1 / 18)
+        self.assertAlmostEqual(pub["interval"][1], 1 / 18)
+        self.assertEqual((pub["improved"], pub["worse"], pub["flat"]), (4, 2, 0))
+        self.assertIs(pub["regression"]["confirmed_regression"], False)
+        self.assertEqual(pub["regression"]["regression_flags"], [])
+        six, seven = Fraction(6, 9), Fraction(7, 9)
+        mid = (six + seven) / 2
+        self.assert_case_rows(pub, {"C01": (six, mid), "C02": (six, mid), "C03": (six, mid),
+                                    "C04": (six, mid), "C05": (mid, six), "C06": (mid, six)})
+        self.assertAlmostEqual(pub["run_to_run_variance"]["baseline"], 1 / 486)
+        self.assertAlmostEqual(pub["run_to_run_variance"]["treatment"], 1 / 243)
+        self.assertAlmostEqual(pub["between_case_variance"]["baseline"], 1 / 1215)
+        self.assertAlmostEqual(pub["between_case_variance"]["treatment"], 1 / 1215)
+        self.assertAlmostEqual(pub["between_case_variance"]["difference"], 4 / 1215)
+        text = self.result_md()
+        self.assertIn("| C05 | 72.2% | 66.7% | -5.6 |", text)
+        self.assertIn("Improved 4, worse 2, flat 0", text)
+        self.assertIn("-5.6 to 5.6 points", text)
+
+
 class Regression(FinalWorld):
     # C01: the baseline reads 01 and 02 in both runs; the treatment reads 03,
     # then 01 and 03 (mean 3/6 against 4/6: -1/6), so 01 (read once) and 02
@@ -451,6 +541,43 @@ class Refusals(FinalWorld):
         self.refused_final("Stopped at ceiling")
         self.assertEqual(self.result_md(), before)
         self.assertNotIn("final", self.private_results())
+
+
+class ReusedBaseline(ReuseWorld, FinalWorld):
+    # Experiment 002's baseline reuses run 1 of every case from 001's (#42).
+    # Every case: baseline reads 01 and 02 (2/3), treatment all three (+1/3).
+
+    def test_reused_runs_are_scored_and_checked_against_their_own_ledger(self):
+        self.install(reads={marker(c): {"baseline": [READ_12], "treatment": [READ_123]}
+                            for c in SIX}, treatment_file=ADDITION)
+        first = self.first_baseline(cases=6, runs=1)
+        self.on_main("docs/NOTES.md", "a docs-only change: not part of the harness\n")
+        self.second(cases=6, runs=2)
+        self.ok_arm2("baseline")
+        self.freeze_second(6)
+        self.ok_arm2("treatment")
+        self.assertEqual(self.report("confirm", SECOND).returncode, 0)
+        res = self.report("final", SECOND)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        pub = json.loads((self.repo / "experiments" / SECOND / "results.public.json")
+                         .read_text(encoding="utf-8"))
+        self.assertEqual((pub["outcome"], pub["p"], pub["worse"]), ("Win", 1 / 64, 0))
+        self.assertAlmostEqual(pub["mean_lift"], 1 / 3)
+        self.assertTrue(set(first.values()) <= set(pub["baseline_run_ids"]))
+
+        # A reused run's lock hashes are its own experiment's (001's), not 002's.
+        rid = first[("C01", 1)]
+        mine = self.entry("prereg")  # 001's PREREG lock
+        theirs = self.ledger_data()["experiments"][SECOND]["prereg"]
+        self.assertNotEqual(mine["sha256"], theirs["sha256"])
+        with self.edited_record(rid, lambda r: r["lock_hashes"].update(
+                prereg_sha256=theirs["sha256"], baseline_commit=theirs["baseline_commit"])):
+            res = self.report("final", SECOND)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("lock_hashes do not match the ledger of 001-read-before-stop",
+                          res.stderr)
+        res = self.report("final", SECOND)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":
