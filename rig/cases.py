@@ -41,8 +41,9 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
           "September", "October", "November", "December")
 
 CASE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
-_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
-_PRICE_RE = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?\Z")
+# ASCII digits only: ``\d`` would also accept e.g. full-width or Arabic-Indic digits.
+_ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+_PRICE_RE = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?\Z")
 _PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
 
 
@@ -181,7 +182,10 @@ def _show(commit, path, env):
         data = _git(["cat-file", "blob", "%s:%s" % (commit, rel)], env)
     except CaseError:
         return None
-    return data.decode("utf-8")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CaseError("%s:%s is not valid UTF-8 (%s)" % (paths.cases_ref(env), rel, exc))
 
 
 def _tree_of(case_id, commit, env):
@@ -252,6 +256,8 @@ def _read(path):
             return fh.read()
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise CaseError("%s is not valid UTF-8 (%s)" % (path, exc))
 
 
 def render(case_id, env=None):
@@ -267,6 +273,8 @@ def render(case_id, env=None):
     case = parse_case_yaml(case_text, str(yaml_path))
     out = render_task(template, case, str(yaml_path), str(template_path))
     task = paths.task_file(case_id, env)
+    if task.is_symlink():
+        raise CaseError("%s is a symlink; refusing to write through it" % task)
     with open(str(task), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(out)
     return task

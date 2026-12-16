@@ -178,6 +178,25 @@ class Render(WorldTest):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertNotIn("Traceback", res.stderr)
 
+    def test_non_utf8_case_yaml_is_refused_without_a_traceback(self):
+        path = self.world.cases_repo / "cases" / "C01" / "case.yaml"
+        path.write_bytes(path.read_bytes().replace(b"Example", b"Ex\xe9mple"))
+        res = self.rig("render", "C01")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("case.yaml", res.stderr)
+
+    def test_render_does_not_write_through_a_symlinked_task_md(self):
+        outside = self.tmp / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        task = self.world.cases_repo / "cases" / "C01" / "TASK.md"
+        task.unlink()
+        task.symlink_to(outside)
+        res = self.rig("render", "C01")
+        self.assertEqual(res.returncode, EXIT_FAILURE)
+        self.assertIn("symlink", res.stderr)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "keep me\n")
+
     def test_case_argument_is_required(self):
         self.assertEqual(self.rig("render").returncode, 2)
 
@@ -220,8 +239,11 @@ class CaseYaml(WorldTest):
 
     BAD = {
         "as_of": ("as_of: 14/05/2012", "as_of: 2012-13-01", "as_of: 2012-02-30",
-                  "as_of: 2012-5-14", "as_of: 20120514"),
-        "price": ("price: 82.50", "price: 82", "price: ''", "price: 'eighty'"),
+                  "as_of: 2012-5-14", "as_of: 20120514",
+                  "as_of: '２０１２-05-14'"),
+        "price": ("price: 82.50", "price: 82", "price: ''", "price: 'eighty'",
+                  # Non-ASCII digits (Arabic-Indic, full-width) are not a price.
+                  "price: '٨٢.٥٠'", "price: '８２.50'"),
         "shares_in_issue": ("shares_in_issue: '4,000,000'", "shares_in_issue: -5",
                             "shares_in_issue: 0", "shares_in_issue: true",
                             "shares_in_issue: 4000000.0"),
@@ -310,6 +332,19 @@ class RenderCheck(WorldTest):
         self.assertIn("working copy", res.stderr)
         self.assertEqual(self.rig("render", "C01").returncode, 0)
         self.assertEqual(self.rig("render", "C01", "--check").returncode, 0)
+
+    def test_non_utf8_task_md_is_refused_without_a_traceback(self):
+        path = self.world.cases_repo / "cases" / "C01" / "TASK.md"
+        path.write_bytes(path.read_bytes().replace(b"SEK", b"\xa3"))
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                if committed:
+                    commit(self.world)
+                res = self.rig("render", "C01", "--check")
+                self.assertEqual(res.returncode, EXIT_FAILURE)
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertIn("UTF-8", res.stderr)
+                self.assertIn("TASK.md", res.stderr)
 
     def test_check_of_missing_task_md_fails(self):
         (self.world.cases_repo / "cases" / "C01" / "TASK.md").unlink()
