@@ -8,30 +8,47 @@ repo (or with ``--repo``), lock ``experiments/<exp>/PREREG.md`` or
 2. its **commit** is the last commit on the experiment branch
    (``refs/heads/<branch>``, the branch ``rig init`` names) that touched it,
    and the committed bytes equal the working copy's;
-3. ``git fetch origin <branch>``; the commit must be an ancestor of
-   ``origin/<branch>`` (**pushed**), and the file at ``origin/<branch>`` must
-   equal it too (nothing later on the remote changed it);
+3. ``origin`` (its URL after ``insteadOf``) must not be a local path or a
+   ``file:`` URL; ``git fetch origin <branch>`` (and ``main`` for PREREG);
+   the commit must be an ancestor of ``origin/<branch>`` (**pushed**), and
+   the file at ``origin/<branch>`` must equal it too (nothing later on the
+   remote changed it);
 4. PREREG only: ``experiment.parse_prereg`` reads ``## Parameters``, whose
    ``experiment`` and ``branch`` must name this experiment and ``baseline``
    must be ``main`` (``experiment.BASELINE_BRANCH``), and neither
    ``case_set_version`` nor the ``## Run line`` section may still be
    ``rule.PENDING_MARK``. Only those fields are checked: free text may say
-   "PENDING". FREEZE only: the PREREG lock must exist;
-5. ``{file, commit, sha256, ts}`` goes into ``$MUNGER_PRIVATE/ledger.json``
-   (``paths.ledger_file``) under ``experiments.<exp>.prereg|freeze``, written
-   atomically (temp file in the same folder, then rename) under an ``flock``
-   on ``paths.ledger_lock_file``. Re-locking identical content is a no-op
-   (the first entry stays); different content is refused.
+   "PENDING". PREREG also pins ``baseline_commit``, the commit of
+   ``refs/heads/main``, which must be an ancestor of ``origin/main``
+   (pushed): the baseline arm's harness. FREEZE only: the PREREG lock must
+   exist;
+5. ``{file, commit, sha256, ts, branch, remote_url}`` (PREREG adds
+   ``baseline_commit`` and ``case_set_version``) goes into
+   ``$MUNGER_PRIVATE/ledger.json`` (``paths.ledger_file``) under
+   ``experiments.<exp>.prereg|freeze``, written atomically (temp file in the
+   same folder, rename, fsync of the folder) under an ``flock`` on
+   ``paths.ledger_lock_file``. Re-locking identical content is a no-op (the
+   first entry stays); different content is refused.
 
-``run_lock_hashes(experiment, arm, repo, env)`` is the runner's gate (#20
-stories 4-6). With ``experiment=None`` (``rig run``, shakedown, selftest)
-nothing is gated and both hashes are ``None`` (an ``arm`` without an
-experiment is refused: it would skip the gate). Otherwise ``arm`` must be
-``baseline`` or ``treatment``; a lock is **in force** when the ledger holds
-it, and then the working-copy file's sha256 must match it. A baseline needs
-the PREREG lock; a treatment needs PREREG and FREEZE. The result,
-``{"prereg_sha256", "freeze_sha256"}`` (``None`` when not in force), is the
-record's ``lock_hashes``.
+``run_lock_hashes(experiment, arm, repo, env, commit)`` is the runner's
+gate (#20 stories 4-6); ``commit`` is the run's harness commit. With
+``experiment=None`` (``rig run``, shakedown, selftest) nothing is gated and
+every value is ``None`` (an ``arm`` without an experiment is refused: it
+would skip the gate). Otherwise ``arm`` must be ``baseline`` or
+``treatment``; a lock is **in force** when the ledger holds it, and then
+both the working-copy file and the file at ``refs/heads/<branch>`` (a local
+check: no network) must match its sha256. A baseline needs the PREREG lock
+and must run on exactly ``baseline_commit``; a treatment needs PREREG and
+FREEZE and must run on a commit of the experiment branch that is not
+``baseline_commit`` or an ancestor of it (not ``main``'s harness). The
+result, ``{"prereg_sha256", "freeze_sha256", "baseline_commit"}`` (``None``
+when not in force), is the record's ``lock_hashes``. After the export, the
+runner calls ``check_case_set_version``: the run's case-set version must be
+PREREG's.
+
+``read_locked(experiment, which, repo, env)`` returns the bytes of a locked
+PREREG.md or FREEZE.md after the same two checks, or raises. #41 and the
+reporters read the two files only through it.
 
 This is one of the RUNNER_VERSION files (rig/version.py): the runner imports
 it. It imports only ``rig/paths.py`` at module level; the lock command's
@@ -57,7 +74,10 @@ REMOTE = "origin"
 ARMS = ("baseline", "treatment")
 # lock kind -> file name in experiments/<exp>/
 FILES = {"prereg": "PREREG.md", "freeze": "FREEZE.md"}
-ENTRY_KEYS = ("file", "commit", "sha256", "ts")
+ENTRY_KEYS = ("file", "commit", "sha256", "ts", "branch", "remote_url")
+# The PREREG entry also pins the baseline arm's harness and the case set.
+PREREG_KEYS = ENTRY_KEYS + ("baseline_commit", "case_set_version")
+BASELINE_BRANCH = "main"  # experiment.BASELINE_BRANCH; this module imports only paths
 # A single path component: NNN-<slug>. rig init's stricter rule is checked by
 # the lock command; the run gate only needs a safe folder name.
 EXPERIMENT_RE = re.compile(r"\A\d{3}-[a-z0-9][a-z0-9-]*\Z")
@@ -103,6 +123,22 @@ def _git_ok(repo, args, env, what):
     if code != 0:
         raise LockError("%s: git %s failed: %s" % (what, " ".join(args), err))
     return out
+
+
+def _is_local_url(url):
+    """True for a path or ``file:`` URL: pushing there makes nothing public."""
+    if url.lower().startswith("file:"):
+        return True
+    if "://" in url:
+        return False
+    # scp-like ``host:path`` has a colon before any slash; anything else is a path.
+    return ":" not in url.split("/", 1)[0]
+
+
+def _is_ancestor(repo, commit, rev, env):
+    """0 if ``commit`` is ``rev`` or an ancestor of it, 1 if not, else git's error code."""
+    code, _, _ = _git(repo, ["merge-base", "--is-ancestor", commit, rev], env)
+    return code
 
 
 def _blob(repo, rev, rel, env):
@@ -159,6 +195,12 @@ def _write_ledger(data, env):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    # The rename is durable only once the folder is.
+    dfd = os.open(str(path.parent), os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 @contextlib.contextmanager
@@ -205,6 +247,7 @@ def check_prereg_complete(text, experiment, branch):
         raise LockError("PREREG.md has no ## %s section" % RUN_LINE)
     if not run_line.strip() or rule.PENDING_MARK in run_line:
         raise LockError("PREREG.md ## %s is still %s" % (RUN_LINE, rule.PENDING_MARK))
+    return params
 
 
 # -- rig lock ----------------------------------------------------------------------
@@ -252,12 +295,19 @@ def lock(kind, experiment, repo=None, env=None):
         raise LockError("%s in the working copy differs from its last commit %s on %s: "
                         "commit (and push) it, or discard the edit" % (rel, commit[:12], branch))
 
+    # get-url applies insteadOf: this is the URL git really fetches from.
     code, url, _ = _git(root, ["remote", "get-url", REMOTE], git_env)
     if code != 0:
         raise LockError("the public repo has no %r remote to push the lock to" % REMOTE)
+    if _is_local_url(url):
+        raise LockError("%s is a local path (%s): push the lock to the public remote, which "
+                        "timestamps it" % (REMOTE, url))
     tracking = "refs/remotes/%s/%s" % (REMOTE, branch)
-    code, _, err = _git(root, ["fetch", "-q", REMOTE,
-                               "+refs/heads/%s:%s" % (branch, tracking)], git_env)
+    refspecs = ["+refs/heads/%s:%s" % (branch, tracking)]
+    base_tracking = "refs/remotes/%s/%s" % (REMOTE, BASELINE_BRANCH)
+    if kind == "prereg":
+        refspecs.append("+refs/heads/%s:%s" % (BASELINE_BRANCH, base_tracking))
+    code, _, err = _git(root, ["fetch", "-q", REMOTE] + refspecs, git_env)
     if code != 0:
         raise LockError("cannot fetch %s/%s (has it been pushed?): %s" % (REMOTE, branch, err))
     code, _, _ = _git(root, ["merge-base", "--is-ancestor", commit, tracking], git_env)
@@ -270,12 +320,28 @@ def lock(kind, experiment, repo=None, env=None):
         raise LockError("%s at %s/%s differs from the working copy: the remote has changed it "
                         "since %s" % (rel, REMOTE, branch, commit[:12]))
 
+    extra = {}
     if kind == "prereg":
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             raise LockError("%s is not UTF-8" % rel)
-        check_prereg_complete(text, experiment, branch)
+        params = check_prereg_complete(text, experiment, branch)
+        # The baseline arm's harness: main's commit now, which must be public.
+        code, base, _ = _git(root, ["rev-parse", "--verify", "-q",
+                                    "refs/heads/%s^{commit}" % BASELINE_BRANCH], git_env)
+        if code != 0:
+            raise LockError("the public repo has no local %s branch for the baseline"
+                            % BASELINE_BRANCH)
+        code = _is_ancestor(root, base, base_tracking, git_env)
+        if code == 1:
+            raise LockError("%s's commit %s is not pushed: it is not an ancestor of %s/%s; "
+                            "git push %s %s" % (BASELINE_BRANCH, base[:12], REMOTE,
+                                                BASELINE_BRANCH, REMOTE, BASELINE_BRANCH))
+        if code != 0:
+            raise LockError("cannot compare %s with %s/%s"
+                            % (base[:12], REMOTE, BASELINE_BRANCH))
+        extra = {"baseline_commit": base, "case_set_version": params["case_set_version"]}
 
     digest = _sha256(data)
     with _ledger_locked(env):
@@ -291,7 +357,9 @@ def lock(kind, experiment, repo=None, env=None):
             out = dict(existing)
             out.update(experiment=experiment, kind=kind, already_locked=True)
             return out
-        entry = {"file": rel, "commit": commit, "sha256": digest, "ts": _utc()}
+        entry = {"file": rel, "commit": commit, "sha256": digest, "ts": _utc(),
+                 "branch": branch, "remote_url": url}
+        entry.update(extra)
         ledger["experiments"].setdefault(experiment, {})[kind] = entry
         try:
             _write_ledger(ledger, env)
@@ -304,41 +372,105 @@ def lock(kind, experiment, repo=None, env=None):
 
 # -- the run gate ------------------------------------------------------------------
 
-def run_lock_hashes(experiment, arm, repo, env=None):
-    """The record's ``lock_hashes`` for a run, or LockError if it must not run."""
+def _verified(entry, experiment, kind, repo, env):
+    """The locked file's bytes, once both the working copy and the file at
+    ``refs/heads/<branch>`` match the lock's sha256. Raises LockError."""
+    rel = _rel(experiment, kind)
+    branch = entry.get("branch")
+    if not isinstance(branch, str) or not branch:
+        raise LockError("the ledger's %s lock for %s is malformed (no branch)" % (kind, experiment))
+    try:
+        data = _file(repo, experiment, kind).read_bytes()
+    except OSError as exc:
+        raise LockError("%s is locked but cannot be read in %s: %s" % (rel, repo, exc))
+    digest = _sha256(data)
+    if digest != entry["sha256"]:
+        raise LockError("%s does not match its lock: sha256 %s, locked %s (commit %s)"
+                        % (rel, digest, entry["sha256"], entry.get("commit")))
+    git_env = dict(os.environ if env is None else env)
+    ref = "refs/heads/%s" % branch
+    committed = _blob(repo, ref, rel, git_env)
+    if committed is None:
+        raise LockError("%s is locked but is not on %s" % (rel, ref))
+    if _sha256(committed) != entry["sha256"]:
+        raise LockError("%s at %s does not match its lock: sha256 %s, locked %s (commit %s)"
+                        % (rel, ref, _sha256(committed), entry["sha256"], entry.get("commit")))
+    return data
+
+
+def read_locked(experiment, which, repo, env=None):
+    """The bytes of locked ``PREREG.md`` (``which="prereg"``) or ``FREEZE.md``
+    (``"freeze"``), verified against the ledger in the working copy and on the
+    experiment branch. The one way to read them (#41, the reporters). Raises
+    LockError if not locked or not matching."""
+    _check_experiment(experiment)
+    if which not in FILES:
+        raise LockError("which must be one of %s, got %r" % (", ".join(FILES), which))
+    entry = _entry(read_ledger(env), experiment, which)
+    if entry is None:
+        raise LockError("%s is not locked: rig lock %s %s" % (_rel(experiment, which), which,
+                                                               experiment))
+    return _verified(entry, experiment, which, repo, env)
+
+
+def run_lock_hashes(experiment, arm, repo, env=None, commit=None):
+    """The record's ``lock_hashes`` for a run on harness ``commit``, or
+    LockError if it must not run."""
     if experiment is None:
         if arm is not None:
             raise LockError("arm %r needs an experiment: an arm's runs are gated by its locks"
                             % (arm,))
-        return {"prereg_sha256": None, "freeze_sha256": None}
+        return {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
     _check_experiment(experiment)
     if arm not in ARMS:
         raise LockError("arm must be one of %s for an experiment run, got %r"
                         % (", ".join(ARMS), arm))
     ledger = read_ledger(env)
     in_force = {}
+    entries = {}
     for kind in FILES:
         entry = _entry(ledger, experiment, kind)
-        if entry is None:
-            in_force[kind] = None
-            continue
-        rel = _rel(experiment, kind)
-        try:
-            data = _file(repo, experiment, kind).read_bytes()
-        except OSError as exc:
-            raise LockError("%s is locked but cannot be read in %s: %s" % (rel, repo, exc))
-        digest = _sha256(data)
-        if digest != entry["sha256"]:
-            raise LockError("%s does not match its lock: sha256 %s, locked %s (commit %s)"
-                            % (rel, digest, entry["sha256"], entry.get("commit")))
-        in_force[kind] = digest
+        entries[kind] = entry
+        in_force[kind] = (None if entry is None
+                          else _sha256(_verified(entry, experiment, kind, repo, env)))
     if in_force["prereg"] is None:
         raise LockError("experiment %s has no PREREG lock: rig lock prereg %s"
                         % (experiment, experiment))
     if arm == "treatment" and in_force["freeze"] is None:
         raise LockError("experiment %s has no FREEZE lock, so no treatment run: rig lock freeze %s"
                         % (experiment, experiment))
-    return {"prereg_sha256": in_force["prereg"], "freeze_sha256": in_force["freeze"]}
+    base = entries["prereg"].get("baseline_commit")
+    if not isinstance(base, str) or not base:
+        raise LockError("the ledger's prereg lock for %s is malformed (no baseline_commit)"
+                        % experiment)
+    if not isinstance(commit, str) or not commit:
+        raise LockError("an experiment run needs its harness commit, got %r" % (commit,))
+    if arm == "baseline" and commit != base:
+        raise LockError("a baseline run must use baseline_commit %s (%s at the PREREG lock), "
+                        "not %s" % (base, BASELINE_BRANCH, commit))
+    if arm == "treatment":
+        git_env = dict(os.environ if env is None else env)
+        ref = "refs/heads/%s" % entries["prereg"]["branch"]
+        if _is_ancestor(repo, commit, ref, git_env) != 0:
+            raise LockError("a treatment run must use a commit on the experiment branch %s; "
+                            "%s is not on it" % (ref, commit))
+        if _is_ancestor(repo, commit, base, git_env) == 0:
+            raise LockError("a treatment run must not use %s's harness: %s is baseline_commit "
+                            "%s or an ancestor of it" % (BASELINE_BRANCH, commit, base))
+    return {"prereg_sha256": in_force["prereg"], "freeze_sha256": in_force["freeze"],
+            "baseline_commit": base}
+
+
+def check_case_set_version(experiment, case_set_version, env=None):
+    """Refuse an experiment run whose case-set version (the runner's, at the
+    pinned case commit) is not the one PREREG pre-registered."""
+    if experiment is None:
+        return
+    entry = _entry(read_ledger(env), experiment, "prereg")
+    locked = None if entry is None else entry.get("case_set_version")
+    if locked is not None and case_set_version != locked:
+        raise LockError("the run's case_set_version %s differs from PREREG's %s"
+                        % (case_set_version, locked))
 
 
 # -- CLI ---------------------------------------------------------------------------

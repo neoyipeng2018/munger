@@ -32,7 +32,7 @@ HYPOTHESIS = ("A Stop hook that blocks the stop until every report has been read
               "last line raises read coverage.")
 FREEZE_TEXT = "# FREEZE: %s\n\nFrozen n: 10 cases x 5 runs.\n" % EXP
 TS = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
-NULL_HASHES = {"prereg_sha256": None, "freeze_sha256": None}
+NULL_HASHES = {"prereg_sha256": None, "freeze_sha256": None, "baseline_commit": None}
 
 
 def sha256(path):
@@ -61,9 +61,21 @@ class LockWorld(unittest.TestCase):
         (self.repo / "README.md").write_text("# munger\n", encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "public")
-        self.git("remote", "add", "origin", str(self.remote))
+        # rig lock refuses a local origin, so origin is an ssh:// URL whose
+        # "ssh" (a shim) runs the git command locally against the bare repo.
+        shim = self.tmp / "fake-ssh"
+        shim.write_text('#!/bin/sh\n# fake-ssh <host> <command>\nexec sh -c "$2"\n',
+                        encoding="utf-8")
+        shim.chmod(0o755)
+        self.env["GIT_SSH_COMMAND"] = str(shim)
+        self.env["GIT_SSH_VARIANT"] = "simple"
+        self.origin_url = "ssh://rig-test.invalid" + str(self.remote)
+        self.git("remote", "add", "origin", self.origin_url)
         self.git("push", "-q", "-u", "origin", "main")
         self.ledger = self.world.private / "ledger.json"
+        res = self.rig("set-version")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.csv = res.stdout.strip()
 
     # -- helpers ---------------------------------------------------------------
 
@@ -76,7 +88,10 @@ class LockWorld(unittest.TestCase):
     def rig(self, *args):
         return support.run_rig(list(args), self.env, cwd=self.repo)
 
-    def init(self, hypothesis=HYPOTHESIS, case_set_version=CSV, push=True):
+    def init(self, hypothesis=HYPOTHESIS, case_set_version="current", push=True):
+        # "current": the case repo's real case-set version, so runs pass the gate.
+        if case_set_version == "current":
+            case_set_version = self.csv
         self.git("checkout", "-q", "-b", BRANCH, "main")
         extra = ["--case-set-version", case_set_version] if case_set_version else []
         res = self.rig("init", "--branch", BRANCH, "--slug", "read-before-stop",
@@ -130,15 +145,67 @@ class LockPrereg(LockWorld):
         self.init()
         out = self.ok_lock()
         entry = self.entry()
-        self.assertEqual(set(entry), {"file", "commit", "sha256", "ts"})
+        self.assertEqual(set(entry), {"file", "commit", "sha256", "ts", "branch", "remote_url",
+                                      "baseline_commit", "case_set_version"})
         self.assertEqual(entry["file"], PREREG)
         self.assertEqual(entry["commit"], self.git("rev-parse", BRANCH))
+        self.assertEqual(entry["branch"], BRANCH)
+        self.assertEqual(entry["remote_url"], self.origin_url)
+        # main's commit at lock time: the baseline arm's harness.
+        self.assertEqual(entry["baseline_commit"], self.git("rev-parse", "main"))
+        self.assertEqual(entry["case_set_version"], self.csv)
         self.assertEqual(entry["sha256"], sha256(self.repo / PREREG))
         self.assertRegex(entry["ts"], TS)
         self.assertEqual(out["sha256"], entry["sha256"])
         self.assertEqual(self.ledger_data()["schema"], 1)
         # The ledger lives under MUNGER_PRIVATE, never under HOME's default.
         self.assertFalse((self.world.home / "munger-private").exists())
+
+    def test_unpushed_main_is_refused(self):
+        # baseline_commit must be public too.
+        self.init()
+        self.git("checkout", "-q", "main")
+        self.commit_file("docs.md", "later on main\n", push=False)
+        self.git("checkout", "-q", BRANCH)
+        self.refused(self.lock(), "main", "not pushed")
+        self.assertFalse(self.ledger.exists())
+
+    def test_local_origin_is_refused(self):
+        self.init()
+        for url in (str(self.remote), "file://" + str(self.remote), "../remote.git",
+                    "remote.git"):
+            self.git("remote", "set-url", "origin", url)
+            self.refused(self.lock(), "origin", "local")
+        self.assertFalse(self.ledger.exists())
+
+    def test_origin_rewritten_to_a_local_path_is_refused(self):
+        # insteadOf rewrites the URL git actually fetches from.
+        self.init()
+        self.git("config", "url.%s.insteadOf" % self.remote, "https://example.invalid/m.git")
+        self.git("remote", "set-url", "origin", "https://example.invalid/m.git")
+        self.refused(self.lock(), "local")
+
+    def test_ledger_directory_is_fsynced_after_the_rename(self):
+        import stat
+        from unittest import mock
+        from rig import lock
+        self.init()
+        synced = []
+        real = os.fsync
+
+        def fsync(fd):
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            return real(fd)
+        old = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env)
+        try:
+            with mock.patch("os.fsync", fsync):
+                lock.lock("prereg", EXP, repo=str(self.repo), env=self.env)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertEqual(synced[-1:], [True], "the ledger's folder is fsynced last")
 
     def test_commit_is_the_last_one_that_touched_the_file(self):
         self.init()
@@ -316,6 +383,8 @@ class LockFreeze(LockWorld):
         entry = self.entry("freeze")
         self.assertEqual(entry["file"], FREEZE)
         self.assertEqual(entry["commit"], commit)
+        self.assertEqual(set(entry), {"file", "commit", "sha256", "ts", "branch", "remote_url"})
+        self.assertEqual((entry["branch"], entry["remote_url"]), (BRANCH, self.origin_url))
         self.assertEqual(entry["sha256"], sha256(self.repo / FREEZE))
         self.assertIn("prereg", self.ledger_data()["experiments"][EXP])
 
@@ -365,7 +434,8 @@ class RunGate(LockWorld):
         res = self.run_arm("baseline", run_number=2)
         rec = self.record_of(res)
         self.assertEqual(rec["lock_hashes"], {"prereg_sha256": self.entry()["sha256"],
-                                              "freeze_sha256": None})
+                                              "freeze_sha256": None,
+                                              "baseline_commit": self.git("rev-parse", "main")})
         self.assertEqual((rec["experiment"], rec["arm"], rec["run_number"]),
                          (EXP, "baseline", 2))
         self.assertEqual(len(support.fake_claude_calls(self.record)), 1)
@@ -382,6 +452,90 @@ class RunGate(LockWorld):
         self.ok_lock()
         self.commit_file(PREREG, self.edit_prereg("## Hypothesis\n", "## Hypothesis\n\nX\n"))
         self.refused_run("baseline", "does not match")
+
+    def test_prereg_edited_on_the_branch_refuses_even_with_the_locked_working_copy(self):
+        self.init()
+        self.ok_lock()
+        locked = (self.repo / PREREG).read_bytes()
+        self.commit_file(PREREG, self.edit_prereg("runs_per_case: 5\n", "runs_per_case: 2\n"))
+        (self.repo / PREREG).write_bytes(locked)
+        self.refused_run("baseline", "refs/heads/%s" % BRANCH, "does not match")
+
+    def test_freeze_edited_on_the_branch_refuses_the_treatment(self):
+        self.init()
+        self.ok_lock()
+        self.lock_freeze()
+        locked = (self.repo / FREEZE).read_bytes()
+        self.commit_file(FREEZE, FREEZE_TEXT + "edited\n")
+        (self.repo / FREEZE).write_bytes(locked)
+        self.refused_run("treatment", "FREEZE.md", "does not match", branch=BRANCH)
+
+    def test_baseline_must_run_on_the_locked_main_commit(self):
+        self.init()
+        self.ok_lock()
+        # On the experiment branch: the treatment's harness, labelled baseline.
+        self.refused_run("baseline", "baseline_commit", branch=BRANCH)
+        # main moved on after the lock.
+        self.git("checkout", "-q", "main")
+        self.commit_file("docs.md", "later\n")
+        self.git("checkout", "-q", BRANCH)
+        self.refused_run("baseline", "baseline_commit", branch="main")
+        # The locked commit itself runs, wherever main is now.
+        from rig import runner
+        res = runner.run("C01", repo=str(self.repo), env=self.env, experiment=EXP,
+                         arm="baseline", commit=self.entry()["baseline_commit"])
+        self.assertEqual(self.record_of(res)["harness_commit"], self.entry()["baseline_commit"])
+
+    def test_treatment_must_run_on_the_experiment_branch_not_main(self):
+        self.commit_file("docs.md", "on main\n", push=False)
+        self.git("push", "-q", "origin", "main")
+        older = self.git("rev-parse", "main~1")
+        self.init()
+        self.ok_lock()
+        self.lock_freeze()
+        from rig import runner
+        base = self.entry()["baseline_commit"]
+        for commit in (base, older):
+            with self.assertRaises(runner.RunError) as cm:
+                runner.run("C01", repo=str(self.repo), env=self.env, experiment=EXP,
+                           arm="treatment", commit=commit)
+            self.assertIn("treatment", str(cm.exception))
+        # A commit on another branch, not the experiment's.
+        self.git("checkout", "-q", "-b", "elsewhere", BRANCH)
+        other = self.commit_file("x.md", "x\n", push=False)
+        self.git("checkout", "-q", BRANCH)
+        self.refused_run_commit("treatment", other, "experiment branch")
+        self.assertEqual(support.fake_claude_calls(self.record), [])
+
+    def refused_run_commit(self, arm, commit, *needles):
+        from rig import runner
+        with self.assertRaises(runner.RunError) as cm:
+            runner.run("C01", repo=str(self.repo), env=self.env, experiment=EXP, arm=arm,
+                       commit=commit)
+        for needle in needles:
+            self.assertIn(needle, str(cm.exception))
+
+    def test_case_set_version_other_than_the_preregistered_one_is_refused(self):
+        self.init(case_set_version=CSV)
+        self.ok_lock()
+        self.refused_run("baseline", "case_set_version", CSV)
+
+    def test_read_locked_returns_the_verified_bytes(self):
+        from rig import lock
+        self.init()
+        self.ok_lock()
+        data = lock.read_locked(EXP, "prereg", self.repo, self.env)
+        self.assertEqual(data, (self.repo / PREREG).read_bytes())
+        with self.assertRaises(lock.LockError):
+            lock.read_locked(EXP, "freeze", self.repo, self.env)  # not locked
+        (self.repo / PREREG).write_bytes(data + b"\nedit\n")
+        with self.assertRaises(lock.LockError):
+            lock.read_locked(EXP, "prereg", self.repo, self.env)
+        (self.repo / PREREG).write_bytes(data)
+        self.commit_file(PREREG, data.decode("utf-8") + "\nedit\n")
+        (self.repo / PREREG).write_bytes(data)
+        with self.assertRaises(lock.LockError):
+            lock.read_locked(EXP, "prereg", self.repo, self.env)
 
     def test_missing_prereg_refuses_the_baseline(self):
         self.init()
@@ -400,7 +554,8 @@ class RunGate(LockWorld):
         self.lock_freeze()
         rec = self.record_of(self.run_arm("treatment", branch=BRANCH))
         self.assertEqual(rec["lock_hashes"], {"prereg_sha256": self.entry()["sha256"],
-                                              "freeze_sha256": self.entry("freeze")["sha256"]})
+                                              "freeze_sha256": self.entry("freeze")["sha256"],
+                                              "baseline_commit": self.entry()["baseline_commit"]})
         self.assertEqual(rec["lock_hashes"]["freeze_sha256"], sha256(self.repo / FREEZE))
 
     def test_freeze_edited_after_the_lock_refuses_the_treatment(self):

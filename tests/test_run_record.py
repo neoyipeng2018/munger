@@ -203,7 +203,8 @@ class Layout(RecordBase):
             self.assertIn(field, rec)
             self.assertIsNone(rec[field])
         # A plain run has no PREREG/FREEZE in force (#40; gated runs: test_lock.py).
-        self.assertEqual(rec["lock_hashes"], {"prereg_sha256": None, "freeze_sha256": None})
+        self.assertEqual(rec["lock_hashes"], {"prereg_sha256": None, "freeze_sha256": None,
+                                              "baseline_commit": None})
 
     def test_claude_code_version_and_verbatim_init_come_from_the_transcript(self):
         first = (self.run_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()[0]

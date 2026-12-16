@@ -19,13 +19,15 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
    ``CLAUDE.md`` from every parent folder of its cwd, whatever
    ``--setting-sources`` says);
    (then the **lock gate**, ``rig/lock.py`` (#40): an experiment run needs
-   PREREG locked, and FREEZE too for a treatment, each matching its file;
+   PREREG locked, and FREEZE too for a treatment, each matching its file,
+   and the harness commit the arm's (``baseline_commit`` for a baseline);
    ``experiment=None`` is not gated);
 4. export the case with the branch's harness (``rig/export.py``);
 5. find ``claude`` on ``PATH``;
 6. compute the record's fixed fields (#27): the case tree hash and case-set
    version at the export's one case commit (``commit=result.case_commit``),
    the harness hash and RUNNER_VERSION (the export is deleted on failure);
+   an experiment run's case-set version must be PREREG's (#40);
 7. create the run directory ``$MUNGER_PRIVATE/runs/<run_id>/``, ``run_id =
    r<UTC yyyymmddTHHMMSSZ>-<8 hex>`` (#20's format).
 
@@ -270,7 +272,7 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     commit = (branch_commit(repo, branch, env) if commit is None
               else full_commit(repo, commit, env))
     try:
-        lock_hashes = lock.run_lock_hashes(experiment, arm, repo, env)
+        lock_hashes = lock.run_lock_hashes(experiment, arm, repo, env, commit=commit)
     except lock.LockError as exc:
         raise RunError(str(exc))
     root = check_export_root(env)
@@ -279,6 +281,10 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     result = export.export(case_id, commit, env=env, repo=repo)
     try:
         fixed = _pre_run_fields(result, repo, env)
+        try:
+            lock.check_case_set_version(experiment, fixed["case_set_version"], env)
+        except lock.LockError as exc:
+            raise RunError(str(exc))
         run_id, run_dir = _new_run_dir(env)
     except BaseException:
         export.remove_export(result, env)

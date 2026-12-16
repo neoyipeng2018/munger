@@ -494,7 +494,7 @@ and the index line, and is recorded in `error`.
 | `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `validity`, `disposition` | `null`: #29 |
 | `telemetry`, `activity` | `null`: #30 |
-| `lock_hashes` | `{prereg_sha256, freeze_sha256}`: the hashes in force (#40, *Pre-registration locks*); each `null` when not in force, both for a run with no experiment |
+| `lock_hashes` | `{prereg_sha256, freeze_sha256, baseline_commit}`: the hashes in force and the PREREG's baseline commit (#40, *Pre-registration locks*); each `null` when not in force, all for a run with no experiment |
 
 **No scores.** Nothing in the record or the index is a score, coverage
 or verdict; the scorer recomputes them from the transcript (a test checks
@@ -520,10 +520,15 @@ nothing.
   branch (`refs/heads/<branch>`, the branch `rig init` names:
   `coverage-read-before-stop` for 001, else `exp/NNN-<slug>`) that touched
   it; the committed bytes must equal the working copy's.
-- **Pushed.** After `git fetch origin <branch>`, the commit must be an
-  ancestor of `origin/<branch>`, and the file at `origin/<branch>` must equal
-  the working copy (nothing pushed later changed it). No `origin`, or a
-  branch never pushed, is a refusal.
+- **Pushed.** `origin` (its URL after `insteadOf`) must not be a local path
+  or a `file:` URL: only a public remote timestamps the lock. After `git
+  fetch origin <branch>`, the commit must be an ancestor of
+  `origin/<branch>`, and the file at `origin/<branch>` must equal the working
+  copy (nothing pushed later changed it). No `origin`, or a branch never
+  pushed, is a refusal.
+- **Baseline commit (PREREG).** The commit of `refs/heads/main` at lock
+  time, which must be an ancestor of `origin/main` (pushed), is recorded as
+  `baseline_commit`: the baseline arm's harness, whatever `main` becomes.
 - **Complete (PREREG).** `experiment.parse_prereg` must read `## Parameters`,
   whose `experiment` and `branch` must be this experiment's and `baseline`
   must be `main`, and neither
@@ -532,23 +537,34 @@ nothing.
 - **Order (FREEZE).** FREEZE needs the PREREG lock first.
 - **Ledger.** `$MUNGER_PRIVATE/ledger.json` (`paths.ledger_file`):
   `{"schema": 1, "experiments": {"<exp>": {"prereg": E, "freeze": E}}}`, with
-  `E = {file, commit, sha256, ts}` (`file` repo-relative, `sha256` of the
-  file's bytes, `ts` UTC `YYYY-MM-DDTHH:MM:SSZ`). Updated under an `flock` on
-  `paths.ledger_lock_file` and written atomically (temp file in the same
-  folder, then `os.replace`). A ledger that doesn't parse is a refusal, never
+  `E = {file, commit, sha256, ts, branch, remote_url}` (`file`
+  repo-relative, `sha256` of the file's bytes, `ts` UTC
+  `YYYY-MM-DDTHH:MM:SSZ`, `branch` the experiment branch, `remote_url`
+  `origin`'s URL); the PREREG entry adds `baseline_commit` and
+  `case_set_version`. Updated under an `flock` on `paths.ledger_lock_file`
+  and written atomically (temp file in the same folder, `os.replace`, then
+  an fsync of the folder). A ledger that doesn't parse is a refusal, never
   overwritten. Re-locking identical content is a no-op (the first entry
   stays; the output says `already_locked: true`); different content is
   refused: a lock can't change.
 - **Run gate** (`lock.run_lock_hashes`, called by `runner.run` before the
   export). `experiment=None` (`rig run`, shakedown, selftest) is not gated
-  and stamps both hashes `null`; an `arm` without an experiment is refused.
+  and stamps every value `null`; an `arm` without an experiment is refused.
   Otherwise `arm` must be `baseline` or
   `treatment`. A lock is in force when the ledger holds it, and then the
-  sha256 of the file in the public repo's **working copy** must equal it. A
-  baseline needs PREREG in force; a treatment needs PREREG and FREEZE. The
+  sha256 of the file in the public repo's **working copy** and of the file
+  at `refs/heads/<branch>` (local, works offline) must both equal it. A
+  baseline needs PREREG in force and must run on exactly `baseline_commit`;
+  a treatment needs PREREG and FREEZE and must run on a commit of the
+  experiment branch that is neither `baseline_commit` nor an ancestor of it.
+  After the export, the run's case-set version (at the pinned case commit)
+  must equal PREREG's `case_set_version`. The
   hashes in force go into `record.json`'s `lock_hashes` (a baseline run
   after the FREEZE lock stamps FREEZE too). A refusal is a `RunError`:
   nothing invoked, no run directory, no export.
+- **Reading a locked file** (`lock.read_locked(exp, "prereg"|"freeze", repo,
+  env)`): the bytes, after the gate's two checks, or a `LockError`. #41 and
+  the reporters read PREREG.md and FREEZE.md only through it.
 
 ## Case check (`rig check <case>`)
 
