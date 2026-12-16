@@ -166,6 +166,35 @@ All loader functions (`load_key`, `list_keys`, `load_keys`,
 `answer_key_strings`, `other_case_sensors`, `key_notes`, `all_key_notes`)
 fail closed: a key that doesn't load raises `AnswerKeyError`.
 
+## Case check (`rig check <case>`)
+
+`rig/check.py` (#24) flags every rule of story 64 plus symlinks and file
+modes; the rule names and heuristics are in its docstring. It prints a human
+summary, or with `--json` a list of `{rule, file, line, detail}`, and exits 1
+if there is any violation.
+
+- **Source.** By default it reads the working copy of `MUNGER_CASES`: authors
+  run it before committing. `--ref` reads everything at `MUNGER_CASES_REF`
+  (what an export carries). `TASK.md` is compared with a fresh render from
+  `rig/cases.py`.
+  The working copy skips files git ignores and untracked `.DS_Store` files;
+  `--ref` sees everything committed.
+- **Share counts** are read from prose (`4,000,000 shares`, `4.0m shares`,
+  `Shares in issue: 4,000,000`) and from table rows labelled shares in issue
+  or outstanding. A row is checked in its latest-year column (by the header),
+  or its last numeric cell if the header has no years; earlier years may differ.
+- **Line endings.** Reports must be LF (`line_endings`); one trailing CR per
+  line is otherwise ignored, as `keys.sensor_line` does.
+- **Allowlist.** Reviewed exceptions live in the case folder at
+  `cases/<case>/allow.tsv` (not exported, but part of the case tree hash).
+  One per line: `<rule>\t<file or *>\t<regex on the offending line>`; `#`
+  starts a comment. Only `date_after_as_of`, `banned_word` and
+  `share_count` can be allowlisted. A regex that matches every line (empty, `.*`)
+  is an error.
+- **Sensors.** A report's sensor is its last non-blank line, or the line the
+  answer key names if `keys/<case>.yaml` exists. Uniqueness is checked
+  across every case under `cases/`; patterns only within the case.
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
