@@ -323,6 +323,46 @@ class Resume(ArmWorld):
             out, err = first.communicate(timeout=120)
         self.assertEqual(first.returncode, 0, out + err)
 
+    # One run lock for the rig (paths.runs_lock_file): a shakedown (#36) and
+    # an arm together would also go past MAX_PARALLEL_RUNS.
+    def start_shakedown(self):
+        return subprocess.Popen([sys.executable, "-m", "rig", "shakedown", "C01"],
+                                cwd=str(self.repo), env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+
+    def test_a_shakedown_is_refused_while_an_arm_runs(self):
+        self.experiment(cases=1, runs=1)
+        self.install(stall=4)
+        first = self.start_arm()
+        try:
+            self.wait_for_calls(1)
+            res = self.rig("shakedown", "C01")
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("already running", res.stderr)
+            self.assertIn("run-arm", res.stderr)
+        finally:
+            out, err = first.communicate(timeout=120)
+        self.assertEqual(first.returncode, 0, out + err)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(paths.runs_lock_file(self.env).exists())
+
+    def test_an_arm_is_refused_while_a_shakedown_runs(self):
+        self.experiment(cases=1, runs=1)
+        self.install(stall=2)
+        first = self.start_shakedown()
+        try:
+            self.wait_for_calls(1)
+            for arm in ("baseline", "treatment"):
+                res = self.arm(arm)
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn("already running", res.stderr)
+                self.assertIn("shakedown", res.stderr)
+        finally:
+            out, err = first.communicate(timeout=120)
+        self.assertEqual(first.returncode, 0, out + err)
+        self.assertEqual(len(self.calls()), 3, "only the shakedown's runs")
+        self.assertEqual(self.records("baseline"), [])
+
 
 class CaseSet(ArmWorld):
     def reorder_set(self, ids):

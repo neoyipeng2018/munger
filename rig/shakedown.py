@@ -26,6 +26,10 @@ hiding report (``keys.load_key``, #22) was skipped in at least one run, else
   ``addition_error`` are scored as they stand, as everywhere).
 - **Scores.** ``score.score_run`` (#31) on each valid run: which reports'
   sensors reached a tool result, and the ``answer.md`` verdict (#32).
+- **The rig's run lock** (rig/runlock.py, ``paths.runs_lock_file``) is held
+  for the runs: a shakedown is refused at once while ``rig run-arm`` or
+  another shakedown runs, so together they never go past
+  ``rule.MAX_PARALLEL_RUNS``.
 - **Fewer than 3 valid runs** (a slot gave up after 3 attempts, or a refusal
   part-way: a lock, the Claude Code version, the self-test gate...): the
   remaining slots are not run (a case that can't get a valid run would only
@@ -54,7 +58,7 @@ import collections
 import json
 import sys
 
-from rig import experiment, export, keys, lock, paths, rerun, runner, score
+from rig import experiment, export, keys, lock, paths, rerun, runlock, runner, score
 
 RUNS = 3
 
@@ -118,7 +122,8 @@ def shakedown(case_id, repo=None, env=None, timeout=runner.RUN_TIMEOUT_SECONDS,
 
     Raises :class:`ShakedownError` before anything runs (the key doesn't
     load or doesn't match the case, the repo has no ``main``, ``main`` is
-    not pushed). A refusal part-way, or a slot that gives
+    not pushed, another ``rig shakedown`` or ``rig run-arm`` holds the rig's
+    run lock, rig/runlock.py). A refusal part-way, or a slot that gives
     up, ends it ``INCONCLUSIVE`` with ``problem`` set. A ``score.ScoreError``
     on a valid run propagates. ``on_attempt(n, attempt)`` is called for every
     discarded attempt, as it becomes known."""
@@ -142,6 +147,15 @@ def shakedown(case_id, repo=None, env=None, timeout=runner.RUN_TIMEOUT_SECONDS,
     except (runner.RunError, export.ExportError, lock.LockError) as exc:
         raise ShakedownError(str(exc))
 
+    try:
+        with runlock.held("rig shakedown %s" % case_id, env):
+            return _shake(case_id, key, repo, commit, env, timeout, stall_seconds, on_attempt)
+    except runlock.RunLockError as exc:
+        raise ShakedownError(str(exc))
+
+
+def _shake(case_id, key, repo, commit, env, timeout, stall_seconds, on_attempt):
+    """The runs, under the rig's run lock."""
     scored, attempts, problem = [], [], None
     for n in range(1, RUNS + 1):
         try:

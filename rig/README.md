@@ -884,6 +884,19 @@ for a lift (stories 65, 68). Details in its docstring.
   is not the key's (the case moved during the shakedown) or the answer key
   changed during it. A new `rig shakedown` starts from run 1; the
   earlier runs stay on disk and in the index.
+- **Run lock.** It holds the rig's run lock (below) for its runs: refused
+  at once while a `rig run-arm` or another shakedown runs.
+
+## Run lock (`rig/runlock.py`)
+
+`rule.MAX_PARALLEL_RUNS` (3) is the rig's limit, not one command's. So
+`rig run-arm` (#41) and `rig shakedown` (#36), the commands that run
+several runs, hold one `flock` on `paths.runs_lock_file`
+(`$MUNGER_PRIVATE/runs.lock`) for as long as they run. A second one is
+refused at once, never queued, with a message naming the holder (the file
+holds `<command> pid <pid>`). The kernel drops the lock when its holder
+exits, however it exits, so the file left behind blocks nothing. Plain
+`rig run` and `rig selftest` (one run each) don't take it.
 
 ## Pre-registration locks (`rig lock prereg|freeze <exp>`)
 
@@ -990,9 +1003,9 @@ resume).
   recorded. A second signal does the same (dying would leave their `claude`,
   in its own session, running uncollected); only SIGKILL stops at once.
 - **Refused before anything runs** (exit 1, `refused: ...`): another
-  `run-arm` running, of any experiment (one `flock` on
-  `paths.arm_lock_file`, held for the whole arm, so no slot is run by two
-  processes and `MAX_PARALLEL_RUNS` holds across experiments); a lock missing or not matching; the FREEZE problems above; a
+  `run-arm` (of any experiment) or a `rig shakedown` running (the rig's run
+  lock, below, held for the whole arm, so no slot is run by two processes);
+  a lock missing or not matching; the FREEZE problems above; a
   different case set or fewer than n cases; treatment runs on more than one
   commit; and a **treatment while the baseline is incomplete**: any baseline
   slot (n cases x runs) whose chain does not end in a valid run (unrun,

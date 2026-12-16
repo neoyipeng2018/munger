@@ -41,9 +41,9 @@ more slots; the slots in flight finish and are recorded. ``run-arm`` exits 1
 and running it again resumes.
 
 **Refusals before anything runs**: a bad experiment name; another
-``run-arm`` running, of any experiment (one ``flock`` on
-``paths.arm_lock_file``, held for the whole arm, so no slot is ever run by
-two processes and ``MAX_PARALLEL_RUNS`` holds across experiments); a lock
+``run-arm`` (of any experiment) or ``rig shakedown`` running (the rig's run
+lock, rig/runlock.py, held for the whole arm, so no slot is ever run by two
+processes and ``MAX_PARALLEL_RUNS`` holds for the rig); a lock
 not in force or not matching (``read_locked``);
 FREEZE without a valid ``## Parameters`` block or with a frozen n below
 PREREG's; a case set that differs from PREREG's or has fewer than ``n``
@@ -66,7 +66,6 @@ import collections
 import concurrent.futures
 import contextlib
 import datetime
-import fcntl
 import json
 import os
 import signal
@@ -74,7 +73,7 @@ import sys
 import tempfile
 import threading
 
-from rig import caseset, experiment, index, lock, paths, rule
+from rig import caseset, experiment, index, lock, paths, rule, runlock
 
 RUN_LIST_SCHEMA = 1
 POLL_SECONDS = 0.5  # how often the scheduler checks for a stop request
@@ -95,19 +94,12 @@ def _utc():
 # -- the plan ----------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _arm_locked(env):
-    path = paths.arm_lock_file(env)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path), "a") as fh:
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ArmError("another rig run-arm is already running (%s): one arm at a time, "
-                           "so at most %d runs are in flight" % (path, rule.MAX_PARALLEL_RUNS))
-        try:
+def _arm_locked(name, arm, env):
+    try:
+        with runlock.held("rig run-arm %s %s" % (name, arm), env):
             yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except runlock.RunLockError as exc:
+        raise ArmError(str(exc))
 
 
 def _read(name, which, repo, env):
@@ -342,7 +334,7 @@ def run_arm(name, arm, repo=None, env=None, *, timeout=None, stall_seconds=None,
     run_kwargs = {"timeout": runner.RUN_TIMEOUT_SECONDS if timeout is None else timeout,
                   "stall_seconds": runner.STALL_SECONDS if stall_seconds is None else stall_seconds}
 
-    with _arm_locked(env):
+    with _arm_locked(name, arm, env):
         p = plan(name, arm, repo, env, out=out)
         state = {s: {"status": "pending", "run_id": None, "attempts": [], "error": None}
                  for s in p["schedule"]}
