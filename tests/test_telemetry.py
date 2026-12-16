@@ -9,7 +9,8 @@ and reads ``record.json``'s ``telemetry`` and ``activity``. Fixtures
   skill call, three file/Bash calls of which two are denied (one only in
   ``tool_result_meta`` and the result's ``permission_denials``, as real
   file-tool denials are), a subagent called as ``Agent`` (model
-  ``claude-haiku-5-5``, with its own denied Bash), one called as ``Task``, a
+  ``claude-haiku-5-5``, with its own denied Bash), one called as ``Task`` (each
+  with its ``task_started`` event), a
   Stop hook that blocks, a first ``result``, more work, a Stop hook that
   allows and a second, cumulative ``result``. Assistant events of one API
   message share ``message.id`` and its usage, as in the real stream.
@@ -33,24 +34,30 @@ SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 STREAM = support.REPO_ROOT / "tests" / "fixtures" / "transcripts" / "stream-json"
 
-ACTIVITY_KEYS = {"ts", "mechanism", "event", "action", "items", "turn_index", "source"}
+ACTIVITY_KEYS = {"ts", "mechanism", "event", "action", "items", "turn_index", "source",
+                 "message"}
 TELEMETRY_KEYS = {"results", "turns", "models", "total_cost_usd", "wall_seconds", "tool_calls",
                   "permission_denials", "subagents_started", "skills_invoked", "served_effort",
                   "warnings"}
 
 STREAM_ACTIVITY = [
     {"ts": "2026-01-01T00:00:00.900Z", "mechanism": "hook", "event": "SessionStart",
-     "action": "context", "items": [], "turn_index": 0, "source": "stream"},
+     "action": "context", "items": [], "turn_index": 0, "source": "stream", "message": None},
     {"ts": "2026-01-01T00:00:02.400Z", "mechanism": "skill", "event": "Skill",
-     "action": "context", "items": ["placeholder-skill"], "turn_index": 1, "source": "stream"},
+     "action": "context", "items": ["placeholder-skill"], "turn_index": 1, "source": "stream",
+     "message": None},
     {"ts": "2026-01-01T00:00:07.000Z", "mechanism": "subagent", "event": "Task",
-     "action": "context", "items": ["Explore"], "turn_index": 3, "source": "stream"},
+     "action": "context", "items": ["Explore"], "turn_index": 3, "source": "stream",
+     "message": None},
     {"ts": "2026-01-01T00:00:13.000Z", "mechanism": "subagent", "event": "Task",
-     "action": "context", "items": ["general-purpose"], "turn_index": 4, "source": "stream"},
+     "action": "context", "items": ["general-purpose"], "turn_index": 4, "source": "stream",
+     "message": None},
     {"ts": "2026-01-01T00:00:20.900Z", "mechanism": "hook", "event": "Stop",
-     "action": "block", "items": [], "turn_index": 6, "source": "stream"},
+     "action": "block", "items": [], "turn_index": 6, "source": "stream",
+     "message": "Placeholder block reason."},
     {"ts": "2026-01-01T00:00:25.900Z", "mechanism": "hook", "event": "Stop",
-     "action": "allow", "items": [], "turn_index": 8, "source": "stream"},
+     "action": "allow", "items": [], "turn_index": 8, "source": "stream",
+     "message": None},
 ]
 
 
@@ -165,9 +172,11 @@ class AdditionLog(TelemetryBase):
             # Only a hook can reach the log (it is outside the sandbox), so a
             # line without a mechanism is a hook's.
             {"ts": None, "mechanism": "hook", "event": "Stop", "action": "block",
-             "items": ["02_annual_report.md"], "turn_index": None, "source": "addition_log"},
+             "items": ["02_annual_report.md"], "turn_index": None, "source": "addition_log",
+             "message": None},
             {"ts": "2026-01-01T00:00:25.800Z", "mechanism": "hook", "event": "Stop",
-             "action": "allow", "items": [], "turn_index": 8, "source": "addition_log"},
+             "action": "allow", "items": [], "turn_index": 8, "source": "addition_log",
+             "message": None},
         ])
         self.assertEqual(tel["warnings"], [])
 
@@ -180,7 +189,7 @@ class AdditionLog(TelemetryBase):
         # Kept as the addition wrote it, so nothing it said is lost.
         self.assertEqual(extra, [{"ts": None, "mechanism": "plugin", "event": "Stop",
                                   "action": "explode", "items": ["x.md"], "turn_index": None,
-                                  "source": "addition_log"}])
+                                  "source": "addition_log", "message": None}])
         warnings = "\n".join(tel["warnings"])
         self.assertIn("addition log line 1", warnings)
         self.assertIn("addition log line 2", warnings)
@@ -208,8 +217,12 @@ class HookActions(TelemetryBase):
             ("PostToolUse", "context"),      # additionalContext
             ("PermissionRequest", "deny"),   # decision.behavior deny
             ("Stop", "error"),               # cancelled
-            ("Stop", "error"),               # started, never answered
+            ("Stop", "no_response"),         # started, never answered
         ])
+        # What the hook told the model: a JSON reason, or stderr on exit 2.
+        self.assertEqual([a["message"] for a in act], [
+            "Placeholder.", "Placeholder.\n", "Placeholder.\n", None, None, None, None,
+            "Placeholder.", "Placeholder.", None, None, None, None])
         for a in act:
             self.assertEqual((a["mechanism"], a["items"], a["turn_index"], a["source"]),
                              ("hook", [], 0, "stream"))
@@ -281,19 +294,20 @@ class Variants(TelemetryBase):
             block.update(content="Agent failed.", is_error=True)
         tel, act = self.telemetry_run(fixture=self.variant(edit))
         self.assertEqual(act[1]["action"], "deny")
-        self.assertEqual(act[3]["action"], "error")
+        # A failed call is the agent's tool failing, not an addition's error.
+        self.assertEqual(act[3]["action"], "tool_error")
         self.assertEqual(tel["skills_invoked"], {})
         self.assertEqual(tel["subagents_started"], 2)
         self.assertEqual(tel["permission_denials"][0],
                          {"tool_use_id": "toolu_t01", "tool_name": "Skill", "reason": "mode",
                           "in_subagent": False})
 
-    def test_unanswered_subagent_is_an_error(self):
+    def test_unanswered_subagent_has_no_response(self):
         def edit(events):
             e, _block = tool_result_event(events, "toolu_t08")
             events.remove(e)
         _tel, act = self.telemetry_run(fixture=self.variant(edit))
-        self.assertEqual(act[3]["action"], "error")
+        self.assertEqual(act[3]["action"], "no_response")
 
     def test_cut_and_unparsable_lines_are_skipped(self):
         path = self.variant(lambda events: None, raw=['{"type": "assistant", "mess'])
@@ -367,6 +381,63 @@ class Robustness(TelemetryBase):
         tel, act = self.telemetry_run(fixture=self.variant(edit))
         self.assertEqual(tel["turns"], 12)
         self.assertEqual(act, STREAM_ACTIVITY)
+
+
+class FollowUps(TelemetryBase):
+    """Coordinator follow-ups on #82: message, pairing, no_response, tool_error,
+    subagents from task_started."""
+
+    def test_a_huge_hook_message_is_capped_and_the_cut_is_warned_about(self):
+        def edit(events):
+            for e in events:
+                if e.get("subtype") == "hook_response" and e.get("hook_id") == "hook-0002":
+                    e["stdout"] = e["output"] = json.dumps({"decision": "block",
+                                                            "reason": "x" * 10000})
+        tel, act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual(act[4]["message"], "x" * 4096)
+        self.assertEqual(len(tel["warnings"]), 1, tel["warnings"])
+        self.assertIn("truncated", tel["warnings"][0])
+        self.assertIn("10000", tel["warnings"][0])
+
+    def test_an_addition_log_message_is_kept(self):
+        log = '{"event": "Stop", "action": "block", "items": ["a.md"], "message": "Read a.md"}\n'
+        tel, act = self.telemetry_run(addition_log=log)
+        self.assertEqual(act[-1]["message"], "Read a.md")
+        self.assertEqual(tel["warnings"], [])
+
+    def test_a_hook_firing_without_a_hook_id_is_one_entry(self):
+        def edit(events):
+            for e in events:
+                if e.get("hook_id") == "hook-0002":
+                    del e["hook_id"]
+        _tel, act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual(act, STREAM_ACTIVITY)
+
+    def test_only_hooks_and_the_addition_log_can_say_error(self):
+        def edit(events):
+            for tid in ("toolu_t01", "toolu_t08"):
+                _e, block = tool_result_event(events, tid)
+                block.update(content="Failed.", is_error=True)
+        _tel, act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual([a["action"] for a in act if a["mechanism"] != "hook"],
+                         ["tool_error", "context", "tool_error"])
+        self.assertNotIn("error", [a["action"] for a in act])
+
+    def test_subagents_started_counts_task_started_events(self):
+        # The second Task call fails before a subagent starts.
+        def edit(events):
+            events[:] = [e for e in events if not (e.get("subtype") == "task_started"
+                                                   and e.get("tool_use_id") == "toolu_t08")]
+            _e, block = tool_result_event(events, "toolu_t08")
+            block.update(content="Agent type 'x' not found.", is_error=True)
+        tel, _act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual(tel["subagents_started"], 1)
+
+    def test_subagents_started_falls_back_to_task_calls_without_task_started(self):
+        def edit(events):
+            events[:] = [e for e in events if e.get("subtype") != "task_started"]
+        tel, _act = self.telemetry_run(fixture=self.variant(edit))
+        self.assertEqual(tel["subagents_started"], 2)
 
 
 class AdditionAgnostic(unittest.TestCase):

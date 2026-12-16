@@ -96,7 +96,7 @@ events of one API message share `message.id` and its usage; `timestamp` /
   `Read` (only in `tool_result_meta` and the results' `permission_denials`)
   and a denied `Bash` (also a `system/permission_denied` event), an `Agent`
   subagent on `claude-haiku-5-5` with its own denied `Bash`, a `Task`
-  subagent, a blocking Stop hook, a first `result`, more work, an allowing
+  subagent (each with its `system/task_started` event), a blocking Stop hook, a first `result`, more work, an allowing
   Stop hook and a second, cumulative `result`. Its session scenario is
   `session-jsonl/telemetry/` (assistant entries carry `effort`: `medium`
   in the main session, `low` in the subagent's);

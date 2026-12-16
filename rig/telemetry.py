@@ -68,7 +68,10 @@ stream-json --verbose --include-hook-events`` transcripts:
     ``reason_type`` (``rule``, ``mode``, ``subcommandResults``, ...) or
     ``null``.
 ``subagents_started``
-    ``Task``/``Agent`` calls that were not denied.
+    subagents that started: the distinct ``task_id`` of the stream's
+    ``system``/``task_started`` events with ``task_type`` ``local_agent``; if
+    the stream has none, the ``Task``/``Agent`` calls that were neither
+    denied nor answered with an error.
 ``skills_invoked``
     ``{skill: count}`` over ``Skill`` calls that were not denied.
 ``served_effort``
@@ -77,20 +80,26 @@ stream-json --verbose --include-hook-events`` transcripts:
     order of first appearance; ``null`` if there are none. It is the effort
     Claude Code sent with each request; no API response echoes it.
 ``warnings``
-    cross-check mismatches and malformed addition-log lines, one message each (see
-    :func:`_cross_check`); ``[]`` if all is well.
+    cross-check mismatches, malformed addition-log lines and truncated
+    activity messages, one message each (see :func:`_cross_check`); ``[]`` if
+    all is well.
 
 **activity** (a list, stream entries in stream order, then the addition
 log's in file order). Each entry is ``{ts, mechanism, event, action, items,
-turn_index, source}``:
+turn_index, source, message}``:
 
 * ``mechanism``: ``hook``, ``skill`` or ``subagent``.
 * ``event``: the hook event (``Stop``, ``PreToolUse``, ...); ``Skill`` or
   ``Task`` for a skill or subagent call.
-* ``action``: ``block``, ``allow``, ``deny``, ``context`` or ``error``
-  (:func:`hook_action`; a skill or subagent call is ``context`` once its
-  result came back, ``deny`` if denied, ``error`` if it failed or never
-  answered).
+* ``action``: for a hook, ``block``, ``allow``, ``deny``, ``context`` or
+  ``error`` (:func:`hook_action`), or ``no_response`` if it started and
+  never answered (e.g. still running when the run ended). For a skill or
+  subagent call: ``context`` once its result came back, ``deny`` if denied,
+  ``tool_error`` if its result was an error, ``no_response`` if it never
+  answered. **Only hook entries and addition-log lines carry ``error``**:
+  it means the addition's own code failed (#29's ``addition_error``), while
+  a skill or subagent call is the agent's tool call, whose failure is
+  ``tool_error``.
 * ``items``: what the firing named: the skill's name, the subagent type;
   ``[]`` for a hook seen in the stream (an addition names its items in the
   addition log).
@@ -99,13 +108,25 @@ turn_index, source}``:
 * ``ts``: the event's ``timestamp``/``written_at`` as written.
 * ``source``: ``stream`` or ``addition_log``, so a hook firing and the line
   it logged are not counted twice.
+* ``message``: what a hook told the model: its JSON ``reason``,
+  ``hookSpecificOutput.permissionDecisionReason`` or ``stopReason``, or its
+  stderr on exit 2; for an addition-log line, the line's ``message`` if it is
+  a string; ``null`` otherwise (and for skill and subagent calls). At most
+  ``MESSAGE_LIMIT`` (4096) characters; a longer one is cut there and a
+  warning says so.
+
+A hook event without a ``hook_id`` is paired with the oldest unanswered
+``hook_started`` without one for the same hook (``hook_event`` and
+``hook_name``), so one firing is one entry.
 
 Addition log (``$RIG_ADDITION_LOG``, copied to ``addition-log.jsonl``): one
 JSON object per line, with any of ``ts``, ``mechanism``, ``event``,
-``action``, ``items``, ``turn_index``; missing ones become ``null`` (``[]``
+``action``, ``items``, ``turn_index``, ``message``; missing ones become ``null`` (``[]``
 for ``items``, ``hook`` for ``mechanism``: only a hook runs outside the
-sandbox, where the log is). Values are kept as written; one outside the sets
-above, a line that is not a JSON object, or non-list ``items`` is a warning.
+sandbox, where the log is). Values are kept as written; an action outside
+``ACTIONS`` (a hook's five), a mechanism outside ``MECHANISMS``, a line that
+is not a JSON object, non-list ``items`` or a non-string ``message`` is a
+warning.
 
 This is one of the RUNNER_VERSION files (see rig/version.py): any change to
 it changes the runner version.
@@ -119,7 +140,13 @@ from pathlib import Path
 from rig import paths
 
 MECHANISMS = ("hook", "skill", "subagent")
+# Actions an addition-log line may carry (a hook's).
 ACTIONS = ("block", "allow", "deny", "context", "error")
+# Stream-only actions: a hook or tool call that never answered, and a skill or
+# subagent call answered with an error (never ``error``: see the docstring).
+NO_RESPONSE = "no_response"
+TOOL_ERROR = "tool_error"
+MESSAGE_LIMIT = 4096
 SUBAGENT_TOOL = "Task"
 TOOL_ALIASES = {"Agent": SUBAGENT_TOOL}
 SKILL_TOOL = "Skill"
@@ -165,13 +192,36 @@ def hook_action(response):
     for SessionStart and UserPromptSubmit. Anything else lets things go on:
     ``allow``.
     """
+    return _hook_outcome(response)[0]
+
+
+def _hook_outcome(response):
+    """``(action, message)`` of a ``hook_response`` event: see :func:`hook_action`;
+    ``message`` is what the hook told the model (uncapped), or None."""
+    action, data = _hook_decision(response)
+    message = None
+    if response.get("exit_code") == 2:
+        message = response.get("stderr")
+    elif isinstance(data, dict):
+        specific = data.get("hookSpecificOutput")
+        specific = specific if isinstance(specific, dict) else {}
+        for said in (data.get("reason"), specific.get("permissionDecisionReason"),
+                     data.get("stopReason")):
+            if isinstance(said, str) and said:
+                message = said
+                break
+    return action, message if isinstance(message, str) and message else None
+
+
+def _hook_decision(response):
+    """``(action, the parsed JSON stdout or None)``."""
     event = response.get("hook_event")
     code = response.get("exit_code")
     refusal = "deny" if event in PERMISSION_EVENTS else "block"
     if code == 2:
-        return refusal
+        return refusal, None
     if response.get("outcome") not in (None, "success") or code not in (None, 0):
-        return "error"
+        return "error", None
     # stdout, where Claude Code reads the JSON from; ``output`` (stdout and
     # stderr together) only if there is no stdout field.
     out = response.get("stdout")
@@ -182,23 +232,23 @@ def hook_action(response):
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
-        return "context" if out.strip() and event in PLAIN_STDOUT_CONTEXT else "allow"
+        return ("context" if out.strip() and event in PLAIN_STDOUT_CONTEXT else "allow"), None
     specific = data.get("hookSpecificOutput")
     specific = specific if isinstance(specific, dict) else {}
     decision = specific.get("decision")
     behavior = decision.get("behavior") if isinstance(decision, dict) else None
     for said in (specific.get("permissionDecision"), behavior):
         if said in ("deny", "allow"):
-            return said
+            return said, data
     if data.get("decision") == "block":
-        return refusal
+        return refusal, data
     if data.get("decision") == "approve":
-        return "allow"
+        return "allow", data
     if data.get("continue") is False:
-        return "block"
+        return "block", data
     if specific.get("additionalContext"):
-        return "context"
-    return "allow"
+        return "context", data
+    return "allow", data
 
 
 class _Stream:
@@ -216,6 +266,9 @@ class _Stream:
         self.answered = set()      # tool_use_ids with a result
         self.entries = []          # [entry, tool_use_id or None]
         self.hooks = {}            # hook_id -> entry (started, not yet answered)
+        self.anon_hooks = []       # [(hook key, entry)] started without a hook_id, unanswered
+        self.task_ids = []         # task_ids of subagents started (task_started)
+        self.warnings = []         # truncated messages
         self.first_ts = self.last_ts = None
 
     def feed(self, event):
@@ -239,6 +292,10 @@ class _Stream:
                            event.get("decision_reason_type"))
             elif sub in ("hook_started", "hook_response"):
                 self._hook(event, sub)
+            elif sub == "task_started" and event.get("task_type") == "local_agent":
+                task = event.get("task_id")
+                if isinstance(task, str) and task not in self.task_ids:
+                    self.task_ids.append(task)
 
     def _time(self, event):
         t = _timestamp(event)
@@ -306,21 +363,35 @@ class _Stream:
 
     def _hook(self, event, sub):
         hid = event.get("hook_id")
-        hid = hid if isinstance(hid, str) else None  # without one, nothing pairs
-        entry = self.hooks.pop(hid, None) if hid is not None else None
-        if entry is None:
-            entry = self._entry("hook", event.get("hook_event"), [], event, None)
-            entry["action"] = "error"  # until a response says otherwise
+        hid = hid if isinstance(hid, str) else None
+        key = (event.get("hook_event"), event.get("hook_name"))
+        entry = None
         if sub == "hook_response":
-            entry["action"] = hook_action(event)
-            entry["ts"] = _timestamp(event) or entry["ts"]
+            if hid is not None:
+                entry = self.hooks.pop(hid, None)
+            else:
+                # Without an id: the oldest unanswered id-less start of this hook.
+                for i, (k, _pending) in enumerate(self.anon_hooks):
+                    if k == key:
+                        entry = self.anon_hooks.pop(i)[1]
+                        break
+        if entry is None:
+            # action None until a response comes (no_response if none does).
+            entry = self._entry("hook", event.get("hook_event"), [], event, None)
+        if sub == "hook_response":
+            entry["action"], message = _hook_outcome(event)
             entry["event"] = event.get("hook_event", entry["event"])
+            entry["message"] = _cap(message, "a %r hook" % (entry["event"],), self.warnings)
+            entry["ts"] = _timestamp(event) or entry["ts"]
         elif hid is not None:
             self.hooks[hid] = entry
+        else:
+            self.anon_hooks.append((key, entry))
 
     def _entry(self, mechanism, name, items, event, tid):
         entry = {"ts": _timestamp(event), "mechanism": mechanism, "event": name, "action": None,
-                 "items": items, "turn_index": len(self.main_messages), "source": "stream"}
+                 "items": items, "turn_index": len(self.main_messages), "source": "stream",
+                 "message": None}
         self.entries.append((entry, tid))
         return entry
 
@@ -329,8 +400,11 @@ class _Stream:
         for entry, tid in self.entries:
             if tid is not None:
                 entry["action"] = ("deny" if tid in self.denials
-                                   else "error" if tid in self.errors or tid not in self.answered
+                                   else NO_RESPONSE if tid not in self.answered
+                                   else TOOL_ERROR if tid in self.errors
                                    else "context")
+            elif entry["action"] is None:
+                entry["action"] = NO_RESPONSE  # a hook that started and never answered
             out.append(entry)
         return out
 
@@ -339,15 +413,16 @@ class _Stream:
         calls = {}
         for name in self.tool_names.values():
             calls[name] = calls.get(name, 0) + 1
-        skills, subagents = {}, 0
+        skills, task_calls = {}, 0
         for entry, tid in self.entries:
             if tid is None or tid in self.denials:
                 continue
             if entry["mechanism"] == "skill":
                 for item in entry["items"]:
                     skills[item] = skills.get(item, 0) + 1
-            else:
-                subagents += 1
+            elif tid not in self.errors:
+                task_calls += 1
+        subagents = len(self.task_ids) if self.task_ids else task_calls
         denials = []
         for tid, d in self.denials.items():
             d = dict(d)
@@ -369,7 +444,7 @@ class _Stream:
             "subagents_started": subagents,
             "skills_invoked": skills,
             "served_effort": None,
-            "warnings": self._cross_check(last),
+            "warnings": self._cross_check(last) + self.warnings,
         }
 
     def _cross_check(self, last):
@@ -416,9 +491,14 @@ def _addition_log(path):
         if not isinstance(items, list):
             warnings.append("addition log line %d: items %r is not a list" % (n, items))
             items = [items]
+        message = line.get("message")
+        if message is not None and not isinstance(message, str):
+            warnings.append("addition log line %d: message %r is not a string" % (n, message))
+            message = None
         entry = {"ts": line.get("ts"), "mechanism": line.get("mechanism", "hook"),
                  "event": line.get("event"), "action": line.get("action"), "items": items,
-                 "turn_index": line.get("turn_index"), "source": "addition_log"}
+                 "turn_index": line.get("turn_index"), "source": "addition_log",
+                 "message": _cap(message, "addition log line %d" % n, warnings)}
         if entry["mechanism"] not in MECHANISMS:
             warnings.append("addition log line %d: mechanism %r is not one of %s"
                             % (n, entry["mechanism"], "/".join(MECHANISMS)))
@@ -427,6 +507,15 @@ def _addition_log(path):
                             % (n, entry["action"], "/".join(ACTIONS)))
         entries.append(entry)
     return entries, warnings
+
+
+def _cap(message, what, warnings):
+    """``message`` cut to ``MESSAGE_LIMIT`` characters; a cut is a warning."""
+    if isinstance(message, str) and len(message) > MESSAGE_LIMIT:
+        warnings.append("%s: message truncated from %d to %d characters"
+                        % (what, len(message), MESSAGE_LIMIT))
+        return message[:MESSAGE_LIMIT]
+    return message
 
 
 def _served_effort(session_dir):

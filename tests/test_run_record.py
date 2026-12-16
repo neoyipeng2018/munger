@@ -263,6 +263,15 @@ class ServedModels(RecordBase):
         self.assertEqual(rec["served_models"], ["claude-sonnet-5-5", "claude-haiku-5-5"])
         self.assertEqual(rec["transcript_unparsed_lines"], 1)
 
+    def test_a_deeply_nested_transcript_line_is_unparsed_not_a_lost_record(self):
+        events = support.read_jsonl(support.STREAM_JSON / "read_all.jsonl")
+        lines = [json.dumps(e) for e in events[:2]] + ["[" * 100000]
+        lines += [json.dumps(e) for e in events[2:]]
+        fixture = self.tmp / "deep.jsonl"
+        fixture.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        run_dir, rec = self.full_run(fixture=str(fixture))
+        self.assertEqual(rec["transcript_unparsed_lines"], 1)
+
     def test_no_transcript_gives_nulls(self):
         run_dir, rec = self.full_run(fixture=None)
         self.assertIsNone(rec["system_init"])

@@ -111,7 +111,8 @@ def read_transcript(path):
                 continue
             try:
                 event = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                # RecursionError: a line nested too deep to parse; never lose the record.
                 bad += 1
                 continue
             if not isinstance(event, dict):

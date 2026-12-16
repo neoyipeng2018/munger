@@ -495,7 +495,7 @@ and the index line, and is recorded in `error`.
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
 | `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `validity`, `disposition` | `null`: #29 |
-| `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, below) |
+| `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
 | `lock_hashes` | `{prereg_sha256, freeze_sha256, baseline_commit}`: the hashes in force and the PREREG's baseline commit (#40, *Pre-registration locks*); each `null` when not in force, all for a run with no experiment |
 
 **No scores.** Nothing in the record or the index is a score, coverage
@@ -518,9 +518,9 @@ returns both; nothing in it knows which addition a branch carries.
 | `wall_seconds` | first to last event timestamp in the transcript (the runner's own clock is the top-level `wall_seconds`) |
 | `tool_calls` | `{tool: count}`, subagents' included; `Agent` (what the model calls) counts as `Task` (the name in `--tools` and `system/init`) |
 | `permission_denials` | `[{tool_use_id, tool_name, reason, in_subagent}]`, each denied call once, from the results' `permission_denials`, `system/permission_denied` events and `tool_result_meta` rejects (file-tool denials have no system event) |
-| `subagents_started`, `skills_invoked` | `Task`/`Agent` calls not denied; `{skill: count}` of `Skill` calls not denied |
+| `subagents_started`, `skills_invoked` | distinct `task_id`s of `system/task_started` events with `task_type` `local_agent` (if the stream has none: `Task`/`Agent` calls neither denied nor answered with an error); `{skill: count}` of `Skill` calls not denied |
 | `served_effort` | distinct `effort` values on the persisted session's assistant entries (`session/`, subagents' included), or `null`. The stream-json carries no effort (`system/init` has only `per_turn_effort_active`); the session records the effort Claude Code **sent** with each request. No API response echoes it, so this is the effort applied per request, not a server confirmation |
-| `warnings` | cross-check mismatches, one message each: the last result's `usage` input and cache tokens against their sum over the main agent's streamed messages (each `message.id` once); `total_cost_usd` against the sum of `modelUsage` `costUSD`; a served model missing from `modelUsage`; no `result` event; a malformed addition-log line |
+| `warnings` | cross-check mismatches, one message each: the last result's `usage` input and cache tokens against their sum over the main agent's streamed messages (each `message.id` once); `total_cost_usd` against the sum of `modelUsage` `costUSD`; a served model missing from `modelUsage`; no `result` event; a malformed addition-log line; an activity `message` cut to 4096 characters |
 
 Not cross-checked: `output_tokens` (an assistant event's is a snapshot taken
 mid-message, far below the final count) and subagent tokens (a subagent's
@@ -528,21 +528,34 @@ last message is not streamed), both seen in real 2.1.341 transcripts.
 
 **`activity`**: one entry per firing, stream entries in stream order, then
 the addition log's: `{ts, mechanism, event, action, items, turn_index,
-source}`.
+source, message}`.
 
 - From the stream: hook firings (`system/hook_started` + `hook_response`,
   present only with `--include-hook-events`; `mechanism` `hook`, `event`
   the hook event, `items` `[]`), `Skill` calls (`skill`, `Skill`, the
   skill's name) and `Task`/`Agent` calls (`subagent`, `Task`, the subagent
   type).
-- `action`: a hook's follows Claude Code's hook protocol: exit 2 → `deny`
-  (PreToolUse, PermissionRequest) or `block`; another failure, a cancelled
-  or unanswered hook → `error`; JSON `permissionDecision` /
-  `decision.behavior` → `deny`/`allow`; `decision: block` or `continue:
+- `action`: a hook's follows Claude Code's hook protocol, read from its
+  stdout: exit 2 → `deny` (PreToolUse, PermissionRequest) or `block`;
+  another failure or a cancelled hook → `error`; JSON `permissionDecision`
+  / `decision.behavior` → `deny`/`allow`; `decision: block` or `continue:
   false` → `block`; `additionalContext` (or plain stdout for SessionStart
-  and UserPromptSubmit) → `context`; otherwise `allow`. A skill or
-  subagent call is `context` once its result is back, `deny` if denied,
-  `error` if it failed or never answered.
+  and UserPromptSubmit) → `context`; otherwise `allow`. A hook that started
+  and never answered (still running when the run ended) is `no_response`.
+  A skill or subagent call is `context` once its result is back, `deny` if
+  denied, `tool_error` if its result was an error, `no_response` if it
+  never answered.
+- **`error` means the addition failed**: only hook entries and addition-log
+  lines carry it (#29's `addition_error` is any entry with `error`). A
+  skill or subagent call is the agent's own tool call, so its failure is
+  `tool_error`, never `error`.
+- `message`: what a hook told the model: its JSON `reason`,
+  `hookSpecificOutput.permissionDecisionReason` or `stopReason`, or its
+  stderr on exit 2 (#44's leak check reads it); an addition-log line's own
+  `message` (a string); otherwise `null`, and always for skill and subagent
+  calls. Cut to 4096 characters, with a `warnings` line saying so.
+- A hook event without a `hook_id` pairs with the oldest unanswered
+  id-less `hook_started` of the same hook, so one firing is one entry.
 - `turn_index`: main-agent API messages begun when it fired (0 before the
   first). `ts`: the event's `timestamp`/`written_at`, as written.
 - `source`: `stream` or `addition_log`, so a hook's firing and the line it
@@ -550,11 +563,13 @@ source}`.
 
 **Addition log.** An addition may append JSON lines to `$RIG_ADDITION_LOG`
 (collection copies it to `addition-log.jsonl`), each with any of `ts`,
-`mechanism`, `event`, `action`, `items`, `turn_index`. Each becomes an
+`mechanism`, `event`, `action`, `items`, `turn_index`, `message`. Each becomes an
 `activity` entry as written; missing fields are `null` (`items` `[]`,
 `mechanism` `hook`: only a hook runs outside the sandbox, where the log
-is). A line that is not a JSON object, a value outside the sets above or
-non-list `items` adds a warning.
+is). A line that is not a JSON object, a mechanism outside
+`hook`/`skill`/`subagent`, an action outside a hook's five
+(`block`/`allow`/`deny`/`context`/`error`), non-list `items` or a
+non-string `message` adds a warning.
 
 **`runs/index.jsonl`**: one line per run with `run_id`, `experiment`,
 `arm`, `run_number`, `replaces_run_id`, `case_id`, `case_tree`,
