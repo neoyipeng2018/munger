@@ -111,12 +111,29 @@ Protocol (environment variables the rig passes through):
 | `FAKE_CLAUDE_STALL_AFTER_LINE`, `FAKE_CLAUDE_STALL_SECONDS` | Mid-stream pause: after line K of the replayed fixture (1-based, flushed), sleep N seconds (a float), then replay the rest. Set both or neither (exit 98 otherwise). A run that goes quiet partway through, for #29's stall rule with a short timeout: `install_fake_claude(env, rec, fixture="read_all", stall_after_line=1, stall_seconds=600)` and `rig run --timeout 2` leave a one-line transcript. |
 | `FAKE_CLAUDE_STALL` | Seconds to sleep before exiting (`forever` = a day): a hung run, for the runner's timeout. |
 | `FAKE_CLAUDE_EXIT` | Exit code (default 0). |
+| `FAKE_CLAUDE_ADDITION_LOG` | Text appended to `$RIG_ADDITION_LOG`, as an addition's hook would (#27 copies it into the run record). |
+| `FAKE_CLAUDE_CHMOD`, `FAKE_CLAUDE_CHFLAGS`, `FAKE_CLAUDE_SYMLINK` | JSON objects keyed by a path relative to the cwd, applied in that order after the answer: a mode for `os.chmod`, flags for `os.chflags` (`2` = `UF_IMMUTABLE`, i.e. `chflags uchg`; macOS only), or a symlink target replacing the path. What an agent can do to `out/` (#27's cleanup). `install_fake_claude(env, rec, chflags={"out/answer.md": 2})` JSON-encodes a dict. |
+| `FAKE_CLAUDE_PURGE_EXIT` | Makes `claude purge` exit with this code and delete nothing (a failed purge). |
 
-Order: start line, answer, session files, stdout (with any mid-stream
-pause), stderr, stall, end line, exit. In the
+Every run's start line also has `cwd_files`, the sorted relative paths
+under the cwd at start: the export as the agent first saw it (collection
+deletes the export afterwards).
+
+Order: start line, answer, chmod/chflags/symlinks, session files, addition
+log, stdout (with any mid-stream pause), stderr, stall, end line, exit. In the
 replayed stdout and the session files, `{EXPORT}` becomes the cwd and the
 fixtures' session ID (`support.FIXTURE_SESSION`) becomes the `--session-id`
 value, so the transcript matches the run.
+
+**`claude purge <path> [--yes]`** (#27). The fake emulates Claude Code's
+purge of one project: it records a start line with `"subcommand": "purge"`
+(and an end line), then deletes `<claude home>/projects/<slug of path>/`
+and exits 0. Like the real one it exits 1 when no state matches the path;
+without `--yes`/`-y` it exits 2 (the real one would prompt); it refuses
+(exit 98) to touch the real user's home. None of the run variables apply to
+it. `support.fake_claude_calls(record)` leaves purge calls out (so a run is
+still one call); `support.fake_claude_purges(record)` returns them, in the
+same shape (`argv` starts with `"purge"`).
 
 `test_run.py` spells the expected argv, `--settings` string and
 `--disallowedTools` list out by hand rather than importing them from

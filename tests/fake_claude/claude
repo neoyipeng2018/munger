@@ -56,8 +56,34 @@ so the rig runs it instead of the real Claude Code. The protocol (also in
 ``FAKE_CLAUDE_EXIT``
     Exit code (default 0).
 
-Order: start line, answer, session files, stdout (with any mid-stream
-pause), stderr, stall, end line, exit.
+``FAKE_CLAUDE_ADDITION_LOG``
+    Text appended to ``$RIG_ADDITION_LOG`` (as a harness addition's hook
+    would), after the session files.
+
+``FAKE_CLAUDE_CHMOD``, ``FAKE_CLAUDE_CHFLAGS``, ``FAKE_CLAUDE_SYMLINK``
+    JSON objects keyed by a path relative to the cwd, applied in that order
+    after the answer is written: ``{"out/answer.md": 438}`` chmods it,
+    ``{"out/answer.md": 2}`` sets file flags with ``os.chflags`` (2 is
+    ``UF_IMMUTABLE``, as ``chflags uchg`` would; macOS only), and
+    ``{"out/answer.md": "/some/target"}`` replaces the path with a symlink.
+    What an agent can do to ``out/`` (#26, #27's cleanup).
+
+Order: start line, answer, chmod/chflags/symlinks, session files, addition
+log, stdout (with any mid-stream pause), stderr, stall, end line, exit.
+
+Every start line also holds ``cwd_files``: the sorted relative paths of
+every file and folder under the cwd when the fake started (the export, which
+the rig deletes after collection).
+
+``claude purge <path> [--yes]`` (#27)
+    Emulates Claude Code's purge of one project: it appends a start line
+    with ``"subcommand": "purge"`` (``support.fake_claude_purges`` reads
+    those; ``support.fake_claude_calls`` leaves them out), then deletes
+    ``<claude home>/projects/<slug of path>/`` and exits 0. Like the real
+    one it exits 1 if no state matches the path, and without ``--yes`` (or
+    ``-y``) it refuses, since it would prompt. ``FAKE_CLAUDE_PURGE_EXIT``
+    makes it exit with that code without deleting anything (a failed purge).
+    None of the run variables above apply to it.
 """
 
 import fcntl
@@ -65,6 +91,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import sys
 import time
@@ -129,8 +156,7 @@ def write_session(scenario, cwd, session):
     if not session:
         die("FAKE_CLAUDE_SESSION needs --session-id")
     src = fixture_path(scenario, "session-jsonl", "")
-    slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
-    dest = os.path.join(claude_home(), "projects", slug)
+    dest = project_dir(cwd)
     refuse_real_home(dest)
     main = os.path.join(src, FIXTURE_SESSION + ".jsonl")
     subagents = os.path.join(src, FIXTURE_SESSION, "subagents")
@@ -147,6 +173,73 @@ def write_session(scenario, cwd, session):
                 text = fh.read()
             with open(os.path.join(out, name), "w", encoding="utf-8") as fh:
                 fh.write(substitute(text, cwd, session))
+
+
+def project_dir(cwd):
+    slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    return os.path.join(claude_home(), "projects", slug)
+
+
+def cwd_files(cwd):
+    out = []
+    for root, dirs, files in os.walk(cwd):
+        for name in dirs + files:
+            out.append(os.path.relpath(os.path.join(root, name), cwd))
+    return sorted(out)
+
+
+def json_setting(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return {}
+    try:
+        data = json.loads(value)
+    except ValueError:
+        die("%s is not JSON" % name)
+    if not isinstance(data, dict):
+        die("%s must be a JSON object" % name)
+    return data
+
+
+def tamper(cwd):
+    for rel, mode in json_setting("FAKE_CLAUDE_CHMOD").items():
+        os.chmod(os.path.join(cwd, rel), int(mode))
+    for rel, flags in json_setting("FAKE_CLAUDE_CHFLAGS").items():
+        os.chflags(os.path.join(cwd, rel), int(flags))
+    for rel, target in json_setting("FAKE_CLAUDE_SYMLINK").items():
+        p = os.path.join(cwd, rel)
+        if os.path.lexists(p):
+            os.unlink(p)
+        os.symlink(target, p)
+
+
+def purge(record, argv):
+    """``claude purge <path> [--yes]``: delete the project's session folder."""
+    append(record, {
+        "event": "start", "subcommand": "purge", "argv": argv, "env": dict(os.environ),
+        "cwd": os.getcwd(), "stdin": "", "stdin_is_dev_null": stdin_is_dev_null(),
+        "pid": os.getpid(), "started": time.time(), "cwd_files": [],
+    })
+    forced = os.environ.get("FAKE_CLAUDE_PURGE_EXIT", "").strip()
+    if forced:
+        sys.stderr.write("fake claude purge: failing as asked\n")
+        return int(forced)
+    rest = argv[1:]
+    targets = [a for a in rest if not a.startswith("-")]
+    if len(targets) != 1:
+        sys.stderr.write("fake claude purge: expected exactly one path, got %r\n" % rest)
+        return 2
+    if "--yes" not in rest and "-y" not in rest:
+        sys.stderr.write("fake claude purge: would prompt for confirmation (no --yes)\n")
+        return 2
+    dest = project_dir(os.path.abspath(targets[0]))
+    refuse_real_home(dest)
+    if not os.path.isdir(dest):
+        sys.stderr.write("No Claude Code state found for %s\n" % targets[0])
+        return 1
+    shutil.rmtree(dest)
+    sys.stdout.write("Purge plan for %s:\n  dir:    %s\nDeleted 1 item(s).\n" % (targets[0], dest))
+    return 0
 
 
 def append(record, data):
@@ -199,11 +292,14 @@ def main():
 
 def run(record):
     argv = sys.argv[1:]
+    if argv[:1] == ["purge"]:
+        return purge(record, argv)
     cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
     append(record, {
         "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
         "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
+        "cwd_files": cwd_files(cwd),
     })
 
     session = arg_value(argv, "--session-id")
@@ -211,9 +307,17 @@ def run(record):
     if answer is not None:
         with open(os.path.join(cwd, "out", "answer.md"), "w", encoding="utf-8") as fh:
             fh.write(answer)
+    tamper(cwd)
     scenario = os.environ.get("FAKE_CLAUDE_SESSION", "").strip()
     if scenario:
         write_session(scenario, cwd, session)
+    addition = os.environ.get("FAKE_CLAUDE_ADDITION_LOG")
+    if addition is not None:
+        log = os.environ.get("RIG_ADDITION_LOG", "").strip()
+        if not log:
+            die("FAKE_CLAUDE_ADDITION_LOG needs RIG_ADDITION_LOG")
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(addition)
     fixture = os.environ.get("FAKE_CLAUDE_FIXTURE", "").strip()
     if fixture:
         with open(fixture_path(fixture, "stream-json", ".jsonl"), encoding="utf-8") as fh:
