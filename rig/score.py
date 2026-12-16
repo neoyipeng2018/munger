@@ -40,7 +40,7 @@ What counts as a tool result (checked against real Claude Code 2.1.341
 Public API (for the reporter, shakedown #36, diagnostics #32/#33):
 
 * :func:`load_transcript`, :func:`tool_results`: parse a transcript and list
-  its tool results with their tool and parent call.
+  its tool results with their tool, the call's input and parent call.
 * :func:`score_transcript`: score parsed events against a loaded key.
 * :func:`score_run`: score a run directory (case ID from ``record.json`` or
   given), plus its ``answer.md`` verdict and defensible-verdict hit
@@ -63,7 +63,8 @@ class ScoreError(Exception):
     """A run can't be scored: no transcript, a malformed line, no case ID, no key."""
 
 
-ToolResult = namedtuple("ToolResult", "tool_use_id tool_name parent_tool_use_id is_error text")
+ToolResult = namedtuple("ToolResult", "tool_use_id tool_name parent_tool_use_id is_error text tool_input",
+                        defaults=(None,))
 ToolResult.__doc__ = """One tool result in a transcript.
 
 ``tool_use_id``: the call it answers; ``tool_name``: that call's tool
@@ -71,7 +72,11 @@ ToolResult.__doc__ = """One tool result in a transcript.
 transcript; ``parent_tool_use_id``: the ``Agent`` call whose subagent made
 the call, or None for the main agent; ``is_error``: the block's
 ``is_error`` flag (False if absent); ``text``: what the model was shown, as
-one string.
+one string; ``tool_input``: the call's ``input`` dict (``Read``'s
+``file_path``/``offset``/``limit``, ``Bash``'s ``command``, ``Agent``'s
+``prompt``...), or None if the call is not in the transcript or its input is
+not a dict (#33). It has a default, so code building a ToolResult from the
+first five fields keeps working.
 """
 
 
@@ -123,6 +128,7 @@ def tool_results(events):
     see the module docstring for exactly what counts as a tool result.
     """
     names = {}
+    inputs = {}
     out = []
     for event in events:
         if not isinstance(event, dict):
@@ -134,11 +140,14 @@ def tool_results(events):
             if kind == "assistant" and block.get("type") == "tool_use":
                 if isinstance(block.get("id"), str):
                     names[block["id"]] = block.get("name")
+                    inputs[block["id"]] = block.get("input") if isinstance(block.get("input"), dict) else None
             elif kind == "user" and block.get("type") == "tool_result":
                 tid = block.get("tool_use_id")
                 name = names.get(tid) if isinstance(tid, str) else None
+                tool_input = inputs.get(tid) if isinstance(tid, str) else None
                 out.append(ToolResult(tid, name, event.get("parent_tool_use_id"),
-                                      bool(block.get("is_error")), _result_text(block.get("content"))))
+                                      bool(block.get("is_error")), _result_text(block.get("content")),
+                                      tool_input))
     return out
 
 
@@ -265,12 +274,18 @@ def configure(parser):
     parser.add_argument("--case", metavar="ID",
                         help="case ID, for a run directory without record.json; "
                              "must match record.json's case_id if both are present")
+    parser.add_argument("--full-read", action="store_true",
+                        help="add the full-read diagnostic (#33): per report, line share "
+                             "attributed per tool call and a full-read flag")
 
 
 def run(args):
-    """``rig score <run_dir> [--case ID]``: print the run's score as JSON on stdout."""
+    """``rig score <run_dir> [--case ID] [--full-read]``: print the run's score as JSON on stdout."""
     try:
         result = score_run(args.run_dir, args.case)
+        if args.full_read:
+            from rig import fullread  # it imports this module
+            result["full_read"] = fullread.full_read_run(args.run_dir, args.case)
     except ScoreError as exc:
         print("rig score: %s" % exc, file=sys.stderr)
         return 1
