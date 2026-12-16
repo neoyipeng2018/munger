@@ -1527,7 +1527,10 @@ Details in the module docstring.
 - **Human sections** (story 31). A new `RESULT.md` starts with Interpretation,
   Next step, Merge line and Kept-addition tag, each `_To be written._`
   (`report.result_skeleton`); regenerating rewrites only the generated
-  sections and keeps everything outside them byte for byte.
+  sections and keeps everything outside them byte for byte (CRLF line
+  endings too). A section's markers must appear once each, in order, and
+  not inside a fenced code block (a person quoting them): otherwise `final`
+  refuses (exit 1, nothing written) rather than overwrite prose.
 
 ## YAML subset
 

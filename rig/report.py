@@ -64,21 +64,55 @@ def end_marker(section):
     return "<!-- /generated: %s -->" % section
 
 
+def _fenced(lines):
+    """Indices of ``lines`` inside a fenced code block (fence lines included);
+    an unclosed fence runs to the end, as in CommonMark."""
+    out, fence = set(), None
+    for i, line in enumerate(lines):
+        s = line.rstrip("\r")
+        stripped = s.lstrip(" ")
+        indent = len(s) - len(stripped)
+        if fence is None:
+            m = re.match(r"(`{3,}|~{3,})", stripped) if indent <= 3 else None
+            if m and not (m.group(1)[0] == "`" and "`" in stripped[len(m.group(1)):]):
+                fence = m.group(1)
+                out.add(i)
+        else:
+            out.add(i)
+            if (indent <= 3 and stripped.startswith(fence[0] * len(fence))
+                    and not stripped.rstrip().strip(fence[0])):
+                fence = None
+    return out
+
+
 def set_section(text, section, body):
     """``text`` with generated section ``section`` holding ``body``; added at the
-    end if absent. Raises ReportError if its markers are not one clean pair."""
+    end if absent. Raises ReportError if its markers are not one clean pair,
+    or if one is inside a fenced code block (a person quoting it). A CRLF
+    file keeps CRLF; everything outside the markers is kept byte for byte."""
     begin, end = begin_marker(section), end_marker(section)
     lines = text.split("\n")
     starts = [i for i, l in enumerate(lines) if l.strip() == begin]
     ends = [i for i, l in enumerate(lines) if l.strip() == end]
-    block = [begin] + body.strip("\n").split("\n") + [end]
+    cr = "\r" if "\r\n" in text else ""
+    block = [l + cr for l in [begin] + body.strip("\n").split("\n") + [end]]
+    fenced = _fenced(lines)
+    if any(i in fenced for i in starts + ends):
+        raise ReportError("the generated section %r has a %s or %s marker inside a code block: "
+                          "fix the file by hand (a quoted marker would be overwritten)"
+                          % (section, begin, end))
     if not starts and not ends:
         out = text.rstrip("\n")
-        return (out + "\n\n" if out else "") + "\n".join(block) + "\n"
+        if cr:
+            out = out.rstrip("\r\n")
+        nl = cr + "\n"
+        return (out + nl + nl if out else "") + "\n".join(block) + "\n"
     if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
         raise ReportError("the generated section %r is malformed (its %s ... %s markers must "
                           "appear once each, in that order): fix the file by hand"
                           % (section, begin, end))
+    if not lines[ends[0]].endswith("\r") and ends[0] == len(lines) - 1:
+        block[-1] = block[-1].rstrip("\r")  # the file ended on the marker, without a newline
     return "\n".join(lines[:starts[0]] + block + lines[ends[0] + 1:])
 
 
@@ -100,8 +134,10 @@ def result_skeleton(name):
 
 
 def read_text(path):
+    """``path``'s text as it is on disk (CRLF line endings kept), or None."""
     try:
-        return Path(path).read_text(encoding="utf-8")
+        with open(str(path), encoding="utf-8", newline="") as fh:
+            return fh.read()
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:

@@ -13,7 +13,7 @@ import re
 import unittest
 
 from test_confirm import READ_12, CONFIRM
-from test_final import FinalWorld
+from test_final import WIN_TREAT, FinalWorld
 from test_freeze import RESULT, marker
 from test_lock import ADDITION, EXP
 from test_reuse import SECOND, ReuseWorld
@@ -22,7 +22,7 @@ from test_run_arm import INFRA
 from rig import index, validity
 
 HUMAN = ("Interpretation", "Next step", "Merge line", "Kept-addition tag")
-GENERATED = re.compile(r"(?ms)^(<!-- generated: ([a-z-]+) -->\n).*?^(<!-- /generated: \2 -->)$")
+GENERATED = re.compile(r"(?ms)^(<!-- generated: ([a-z-]+) -->\r?\n).*?^(<!-- /generated: \2 -->)\r?$")
 
 
 def outside(text):
@@ -204,6 +204,44 @@ class Reused(ReuseWorld, AccountingWorld):
         self.assertNotIn('"low"', json.dumps(pub))
         self.assertIn("**Win**", pub["harness_coverage"])
         self.assertIn("HARNESS_COVERAGE.md Result column: ", res.stdout)
+
+
+class HumanEdits(AccountingWorld):
+    def test_crlf_prose_is_kept_byte_for_byte(self):
+        # A RESULT.md saved with Windows line endings: regenerating must not
+        # turn the person's CRLF prose into LF.
+        self.through_confirm(treat=WIN_TREAT)
+        self.ok_final()
+        path = self.repo / RESULT
+        crlf = (self.result_md().replace("## Interpretation\n\n_To be written._",
+                                         "## Interpretation\n\nWritten on Windows.")
+                .replace("\n", "\r\n"))
+        path.write_bytes(crlf.encode("utf-8"))
+        self.ok_final()
+        after = path.read_bytes().decode("utf-8")
+        self.assertEqual(outside(after), outside(crlf))
+        self.assertIn("Written on Windows.\r\n", after)
+        self.assertIsNone(re.search(r"[^\r]\n", after), "the file stays CRLF throughout")
+        self.assertEqual(self.public()["run_accounting"]["arms"]["treatment"]["used"], 12)
+
+    def test_markers_quoted_in_a_code_block_are_refused_not_overwritten(self):
+        # A RESULT.md from before #48 (no run-accounting section) whose prose
+        # quotes the section's markers in a code block: final must not take
+        # the quote for the section and overwrite what the person wrote.
+        self.through_confirm(treat=WIN_TREAT)
+        self.ok_final()
+        path = self.repo / RESULT
+        text = self.result_md()
+        real = re.search(r"(?ms)^<!-- generated: run-accounting -->\n.*?"
+                         r"^<!-- /generated: run-accounting -->\n", text).group(0)
+        quoted = ("## Interpretation\n\nThe rig fills this in:\n\n```\n"
+                  "<!-- generated: run-accounting -->\n(the counts per arm)\n"
+                  "<!-- /generated: run-accounting -->\n```")
+        edited = text.replace(real, "").replace("## Interpretation\n\n_To be written._", quoted)
+        path.write_text(edited, encoding="utf-8")
+        before = path.read_bytes()
+        self.refused_final("code block")
+        self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":
