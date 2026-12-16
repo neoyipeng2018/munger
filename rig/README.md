@@ -214,7 +214,8 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   `read_coverage`, `verdict`, `verdict_hit` (below). Nothing is written to
   the run directory. Exit 1 (message
   on stderr) for a missing run directory, transcript or case ID, a
-  malformed transcript line, or a key that does not load.
+  malformed transcript line, a key that does not load, or a run directory
+  or `answer.md` that cannot be read.
 - **What a tool result is** (checked against real Claude Code 2.1.341
   stream-json): a `tool_result` block in the `message.content` of a
   `type: "user"` event; its `content` is a string or a list of `text`
@@ -235,7 +236,9 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   from the run directory's `answer.md` (`paths.run_answer_file`) by regex,
   never the YAML reader: line 1 must be `---`, the block runs to the next
   `---`, and its top-level `verdict` key gives `buy`, `pass` or `too_hard`.
-  `missing` = no answer file, no leading block or no `verdict` key;
+  `missing` = no answer file (or one that is not a regular file: a
+  directory, a FIFO or a symlink, which is not followed), no leading block
+  or no `verdict` key;
   `invalid` = any other value, or two `verdict` keys. Other keys are
   ignored; the prose is never read. A BOM, CRLF, trailing spaces, quotes and
   a ` # comment` are tolerated; upper case (`BUY`) is `invalid`.

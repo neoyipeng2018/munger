@@ -30,7 +30,9 @@ block values.
 Not a RUNNER_FILES module: only the scorer imports it.
 """
 
+import os
 import re
+import stat
 
 VERDICTS = ("buy", "pass", "too_hard")
 MISSING = "missing"
@@ -38,12 +40,15 @@ INVALID = "invalid"
 
 _FENCE = re.compile(r"---[ \t]*\Z")
 _KEY = re.compile(r"verdict:(?=[ \t]|\Z)(.*)\Z")
-_COMMENT = re.compile(r"(?:\A|[ \t]+)#.*\Z")
+_COMMENT = re.compile(r"(?:\A|[ \t])#")  # search, then cut: a sub() backtracks quadratically
 _QUOTED = re.compile(r"""(['"])(.*)\1\Z""")
 
 
 def _value(raw):
-    value = _COMMENT.sub("", raw.strip(" \t"))
+    value = raw.strip(" \t")
+    comment = _COMMENT.search(value)
+    if comment:
+        value = value[:comment.start()].rstrip(" \t")
     quoted = _QUOTED.match(value)
     if quoted:
         value = quoted.group(2)
@@ -75,16 +80,25 @@ def parse_verdict(text):
 
 
 def read_verdict(path):
-    """:func:`parse_verdict` of the file at ``path``; ``missing`` if it is not a readable file.
+    """:func:`parse_verdict` of the file at ``path``.
+
+    ``missing`` if nothing is there or it is not a regular file: a
+    directory, a FIFO (never opened, so it cannot block) or a symlink (not
+    followed, so the score cannot depend on a file outside the run). A
+    regular file that cannot be read raises :class:`OSError`: an answer that
+    exists is not scored as missing.
 
     Bytes that are not UTF-8 are replaced rather than failing the run, so
     they only matter if they fall inside the block.
     """
     try:
-        with open(str(path), "rb") as fh:
-            data = fh.read()
-    except OSError:
+        mode = os.lstat(str(path)).st_mode
+    except (FileNotFoundError, NotADirectoryError):
         return MISSING
+    if not stat.S_ISREG(mode):
+        return MISSING
+    with open(str(path), "rb") as fh:
+        data = fh.read()
     return parse_verdict(data.decode("utf-8", errors="replace"))
 
 

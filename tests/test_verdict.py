@@ -7,6 +7,8 @@ Synthetic case C01's defensible set is ``pass``, ``too_hard``.
 """
 
 import json
+import os
+import time
 import unittest
 
 import support
@@ -220,6 +222,58 @@ class ScoreOutput(unittest.TestCase):
         run_dir = self.make_run()
         self.score_cli(run_dir)
         self.assertFalse((run_dir / "answer.md").exists())
+
+    def test_fifo_answer_is_missing_and_does_not_block(self):
+        run_dir = self.make_run()
+        os.mkfifo(str(run_dir / "answer.md"))
+        res = self.world.rig("score", str(run_dir), timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual((out["verdict"], out["verdict_hit"]), ("missing", None))
+
+    def test_symlinked_answer_is_not_followed(self):
+        outside = self.tmp / ("outside-%d.md" % self.n)
+        outside.write_text(answer("verdict: pass"), encoding="utf-8")
+        run_dir = self.make_run()
+        os.symlink(str(outside), str(run_dir / "answer.md"))
+        out = self.score_cli(run_dir)
+        self.assertEqual((out["verdict"], out["verdict_hit"]), ("missing", None))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads files regardless of mode")
+    def test_unreadable_answer_fails_the_score_not_scored_missing(self):
+        run_dir = self.make_run(answer("verdict: pass"))
+        os.chmod(str(run_dir / "answer.md"), 0)
+        try:
+            res = self.world.rig("score", str(run_dir))
+        finally:
+            os.chmod(str(run_dir / "answer.md"), 0o644)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("answer.md", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads directories regardless of mode")
+    def test_unreadable_run_directory_fails_cleanly(self):
+        run_dir = self.make_run(answer("verdict: pass"))
+        os.chmod(str(run_dir), 0)
+        try:
+            res = self.world.rig("score", str(run_dir))
+        finally:
+            os.chmod(str(run_dir), 0o755)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("rig score:", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+
+
+class AdversarialInput(unittest.TestCase):
+    def test_long_whitespace_in_the_value_parses_in_linear_time(self):
+        # The comment-stripping regex once backtracked quadratically: 50k spaces took ~15 s.
+        text = answer("verdict: buy" + " " * 50000 + "x")
+        start = time.monotonic()
+        self.assertEqual(parse_verdict(text), "invalid")
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_comment_after_a_long_run_of_spaces_is_still_stripped(self):
+        self.assertEqual(parse_verdict(answer("verdict: buy" + " \t" * 10000 + "# why")), "buy")
 
 
 if __name__ == "__main__":

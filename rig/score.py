@@ -185,7 +185,11 @@ def run_case_id(run_dir, case_id=None):
     """
     path = paths.run_record_file(run_dir)
     recorded = None
-    if path.exists():
+    try:
+        exists = path.exists()
+    except OSError as exc:  # e.g. an unreadable run directory
+        raise ScoreError("cannot read %s: %s" % (path, exc))
+    if exists:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -197,7 +201,7 @@ def run_case_id(run_dir, case_id=None):
         raise ScoreError("%s says case_id %s, but --case is %s" % (path, recorded, case_id))
     found = recorded or case_id
     if found is None:
-        if path.exists():
+        if exists:
             raise ScoreError("%s has no case_id; pass --case <id>" % path)
         raise ScoreError("no %s in %s; pass --case <id>" % (path.name, run_dir))
     return found
@@ -213,7 +217,7 @@ def score_run(run_dir, case_id=None, env=None):
     when the verdict is missing or invalid; #32).
     Reads only; writes nothing. Raises :class:`ScoreError` (missing
     directory, transcript or case ID, malformed transcript, key that does
-    not load).
+    not load, an ``answer.md`` or run directory that cannot be read).
     """
     run_dir = Path(run_dir)
     if not run_dir.is_dir():
@@ -227,7 +231,11 @@ def score_run(run_dir, case_id=None, env=None):
     except keys.AnswerKeyError as exc:
         raise ScoreError(str(exc))
     result = score_transcript(load_transcript(transcript), key)
-    result["verdict"] = verdict.read_verdict(paths.run_answer_file(run_dir))
+    answer = paths.run_answer_file(run_dir)
+    try:
+        result["verdict"] = verdict.read_verdict(answer)
+    except OSError as exc:
+        raise ScoreError("cannot read %s: %s" % (answer, exc))
     result["verdict_hit"] = verdict.verdict_hit(result["verdict"], key["defensible_verdicts"])
     return result
 
