@@ -143,7 +143,8 @@ result. A sensor is its file's last non-empty line, character for character
 `case_tree`, listed files missing or unlisted, sensor mismatch, and any
 other key's sensor or any secret string found in the case's documents or
 `TASK.md`, this key's sensors or secret strings found in another keyed
-case, and anything in `documents/` that is not a regular file. Later tickets use `load_key`, `list_keys`, `load_keys`,
+case, and anything in `documents/` that is not a regular file. Later
+tickets use `load_key`, `list_keys`, `load_keys`,
 `answer_key_strings(exclude_case=None)`, `key_notes` and `all_key_notes`;
 all of them fail closed (a key that doesn't load raises `AnswerKeyError`).
 
