@@ -203,9 +203,9 @@ class Layout(RecordBase):
         for field in ("started_at", "ended_at", "collected_at"):
             self.assertRegex(rec[field], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
         self.assertGreaterEqual(rec["wall_seconds"], 0)
-        for field in ("telemetry", "activity"):
-            self.assertIn(field, rec)
-            self.assertIsNone(rec[field])
+        # Filled from the transcript (#28; tests/test_telemetry.py).
+        self.assertIsInstance(rec["telemetry"], dict)
+        self.assertIsInstance(rec["activity"], list)
         # #29 classifies every run (tests/test_validity.py).
         self.assertEqual(rec["disposition"], "valid")
         self.assertIs(rec["stalled"], False)
@@ -269,6 +269,15 @@ class ServedModels(RecordBase):
         fixture.write_text("\n".join(lines) + "\n", encoding="utf-8")
         run_dir, rec = self.full_run(fixture=str(fixture))
         self.assertEqual(rec["served_models"], ["claude-sonnet-5-5", "claude-haiku-5-5"])
+        self.assertEqual(rec["transcript_unparsed_lines"], 1)
+
+    def test_a_deeply_nested_transcript_line_is_unparsed_not_a_lost_record(self):
+        events = support.read_jsonl(support.STREAM_JSON / "read_all.jsonl")
+        lines = [json.dumps(e) for e in events[:2]] + ["[" * 100000]
+        lines += [json.dumps(e) for e in events[2:]]
+        fixture = self.tmp / "deep.jsonl"
+        fixture.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        run_dir, rec = self.full_run(fixture=str(fixture))
         self.assertEqual(rec["transcript_unparsed_lines"], 1)
 
     def test_no_transcript_gives_nulls(self):

@@ -194,7 +194,7 @@ def _read_json(path):
         return json.loads(path.read_text(encoding="utf-8")), None
     except FileNotFoundError:
         return None, "%s is missing" % path.name
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return None, "cannot read %s: %s" % (path.name, exc)
 
 
@@ -207,7 +207,7 @@ def _jsonl_objects(path):
     for line in text.splitlines():
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # a nested-too-deep line must not lose the record
             continue
         if isinstance(obj, dict):
             out.append(obj)

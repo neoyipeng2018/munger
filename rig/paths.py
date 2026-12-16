@@ -219,6 +219,12 @@ def run_addition_log_file(run_dir):
     return Path(run_dir) / "addition-log.jsonl"
 
 
+def run_session_dir(run_dir):
+    """``session/`` in a run directory: the persisted session collection (#27)
+    copied, ``<session>.jsonl`` and ``subagents/``."""
+    return Path(run_dir) / "session"
+
+
 def export_addition_log_file(export):
     """``<export root>/<hex>.addition-log.jsonl``: ``$RIG_ADDITION_LOG``, which an
     addition (a hook) may append to while the run is live. Beside the export,
