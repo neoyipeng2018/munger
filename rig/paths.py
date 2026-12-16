@@ -21,7 +21,12 @@ default". Surrounding whitespace is stripped. For the four path roots, a
 leading ``~`` is expanded (with ``$HOME``) and a relative path is made
 absolute against the current directory; symlinks are *not* resolved, so
 ``/private/tmp/mr`` stays as written. ``MUNGER_CASES_REF`` is passed to git
-as is.
+as is. Every function takes an optional ``env`` mapping (default: the process
+environment); an explicit ``env`` without ``HOME`` raises ``ValueError`` when
+``HOME`` is needed, rather than falling back to the real home directory.
+
+``forbidden_harness_strings(env)`` gives the root-related strings #25's static
+harness check refuses, so the exporter never spells them itself.
 
 No other module may spell these defaults or call ``expanduser``; a test
 enforces that.
@@ -53,12 +58,21 @@ def _raw(name, env):
     return value or DEFAULTS[name]
 
 
+def _home(env):
+    """``$HOME`` from ``env``. An explicit ``env`` without it is an error (never
+    the real home); only the process environment may fall back."""
+    if env is None:
+        return (os.environ.get("HOME") or "").strip() or os.path.expanduser("~")
+    home = (env.get("HOME") or "").strip()
+    if not home:
+        raise ValueError("env has no HOME; set HOME explicitly (refusing to fall back to the real home)")
+    return home
+
+
 def _path(name, env):
     raw = _raw(name, env)
     if raw == "~" or raw.startswith("~/"):
-        source = os.environ if env is None else env
-        home = (source.get("HOME") or "").strip() or os.path.expanduser("~")
-        raw = home + raw[1:]
+        raw = _home(env) + raw[1:]
     return Path(os.path.abspath(raw))
 
 
@@ -93,6 +107,23 @@ def roots(env=None):
         EXPORT_ROOT: str(export_root(env)),
         CLAUDE_HOME: str(claude_home(env)),
     }
+
+
+def forbidden_harness_strings(env=None):
+    """Strings no exported harness file may contain (#25's static check).
+
+    Hooks run outside the sandbox, so a harness that names the private root
+    or the home directory could reach them. Kept here so the exporter never
+    spells a root itself: the literal ``munger-private``, ``$HOME``, ``~/``,
+    the absolute home path and the resolved private root. Answer-key strings
+    come from the key loader; the repo path from the exporter.
+    """
+    home = os.path.abspath(_home(env))
+    out = []
+    for s in ("munger-private", "$HOME", "~/", home, str(private_root(env))):
+        if s not in out:
+            out.append(s)
+    return out
 
 
 # -- derived paths (layout from spec #20) -------------------------------------

@@ -45,7 +45,15 @@ expands `~` (a test enforces this). Each root can be overridden:
 Unset, empty or blank means the default. Values are stripped; `~` expands
 with `$HOME`; relative paths become absolute against the current directory;
 symlinks are not resolved. `MUNGER_CASES_REF` goes to git as is.
-`python3 -m rig paths` prints what the rig resolved.
+`python3 -m rig paths` prints what the rig resolved. Every `rig.paths`
+function takes an optional `env` mapping; an explicit `env` without `HOME`
+raises instead of falling back to the real home directory.
+
+The strings an exported harness file must never contain because they name a
+root (`munger-private`, `$HOME`, `~/`, the absolute home path, the resolved
+private root) also live in `rig/paths.py`: `paths.forbidden_harness_strings(env)`.
+The exporter's static harness check (#25) imports them from there rather than
+spelling them; it adds the repo path and the answer-key strings itself.
 
 ## RUNNER_VERSION
 

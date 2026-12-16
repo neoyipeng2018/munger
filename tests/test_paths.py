@@ -84,6 +84,10 @@ class OneModuleOwnsThePaths(unittest.TestCase):
         r"|[\"']MUNGER_(PRIVATE|CASES|CASES_REF|EXPORT_ROOT|CLAUDE_HOME)[\"']"
     )
 
+    def offenders(self, rel, text):
+        return ["%s:%d: %s" % (rel, no, line.strip())
+                for no, line in enumerate(text.splitlines(), 1) if self.FORBIDDEN.search(line)]
+
     def test_no_other_source_file_hard_codes_a_root(self):
         offenders = []
         sources = list((support.REPO_ROOT / "rig").rglob("*.py")) + list((support.REPO_ROOT / "scripts").rglob("*.py"))
@@ -91,10 +95,56 @@ class OneModuleOwnsThePaths(unittest.TestCase):
         for path in sources:
             if path == support.REPO_ROOT / "rig" / "paths.py":
                 continue
-            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if self.FORBIDDEN.search(line):
-                    offenders.append("%s:%d: %s" % (path.relative_to(support.REPO_ROOT), no, line.strip()))
+            offenders += self.offenders(path.relative_to(support.REPO_ROOT), path.read_text(encoding="utf-8"))
         self.assertEqual(offenders, [])
+
+    def test_an_exporter_using_the_paths_helper_passes(self):
+        # #25's static harness check gets its strings from rig.paths, so it
+        # never has to spell them itself.
+        exporter = (
+            "from rig import paths\n"
+            "def check_harness(files, env=None):\n"
+            "    bad = paths.forbidden_harness_strings(env)\n"
+            "    return [(f, s) for f, text in files.items() for s in bad if s in text]\n"
+        )
+        self.assertEqual(self.offenders("rig/export.py", exporter), [])
+        self.assertTrue(self.offenders("rig/export.py", 'BAD = ["munger-private", "$HOME"]\n'))
+
+
+class ForbiddenHarnessStrings(unittest.TestCase):
+    """What #25's static harness check refuses, owned by rig/paths.py."""
+
+    def test_names_private_home_and_home_path(self):
+        from rig import paths
+        env = {"HOME": "/Users/someone", "MUNGER_PRIVATE": "/elsewhere/priv"}
+        got = paths.forbidden_harness_strings(env)
+        for s in ("munger-private", "$HOME", "~/", "/Users/someone", "/elsewhere/priv"):
+            self.assertIn(s, got)
+        self.assertEqual(len(got), len(set(got)))
+
+    def test_process_env_is_used_when_no_env_is_given(self):
+        # Pure computation: nothing on disk is read or written.
+        from rig import paths
+        self.assertIn("munger-private", paths.forbidden_harness_strings())
+
+
+class ExplicitEnvWithoutHome(unittest.TestCase):
+    """An explicit env mapping never falls back to the real home directory."""
+
+    def test_raises_when_home_is_missing_or_blank(self):
+        from rig import paths
+        for env in ({}, {"HOME": ""}, {"HOME": "   "}):
+            for fn in (paths.private_root, paths.cases_repo, paths.claude_home, paths.roots,
+                       paths.forbidden_harness_strings):
+                with self.subTest(env=env, fn=fn.__name__):
+                    with self.assertRaises(ValueError) as ctx:
+                        fn(env)
+                    self.assertIn("HOME", str(ctx.exception))
+
+    def test_works_with_home_set(self):
+        from rig import paths
+        self.assertEqual(str(paths.private_root({"HOME": "/h"})), "/h/munger-private")
+        self.assertEqual(str(paths.export_root({})), "/private/tmp/mr")
 
 
 if __name__ == "__main__":
