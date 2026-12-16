@@ -19,7 +19,7 @@ from unittest import mock
 import support
 from test_run import RunBase, expected_disallowed, expected_settings
 
-from rig import paths
+from rig import index, paths
 
 RUN_ID = re.compile(r"\Ar\d{8}T\d{6}Z-[0-9a-f]{8}\Z")
 ANSWER = "---\nverdict: pass\n---\n\nPlaceholder reasoning.\n"
@@ -39,7 +39,7 @@ RECORD_FIELDS = {
     "settings", "disallowed_tools", "argv", "env_added", "claude_path",
     "export", "session_id", "session_dir", "addition_log",
     "timeout_seconds", "started_at", "ended_at", "wall_seconds", "exit_code", "timed_out",
-    "error", "collection", "collected_at",
+    "stall_seconds", "stalled", "error", "collection", "collected_at",
     "validity", "disposition", "telemetry", "activity", "lock_hashes",
 }
 INDEX_FIELDS = {"run_id", "experiment", "arm", "run_number", "replaces_run_id",
@@ -82,11 +82,15 @@ class RecordBase(RunBase):
     def purges(self):
         return support.fake_claude_purges(self.record)
 
-    def index(self):
+    def raw_index(self):
         p = self.world.private / "runs" / "index.jsonl"
         if not p.exists():
             return []
         return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l]
+
+    def index(self):
+        """One entry per run: the last line per run_id, as every reader takes it (#29)."""
+        return list(index.latest(self.env).values())
 
 
 class Layout(RecordBase):
@@ -199,9 +203,12 @@ class Layout(RecordBase):
         for field in ("started_at", "ended_at", "collected_at"):
             self.assertRegex(rec[field], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
         self.assertGreaterEqual(rec["wall_seconds"], 0)
-        for field in ("validity", "disposition", "telemetry", "activity"):
+        for field in ("telemetry", "activity"):
             self.assertIn(field, rec)
             self.assertIsNone(rec[field])
+        # #29 classifies every run (tests/test_validity.py).
+        self.assertEqual(rec["disposition"], "valid")
+        self.assertIs(rec["stalled"], False)
         # A plain run has no PREREG/FREEZE in force (#40; gated runs: test_lock.py).
         self.assertEqual(rec["lock_hashes"], {"prereg_sha256": None, "freeze_sha256": None,
                                               "baseline_commit": None})
@@ -220,7 +227,11 @@ class Layout(RecordBase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(json.loads(res.stdout)["case_id"], "C01")
 
-    def test_one_index_line_per_run(self):
+    def test_one_index_entry_per_run(self):
+        # Two lines (first indexed, then classified, #29); the last one counts.
+        raw = self.raw_index()
+        self.assertEqual([l["run_id"] for l in raw], [self.rec["run_id"]] * 2)
+        self.assertEqual([l["disposition"] for l in raw], [None, "valid"])
         lines = self.index()
         self.assertEqual(len(lines), 1)
         self.assertEqual(set(lines[0]), INDEX_FIELDS)

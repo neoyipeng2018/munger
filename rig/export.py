@@ -17,7 +17,7 @@ be a hook running outside the sandbox). ``out/`` stays writable.
 
 The **manifest** (``export-manifest.json``'s content) records the sha256 of
 every exported file, the harness files and their hashes, the read-only
-paths, the harness commit and the case ID, commit and tree. It is written
+paths, every path's mode and file flags, the harness commit and the case ID, commit and tree. It is written
 read-only under the private root, as
 ``<MUNGER_PRIVATE>/exports/<hex>.export-manifest.json`` (:func:`manifest_path`),
 never inside the export (it holds nothing else) nor beside it: the agent can
@@ -55,7 +55,7 @@ Refusals (:class:`ExportError`; any partial export is deleted first):
   names the file and the rule.
 
 API for the runner (#26) and the run record (#27): :func:`export`,
-:func:`remove_export`, :func:`manifest_path`, :class:`ExportResult`,
+:func:`remove_export`, :func:`manifest_path`, :func:`export_state`, :class:`ExportResult`,
 :class:`ExportError`. CLI (in rig/cli.py): ``python3 -m rig export <case>
 --sha <commit> [--repo <public repo>]`` prints the export path.
 
@@ -421,6 +421,60 @@ def _sha256(p):
     return h.hexdigest()
 
 
+ROOT_REL = "."  # the export folder itself, in export_state() and the manifest's modes/flags
+
+
+def export_state(path):
+    """What is in the export now, never following a symlink: ``({rel: entry},
+    errors)``. ``rel`` is ``"."`` for the export folder itself, else a POSIX
+    path relative to it; ``entry`` is ``{"type": "dir"|"file"|"link"|"other",
+    "mode": permission bits, "flags": file flags (0 where the platform has
+    none), "sha256": hex for a regular file outside ``out/``, else None}``.
+    ``errors`` lists what could not be listed or read (e.g. a folder whose
+    mode was set to 0). Never raises for anything inside the export.
+
+    The exporter records the modes and flags in the manifest; the validity
+    classifier (#29, rig/validity.py) compares the state just before
+    collection with the manifest."""
+    top = os.path.abspath(str(path))
+    entries, errors = {}, []
+
+    def add(rel, full):
+        try:
+            st = os.lstat(full)
+        except OSError as exc:
+            errors.append("%s: %s" % (rel, exc))
+            return
+        kind = ("dir" if stat.S_ISDIR(st.st_mode) else "file" if stat.S_ISREG(st.st_mode)
+                else "link" if stat.S_ISLNK(st.st_mode) else "other")
+        digest = None
+        if kind == "file" and rel != OUT and not rel.startswith(OUT + "/"):
+            try:
+                fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "rb") as fh:
+                    h = hashlib.sha256()
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                digest = h.hexdigest()
+            except OSError as exc:
+                errors.append("%s: %s" % (rel, exc))
+        entries[rel] = {"type": kind, "mode": stat.S_IMODE(st.st_mode),
+                        "flags": getattr(st, "st_flags", 0), "sha256": digest}
+
+    add(ROOT_REL, top)
+
+    def onerror(exc):
+        where = os.path.relpath(exc.filename, top) if exc.filename else ROOT_REL
+        errors.append("%s: %s" % (where.replace(os.sep, "/"), exc.strerror or exc))
+
+    for dirpath, dirs, files in os.walk(top, onerror=onerror):
+        for name in sorted(dirs + files):
+            full = os.path.join(dirpath, name)
+            add(os.path.relpath(full, top).replace(os.sep, "/"), full)
+    return entries, errors
+
+
 def manifest_path(export_path, env=None):
     """Where the manifest of the export at ``export_path`` lives:
     ``paths.export_manifests_dir()/<hex>.export-manifest.json``, under the private
@@ -456,8 +510,12 @@ def export(case_id, sha, env=None, case_commit=None, repo=None):
     read-only, to ``result.manifest_path``) holds ``schema``, ``export``,
     ``case_id``, ``case_commit``, ``case_tree``, ``harness_commit``,
     ``files`` ({relative path: sha256} for every exported file),
-    ``harness_files`` (the same for the harness files only) and
-    ``read_only`` (top-level paths made read-only).
+    ``harness_files`` (the same for the harness files only),
+    ``read_only`` (top-level paths made read-only), and ``modes`` and
+    ``flags`` ({relative path: permission bits / file flags} for the export
+    folder itself, as ``"."``, and every file and folder in it, as
+    :func:`export_state` reads them), which the validity classifier (#29)
+    checks the export against before it is deleted.
 
     Raises :class:`ExportError` on any refusal (see the module docstring);
     nothing is left under the export root then. Delete a successful export
@@ -487,6 +545,9 @@ def export(case_id, sha, env=None, case_commit=None, repo=None):
         _static_check(path, harness, forbidden)
         read_only = _lock(path)
         files = {rel: _sha256(path / rel) for rel, is_dir, _ in _walk(path) if not is_dir}
+        state, errors = export_state(path)
+        if errors:
+            raise ExportError("cannot read back the export: %s" % "; ".join(errors))
         manifest = {
             "schema": MANIFEST_SCHEMA,
             "export": str(path),
@@ -497,6 +558,8 @@ def export(case_id, sha, env=None, case_commit=None, repo=None):
             "files": files,
             "harness_files": {rel: files[rel] for rel in harness},
             "read_only": read_only,
+            "modes": {rel: e["mode"] for rel, e in state.items()},
+            "flags": {rel: e["flags"] for rel, e in state.items()},
         }
         mpath = manifest_path(path, env)
         _write_file(mpath, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))

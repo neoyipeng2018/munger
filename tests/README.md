@@ -113,15 +113,17 @@ Protocol (environment variables the rig passes through):
 | `FAKE_CLAUDE_STALL` | Seconds to sleep before exiting (`forever` = a day): a hung run, for the runner's timeout. |
 | `FAKE_CLAUDE_EXIT` | Exit code (default 0). |
 | `FAKE_CLAUDE_ADDITION_LOG` | Text appended to `$RIG_ADDITION_LOG`, as an addition's hook would (#27 copies it into the run record). |
-| `FAKE_CLAUDE_CHMOD`, `FAKE_CLAUDE_CHFLAGS`, `FAKE_CLAUDE_SYMLINK` | JSON objects keyed by a path relative to the cwd, applied in that order after the answer: a mode for `os.chmod`, flags for `os.chflags` (`2` = `UF_IMMUTABLE`, i.e. `chflags uchg`; macOS only), or a symlink target replacing the path (a folder such as `out` included). What an agent can do to `out/` (#27's cleanup). `install_fake_claude(env, rec, chflags={"out/answer.md": 2})` JSON-encodes a dict. |
+| `FAKE_CLAUDE_WRITE`, `FAKE_CLAUDE_CHMOD`, `FAKE_CLAUDE_CHFLAGS`, `FAKE_CLAUDE_SYMLINK` | JSON objects keyed by a path relative to the cwd, applied in that order after the answer: text written to the path (an existing file, or a new one in an existing folder) through the export's read-only modes, which are restored afterwards so only the content or the new file differs (#29's integrity fixtures), a mode for `os.chmod`, flags for `os.chflags` (`2` = `UF_IMMUTABLE`, i.e. `chflags uchg`; macOS only), or a symlink target replacing the path (a folder such as `out` included). What an agent can do to `out/` (#27's cleanup). `install_fake_claude(env, rec, chflags={"out/answer.md": 2})` JSON-encodes a dict. |
 | `FAKE_CLAUDE_PURGE_EXIT` | Makes `claude purge` exit with this code and delete nothing (a failed purge). |
 | `FAKE_CLAUDE_PURGE_STALL` | Makes `claude purge` sleep this many seconds (a float) first, so overlapping purges would show in the record (#27 serialises them). |
+| `FAKE_CLAUDE_VERSION` | What `claude --version` prints (default `2.1.341 (Claude Code)`, `runline.CLAUDE_CODE_VERSION` as the real one prints it). |
+| `FAKE_CLAUDE_VERSION_EXIT` | Makes `claude --version` exit with this code and print nothing. |
 
 Every run's start line also has `cwd_files`, the sorted relative paths
 under the cwd at start: the export as the agent first saw it (collection
 deletes the export afterwards).
 
-Order: start line, answer, chmod/chflags/symlinks, session files, addition
+Order: start line, answer, writes/chmod/chflags/symlinks, session files, addition
 log, stdout (with any mid-stream pause), stderr, stall, end line, exit. In the
 replayed stdout and the session files, `{EXPORT}` becomes the cwd and the
 fixtures' session ID (`support.FIXTURE_SESSION`) becomes the `--session-id`
@@ -136,6 +138,11 @@ without `--yes`/`-y` it exits 2 (the real one would prompt); it refuses
 it. `support.fake_claude_calls(record)` leaves purge calls out (so a run is
 still one call); `support.fake_claude_purges(record)` returns them, in the
 same shape (`argv` starts with `"purge"`).
+
+**`claude --version`** (#29). The runner's pre-run version check. The fake
+records a start line with `"subcommand": "version"` and prints
+`FAKE_CLAUDE_VERSION`. `support.fake_claude_calls(record)` leaves these out
+too; `support.fake_claude_version_checks(record)` returns them.
 
 `test_run.py` spells the expected argv, `--settings` string and
 `--disallowedTools` list out by hand rather than importing them from
