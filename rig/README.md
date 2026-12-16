@@ -62,12 +62,15 @@ spelling them; it adds the repo path and the answer-key strings itself.
 
 `RUNNER_VERSION` is the sha256 over the rig files that decide how a run
 executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
-`rig/runline.py` (run-line constants) and `rig/validity.py` (validity). It is
-computed (`rig/version.py`, `python3 -m rig runner-version`), never bumped by
-hand. Baseline reuse keys on it. The reporter, scorer, case tools, docs and
-tests are not in it. Code that affects how a run executes belongs in one of
-those four files, or the file must be added to `RUNNER_FILES` (which itself
-changes the version).
+`rig/runline.py` (run-line constants), `rig/validity.py` (validity), and the
+modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
+reader) and `rig/keys.py` (answer-key loader, #22). CRLF is normalised to LF
+before hashing, so line-ending settings can't change it. It is computed
+(`rig/version.py`, `python3 -m rig runner-version`), never bumped by hand.
+Baseline reuse keys on it. The reporter, scorer, case tools, docs and tests
+are not in it. **Any rig module the run path imports must be in
+`RUNNER_FILES`**; a ticket that adds such an import adds the file there
+(which itself changes the version).
 
 ## YAML subset
 

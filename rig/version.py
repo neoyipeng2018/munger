@@ -7,22 +7,29 @@ case tools, docs, tests).
 
 Definition: sha256 over the files in ``RUNNER_FILES``, taken in sorted order
 of their repo-relative POSIX paths; for each file the hash is fed
-``<path> NUL <byte length> NUL <raw bytes>``. The result is the full hex
-digest. A missing file is an error rather than being skipped.
+``<path> NUL <byte length> NUL <bytes>``, where the bytes have CRLF
+normalised to LF (so a ``core.autocrlf`` checkout gives the same version).
+The result is the full hex digest. A missing file is an error rather than
+being skipped.
 
-To add a file that affects run execution, add it to ``RUNNER_FILES`` (this
-itself changes the version, as it should).
+Every rig module the run path imports (exporter, runner, run line,
+validity, and what they use: roots, the YAML reader, the key loader) must be
+in ``RUNNER_FILES``. Adding a file changes the version, as it should.
 """
 
 import hashlib
 from pathlib import Path
 
-# Repo-relative paths: exporter, runner, run-line constants, validity.
+# Repo-relative paths: exporter, runner, run-line constants, validity, and the
+# modules they import (roots, YAML reader, answer-key loader).
 RUNNER_FILES = (
     "rig/export.py",
     "rig/runner.py",
     "rig/runline.py",
     "rig/validity.py",
+    "rig/paths.py",
+    "rig/yaml_subset.py",
+    "rig/keys.py",
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -35,7 +42,7 @@ def runner_version(repo_root=None):
         path = root / rel
         if not path.is_file():
             raise FileNotFoundError("RUNNER_VERSION file missing: %s" % path)
-        data = path.read_bytes()
+        data = path.read_bytes().replace(b"\r\n", b"\n")
         digest.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0")
         digest.update(data)
     return digest.hexdigest()

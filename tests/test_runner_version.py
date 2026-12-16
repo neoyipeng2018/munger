@@ -37,8 +37,17 @@ class RunnerVersion(unittest.TestCase):
     def test_covers_exporter_runner_run_line_and_validity(self):
         self.assertEqual(
             sorted(RUNNER_FILES),
-            ["rig/export.py", "rig/runline.py", "rig/runner.py", "rig/validity.py"],
+            ["rig/export.py", "rig/keys.py", "rig/paths.py", "rig/runline.py", "rig/runner.py",
+             "rig/validity.py", "rig/yaml_subset.py"],
         )
+
+    def test_line_endings_do_not_change_it(self):
+        # A checkout with core.autocrlf=true must give the same version.
+        before = self.version()
+        for rel in RUNNER_FILES:
+            path = self.copy / rel
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        self.assertEqual(self.version(), before)
 
     def test_is_a_sha256_and_matches_the_real_repo(self):
         v = self.version()
@@ -72,9 +81,8 @@ class RunnerVersion(unittest.TestCase):
     def test_unchanged_by_the_reporter_and_other_rig_files(self):
         before = self.version()
         self.append("scripts/experiment_report.py")
-        self.append("rig/yaml_subset.py")
-        self.append("rig/paths.py")
         self.append("rig/cli.py")
+        self.append("rig/version.py")
         (self.copy / "rig" / "README.md").write_text("changed\n", encoding="utf-8")
         (self.copy / "rig" / "scorer.py").write_text("# a new, non-runner module\n", encoding="utf-8")
         self.assertEqual(self.version(), before)
