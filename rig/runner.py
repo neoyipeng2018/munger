@@ -386,7 +386,7 @@ def _pre_run_fields(result, repo, env):
 
 def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None,
         experiment=None, arm=None, run_number=None, stall_seconds=STALL_SECONDS,
-        selftest_probe=None):
+        replaces_run_id=None, replaces_reason=None, selftest_probe=None):
     """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
     ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it,
     then collect the run and clean up (rig/collect.py). Exactly one of
@@ -397,6 +397,10 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     hashes in force go into the record's ``lock_hashes``.
     ``stall_seconds``: kill the run once its transcript has not grown for
     this long (default ``STALL_MINUTES``; tests pass a second or two).
+    ``replaces_run_id`` and ``replaces_reason`` (both or neither) mark this
+    run as the re-run of a discarded one (rig/rerun.py, #30): the discarded
+    run's ID and why it was discarded, ``{"disposition", "failed_checks"}``,
+    recorded as given.
 
     ``selftest_probe`` is for ``rig/selftest.py`` only: a callable given the
     :class:`export.ExportResult` after ``claude`` ends and before collection
@@ -416,6 +420,8 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     for name, value in (("timeout", timeout), ("stall_seconds", stall_seconds)):
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not value > 0:
             raise RunError("%s must be a positive number of seconds, got %r" % (name, value))
+    if (replaces_run_id is None) != (replaces_reason is None):
+        raise RunError("give both replaces_run_id and replaces_reason, or neither")
     parent_env = dict(os.environ if env is None else env)
     try:
         caseset.check_case_id(case_id)
@@ -466,7 +472,8 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "experiment": experiment,
         "arm": arm,
         "run_number": run_number,
-        "replaces_run_id": None,
+        "replaces_run_id": replaces_run_id,
+        "replaces_reason": replaces_reason,
         "case_id": case_id,
         "case_tree": fixed["case_tree"],
         "case_set_ref": fixed["case_set_ref"],
