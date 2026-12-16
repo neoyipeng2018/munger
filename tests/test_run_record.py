@@ -199,9 +199,12 @@ class Layout(RecordBase):
         for field in ("started_at", "ended_at", "collected_at"):
             self.assertRegex(rec[field], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
         self.assertGreaterEqual(rec["wall_seconds"], 0)
-        for field in ("validity", "disposition", "telemetry", "activity", "lock_hashes"):
+        for field in ("validity", "disposition", "lock_hashes"):
             self.assertIn(field, rec)
             self.assertIsNone(rec[field])
+        # Filled from the transcript (#28; tests/test_telemetry.py).
+        self.assertIsInstance(rec["telemetry"], dict)
+        self.assertIsInstance(rec["activity"], list)
 
     def test_claude_code_version_and_verbatim_init_come_from_the_transcript(self):
         first = (self.run_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()[0]

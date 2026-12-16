@@ -67,7 +67,8 @@ spelling them; it adds the repo paths and the answer-key strings itself.
 `RUNNER_VERSION` is the sha256 over the rig files that decide how a run
 executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
 `rig/runline.py` (run-line constants), `rig/collect.py` (collection and
-the run record, #27), `rig/validity.py` (validity), and the
+the run record, #27), `rig/telemetry.py` (the record's telemetry and
+activity list, #28), `rig/validity.py` (validity), and the
 modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
 reader), `rig/keys.py` (answer-key loader, #22) and `rig/caseset.py` (case
 tree hash and case-set version, #23: the runner records both, and the key
@@ -450,7 +451,8 @@ silently):
    symlink followed), then modes, then deletes, and raises if anything is
    left. Skipped (an error) if the answer or the addition log could not be
    copied: the export holds the only copy;
-7. `record.json` is completed from the transcript, and one line is appended
+7. `record.json` is completed from the transcript (telemetry and activity:
+   *Telemetry and activity* below), and one line is appended
    to `runs/index.jsonl` (locked append). The line is appended even if
    `record.json` cannot be written (that is a `record:` error), so the run
    directory is always findable.
@@ -491,12 +493,66 @@ and the index line, and is recorded in `error`.
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
 | `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `validity`, `disposition` | `null`: #29 |
-| `telemetry`, `activity` | `null`: #30 |
+| `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, below) |
 | `lock_hashes` | `null`: the PREREG/FREEZE hashes in force, #40 |
 
 **No scores.** Nothing in the record or the index is a score, coverage
 or verdict; the scorer recomputes them from the transcript (a test checks
 every key).
+
+### Telemetry and activity
+
+#28, `rig/telemetry.py` (a `RUNNER_FILES` module; its docstring has the
+details and the real stream-json shapes they rest on). `telemetry.parse(run_dir)`
+returns both; nothing in it knows which addition a branch carries.
+
+**`telemetry`**:
+
+| Field | What |
+|---|---|
+| `results`, `turns` | number of `result` events; `num_turns` summed over all of them |
+| `models` | `{model: {input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd}}` from the **last** result's cumulative `modelUsage` (subagents included) |
+| `total_cost_usd` | the last result's |
+| `wall_seconds` | first to last event timestamp in the transcript (the runner's own clock is the top-level `wall_seconds`) |
+| `tool_calls` | `{tool: count}`, subagents' included; `Agent` (what the model calls) counts as `Task` (the name in `--tools` and `system/init`) |
+| `permission_denials` | `[{tool_use_id, tool_name, reason, in_subagent}]`, each denied call once, from the results' `permission_denials`, `system/permission_denied` events and `tool_result_meta` rejects (file-tool denials have no system event) |
+| `subagents_started`, `skills_invoked` | `Task`/`Agent` calls not denied; `{skill: count}` of `Skill` calls not denied |
+| `served_effort` | distinct `effort` values on the persisted session's assistant entries (`session/`, subagents' included), or `null`. The stream-json carries no effort (`system/init` has only `per_turn_effort_active`); the session records the effort Claude Code **sent** with each request. No API response echoes it, so this is the effort applied per request, not a server confirmation |
+| `warnings` | cross-check mismatches, one message each: the last result's `usage` input and cache tokens against their sum over the main agent's streamed messages (each `message.id` once); `total_cost_usd` against the sum of `modelUsage` `costUSD`; a served model missing from `modelUsage`; no `result` event; a malformed addition-log line |
+
+Not cross-checked: `output_tokens` (an assistant event's is a snapshot taken
+mid-message, far below the final count) and subagent tokens (a subagent's
+last message is not streamed), both seen in real 2.1.341 transcripts.
+
+**`activity`**: one entry per firing, stream entries in stream order, then
+the addition log's: `{ts, mechanism, event, action, items, turn_index,
+source}`.
+
+- From the stream: hook firings (`system/hook_started` + `hook_response`,
+  present only with `--include-hook-events`; `mechanism` `hook`, `event`
+  the hook event, `items` `[]`), `Skill` calls (`skill`, `Skill`, the
+  skill's name) and `Task`/`Agent` calls (`subagent`, `Task`, the subagent
+  type).
+- `action`: a hook's follows Claude Code's hook protocol: exit 2 → `deny`
+  (PreToolUse, PermissionRequest) or `block`; another failure, a cancelled
+  or unanswered hook → `error`; JSON `permissionDecision` /
+  `decision.behavior` → `deny`/`allow`; `decision: block` or `continue:
+  false` → `block`; `additionalContext` (or plain stdout for SessionStart
+  and UserPromptSubmit) → `context`; otherwise `allow`. A skill or
+  subagent call is `context` once its result is back, `deny` if denied,
+  `error` if it failed or never answered.
+- `turn_index`: main-agent API messages begun when it fired (0 before the
+  first). `ts`: the event's `timestamp`/`written_at`, as written.
+- `source`: `stream` or `addition_log`, so a hook's firing and the line it
+  logged are not counted twice.
+
+**Addition log.** An addition may append JSON lines to `$RIG_ADDITION_LOG`
+(collection copies it to `addition-log.jsonl`), each with any of `ts`,
+`mechanism`, `event`, `action`, `items`, `turn_index`. Each becomes an
+`activity` entry as written; missing fields are `null` (`items` `[]`,
+`mechanism` `hook`: only a hook runs outside the sandbox, where the log
+is). A line that is not a JSON object, a value outside the sets above or
+non-list `items` adds a warning.
 
 **`runs/index.jsonl`**: one line per run with `run_id`, `experiment`,
 `arm`, `run_number`, `replaces_run_id`, `case_id`, `case_tree`,

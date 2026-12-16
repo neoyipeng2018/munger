@@ -23,7 +23,8 @@ import hashlib
 from pathlib import Path
 
 # Repo-relative paths: exporter, runner, run-line constants, collection and the
-# run record (rig/collect.py, #27), validity, and the
+# run record (rig/collect.py, #27), its telemetry and activity (rig/telemetry.py,
+# #28), validity, and the
 # modules they import (roots, YAML reader, answer-key loader, and rig/caseset.py:
 # the runner records the case tree hash and case-set version, and the key loader
 # checks case_tree with case_tree_hash). Not rig/cases.py: the run path never
@@ -38,6 +39,7 @@ RUNNER_FILES = (
     "rig/keys.py",
     "rig/caseset.py",
     "rig/collect.py",
+    "rig/telemetry.py",
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
