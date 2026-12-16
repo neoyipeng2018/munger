@@ -79,6 +79,10 @@ anything is written; then the private ``results.json`` ``final`` entry and
 only as opaque IDs (``report.opaque_ids``) and reports only as positions
 (1-based, in answer-key order).
 
+**Cost and activity** (#50, rig/costactivity.py): cost, tokens and turns
+per run per arm, the addition's firings and what they named; :func:`compute`
+refuses if a baseline run fired the treatment's mechanism.
+
 **For #48-#50.** :func:`compute` returns everything the stage read (the
 records of every scored run under ``records``, the main runs by arm and
 slot, the scores, the resets); a later section is a ``(name, renderer)``
@@ -100,7 +104,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from rig import accounting, experiment, paths, reading, report, rule, stats
+from rig import accounting, costactivity, experiment, paths, reading, report, rule, stats
 
 STAGE = "final"
 ARMS = ("baseline", "treatment")
@@ -546,6 +550,9 @@ def compute(name, repo, env=None):
         "accounting": accounting.account(name, g, schedule, state, resets, env),
     }
     out["reading"] = reading.compute(out, env)  # #49
+    # Cost and addition activity (#50): refuses if the baseline fired the
+    # treatment's mechanism.
+    out["cost_activity"] = costactivity.compute(out, env)
     return out
 
 
@@ -690,6 +697,7 @@ RESULT_SECTIONS = (
     ("regression-veto", render_veto),
     ("variance", render_variance),
     ("reading", reading.render),  # #49
+    (costactivity.SECTION, costactivity.render),
     ("run-accounting", accounting.render_accounting),
     ("harness-coverage", accounting.render_coverage),
 )
@@ -756,6 +764,7 @@ def public_results(result):
         ("treatment_run_ids", list(result["treatment_run_ids"])),
         ("confirmation_run_ids", conf),
         ("reading", reading.public(result["reading"])),  # #49
+        ("cost_activity", costactivity.public(result)),
         ("run_accounting", accounting.public_accounting(result)),
         ("harness_coverage", accounting.coverage_line(result)),
     ])
@@ -795,6 +804,7 @@ def private_results(result):
         "scored_runs": [{"run_id": r["run_id"], "arm": r["arm"], "experiment": r["experiment"],
                          "confirmation": r["confirmation"], "label": r["label"]}
                         for r in result["scored"]],
+        "cost_activity": costactivity.private(result),
         "integrity_checks": ["run validity", "lock hashes", "case set", "run line",
                              "harness hashes", "commits pushed"],
         "reading": reading.private(result["reading"]),  # #49
