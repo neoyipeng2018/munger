@@ -100,7 +100,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from rig import accounting, experiment, paths, report, rule, stats
+from rig import accounting, experiment, paths, reading, report, rule, stats
 
 STAGE = "final"
 ARMS = ("baseline", "treatment")
@@ -523,7 +523,7 @@ def compute(name, repo, env=None):
     except arm.ArmError as exc:
         raise FinalError(str(exc))
 
-    return {
+    out = {
         "experiment": name, "prereg": prereg, "freeze": freeze, "runs_per_case": runs,
         "cases": cases, "opaque_ids": ids, "per_case": per_case,
         "baseline_commit": g["baseline_commit"], "treatment_commit": g["treatment_commit"],
@@ -545,6 +545,8 @@ def compute(name, repo, env=None):
         "records": records, "scored": scored, "private_results": results,
         "accounting": accounting.account(name, g, schedule, state, resets, env),
     }
+    out["reading"] = reading.compute(out, env)  # #49
+    return out
 
 
 # -- public text -----------------------------------------------------------------------
@@ -686,6 +688,7 @@ RESULT_SECTIONS = (
     ("cases", render_cases),
     ("regression-veto", render_veto),
     ("variance", render_variance),
+    ("reading", reading.render),  # #49
     ("run-accounting", accounting.render_accounting),
     ("harness-coverage", accounting.render_coverage),
 )
@@ -751,6 +754,7 @@ def public_results(result):
         ("baseline_run_ids", [r["run_id"] for r in result["baseline_runs"]]),
         ("treatment_run_ids", list(result["treatment_run_ids"])),
         ("confirmation_run_ids", conf),
+        ("reading", reading.public(result["reading"])),  # #49
         ("run_accounting", accounting.public_accounting(result)),
         ("harness_coverage", accounting.coverage_line(result)),
     ])
@@ -792,6 +796,7 @@ def private_results(result):
                         for r in result["scored"]],
         "integrity_checks": ["run validity", "lock hashes", "case set", "run line",
                              "harness hashes", "commits pushed"],
+        "reading": reading.private(result["reading"]),  # #49
     }
 
 
