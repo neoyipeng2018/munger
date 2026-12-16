@@ -219,11 +219,23 @@ class ResumeASlot(RerunBase):
                          {"disposition": "infra_failed", "failed_checks": INFRA_CHECKS})
         self.assertEqual(len(self.calls()), 2)
 
+    def chain(self, n):
+        """``n`` discarded (infra-failed) attempts of one slot, each replacing
+        the one before, as run_slot leaves them; their run IDs, oldest first."""
+        from rig import runner
+        self.install(sequence=[INFRA] * n)
+        ids, replaces = [], {}
+        for _ in range(n):
+            res = runner.run("C01", "main", repo=self.repo, env=self.env, **replaces)
+            self.assertEqual(res.disposition, "infra_failed")
+            ids.append(res.run_id)
+            replaces = {"replaces_run_id": res.run_id,
+                        "replaces_reason": {"disposition": res.disposition,
+                                            "failed_checks": list(res.failed_checks)}}
+        return ids
+
     def test_a_slot_with_three_discarded_attempts_runs_nothing(self):
-        self.install(sequence=[INFRA, INFRA, INFRA])
-        for _ in range(3):
-            self.rig_run()
-        ids = [r["run_id"] for r in self.records()]
+        ids = self.chain(3)
         result = self.slot(prior=ids)
         self.assertIsNone(result.valid)
         self.assertTrue(result.exhausted)
@@ -255,6 +267,39 @@ class ResumeASlot(RerunBase):
                 runner.run("C01", "main", repo=self.repo, env=self.env, **kw)
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.run_dirs(), [])
+
+    def assert_refused_prior(self, prior, branch="main", **run_kwargs):
+        from rig import rerun
+        before = len(self.calls())
+        with self.assertRaises(rerun.RerunError):
+            rerun.run_slot("C01", branch, repo=self.repo, env=self.env, prior=prior,
+                           **run_kwargs)
+        self.assertEqual(len(self.calls()), before, "nothing runs")
+
+    def test_priors_out_of_order_are_refused(self):
+        # Else the next attempt would replace a, not b: a fork in the chain.
+        a, b = self.chain(2)
+        self.assert_refused_prior([b, a])
+
+    def test_a_prior_list_missing_the_slots_first_attempts_is_refused(self):
+        # b replaces a: given b alone, the slot would get 2 more attempts, 4 in all.
+        a, b = self.chain(2)
+        self.assert_refused_prior([b])
+
+    def test_a_repeated_prior_is_refused(self):
+        (a,) = self.chain(1)
+        self.assert_refused_prior([a, a])
+
+    def test_a_prior_run_of_another_slot_is_refused(self):
+        # a was a plain run (no experiment, arm or run number): not this slot.
+        (a,) = self.chain(1)
+        self.assert_refused_prior([a], run_number=2)
+        self.assert_refused_prior([a], experiment="001-x", arm="baseline")
+
+    def test_a_prior_run_of_another_branch_is_refused(self):
+        # a ran main's harness by branch; this slot runs a pinned commit (#41's baseline).
+        (a,) = self.chain(1)
+        self.assert_refused_prior([a], branch=None, commit=self.sha)
 
     def test_a_prior_run_of_another_case_is_refused(self):
         from rig import rerun

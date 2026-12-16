@@ -24,9 +24,11 @@ the slot is given up and reported (``exhausted``), never looped on.
   attempt if the slot is resumed with it in ``prior``.
 - **Resuming** (#41). ``prior`` lists the slot's earlier attempts, oldest
   first, by run ID. They count towards :data:`MAX_ATTEMPTS` and the next
-  attempt replaces the last of them; a valid one among them fills the slot
-  without running anything. Each must be in ``runs/index.jsonl`` (its last
-  line gives the disposition) and be of the same case. Finding them (in the
+  attempt replaces the last of them; a valid last one fills the slot without
+  running anything. Each must be in ``runs/index.jsonl`` (its last line gives
+  the disposition) and of the same slot (case, branch, ``commit`` if given,
+  experiment, arm, run number), and together they must be the slot's whole
+  chain: the first replaces nothing, each later one the one before. Finding them (in the
   arm's run list, or the index) is the caller's job: the index alone does
   not say which slot a plain ``rig run`` belonged to.
 
@@ -59,7 +61,8 @@ SlotResult = collections.namedtuple("SlotResult", [
 
 
 class RerunError(Exception):
-    """A ``prior`` attempt is unknown or belongs to another case."""
+    """A ``prior`` attempt is unknown or of another slot, or ``prior`` is not
+    the slot's whole chain of attempts, oldest first."""
 
 
 def reason(attempt):
@@ -67,13 +70,14 @@ def reason(attempt):
     return {"disposition": attempt.disposition, "failed_checks": list(attempt.failed_checks)}
 
 
-def _prior_attempt(run_id, case_id, latest, env):
+def _prior_attempt(run_id, slot, latest, env):
     line = latest.get(run_id)
     if line is None:
         raise RerunError("prior run %s is not in %s" % (run_id, paths.runs_index(env)))
-    if line.get("case_id") != case_id:
-        raise RerunError("prior run %s is of case %s, not %s"
-                         % (run_id, line.get("case_id"), case_id))
+    for field, want in slot.items():
+        if line.get(field) != want:
+            raise RerunError("prior run %s is of another slot: its %s is %r, not %r"
+                             % (run_id, field, line.get(field), want))
     run_dir = paths.run_dir(run_id, env)
     failed = []
     try:
@@ -96,10 +100,27 @@ def run_slot(case_id, branch=None, repo=None, env=None, *, prior=(), **run_kwarg
     attempts = []
     if prior:
         latest = index.latest(env)
-        attempts = [_prior_attempt(rid, case_id, latest, env) for rid in prior]
-    for attempt in attempts:
-        if attempt.disposition == VALID:
-            return SlotResult(attempt, attempts, False, [])
+        # The slot, as each of its attempts records it.
+        slot = {"case_id": case_id, "branch": branch}
+        for field in ("experiment", "arm", "run_number"):
+            slot[field] = run_kwargs.get(field)
+        if run_kwargs.get("commit") is not None:
+            slot["harness_commit"] = run_kwargs["commit"]
+        attempts = [_prior_attempt(rid, slot, latest, env) for rid in prior]
+        # The slot's whole chain, oldest first (the first replaces nothing,
+        # each later one the one before): else the next attempt would replace
+        # the wrong run, or earlier attempts would not count towards
+        # MAX_ATTEMPTS.
+        for i, attempt in enumerate(attempts):
+            want = attempts[i - 1].run_id if i else None
+            if attempt.replaces_run_id != want:
+                raise RerunError("prior run %s replaces %s, not %s: give the slot's attempts "
+                                 "in full, oldest first" % (attempt.run_id,
+                                                           attempt.replaces_run_id, want))
+            if attempt.disposition == VALID and i < len(attempts) - 1:
+                raise RerunError("prior run %s is valid, yet replaced" % attempt.run_id)
+    if attempts and attempts[-1].disposition == VALID:
+        return SlotResult(attempts[-1], attempts, False, [])
     runs = []
     while len(attempts) < MAX_ATTEMPTS:
         replaces = {}

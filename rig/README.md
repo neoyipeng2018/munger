@@ -617,9 +617,13 @@ one place in a schedule that needs a valid run (a case, an arm, a run number).
   `RunError` for a `claude` that could not start; that run is on disk.
 - **Resume** (#41): `prior` lists the slot's earlier attempts by run ID,
   oldest first. They count towards the 3, the next attempt replaces the last
-  of them, and a valid one fills the slot without running anything. Each must
-  be in the index and of the same case (else `rerun.RerunError`, before
-  anything runs). Finding them is the caller's job.
+  of them, and a valid last one fills the slot without running anything. Each
+  must be in the index and of the same slot (case, branch, `commit` if given,
+  experiment, arm, run number), and together they must be the slot's whole
+  chain: the first replaces nothing, each later one the one before (else
+  `rerun.RerunError`, before anything runs: a partial or misordered list would
+  allow more than 3 attempts or fork the chain). Finding them is the caller's
+  job.
 - Returns `SlotResult(valid, attempts, exhausted, runs)`: the valid
   `Attempt` (`run_id`, `run_dir`, `disposition`, `failed_checks`,
   `replaces_run_id`) or `None`; every attempt, prior ones included; whether
