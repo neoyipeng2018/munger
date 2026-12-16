@@ -21,9 +21,10 @@ import statistics
 from collections import namedtuple
 from itertools import product
 
-# Two sums that differ by less than this are treated as equal (a tie), so
-# that floating-point noise in sums of decimal fractions such as 0.1 + 0.2
-# can't decide whether a flip is "at least as extreme".
+# Two sums that differ by less than this fraction of the sum of the absolute
+# (shifted) differences are treated as equal (a tie), so that floating-point
+# noise in sums of decimal fractions such as 0.1 + 0.2 can't decide whether
+# a flip is "at least as extreme". Relative, so it holds at any scale.
 _TIE_EPS = 1e-9
 
 # z-values for the power re-check: one-sided alpha = 0.05, power = 0.7.
@@ -58,12 +59,13 @@ def _tail_ps(diffs, delta, pairs):
     """
     n = len(diffs)
     observed = sum(diffs) - delta * n
+    tol = _TIE_EPS * (sum(abs(d) for d in diffs) + n * abs(delta))
     upper = lower = 0
     for a, b in pairs:
         t = a - delta * b
-        if t >= observed - _TIE_EPS:
+        if t >= observed - tol:
             upper += 1
-        if t <= observed + _TIE_EPS:
+        if t <= observed + tol:
             lower += 1
     total = len(pairs)
     return upper / total, lower / total
@@ -91,8 +93,9 @@ def sign_flip_p(diffs):
 
     Ties: a flipped sum equal to the observed sum counts as at least as
     extreme (``>=``), which keeps the test exact and conservative. The
-    identity pattern always counts, so p >= 1/2**n. Sums within 1e-9 of each
-    other are treated as equal, so float rounding can't break a tie.
+    identity pattern always counts, so p >= 1/2**n. Sums within 1e-9 times
+    sum(|d_i|) of each other are treated as equal, so float rounding can't
+    break a tie at any scale.
 
     Zero differences: a case with difference exactly 0 stays in n and is
     flipped like any other, but flipping it changes nothing. Each zero

@@ -50,6 +50,17 @@ class SignFlipPTest(unittest.TestCase):
             diffs = [0.01 * (i + 1) for i in range(n)]
             self.assertAlmostEqual(sign_flip_p(diffs), 1 / 2 ** n)
 
+    def test_tie_tolerance_is_relative_to_the_scale(self):
+        # Five positive diffs give p = 1/32 whatever their scale. A fixed
+        # absolute tie tolerance treated every pattern of tiny diffs as a
+        # tie with the observed sum and returned p = 1.
+        for scale in (1e-12, 1e-10, 1.0, 1e6):
+            diffs = [scale * d for d in (0.1, 0.2, 0.3, 0.4, 0.5)]
+            self.assertAlmostEqual(sign_flip_p(diffs), 1 / 32)
+            lower, upper = sign_flip_interval(diffs)
+            self.assertAlmostEqual(lower / scale, 0.1)
+            self.assertAlmostEqual(upper / scale, 0.5)
+
     def test_zero_differences_act_as_if_dropped(self):
         # diffs = 0.10, 0.00, 0.20. Subsets F with sum(F) <= 0: {} and {0.00}.
         # p = 2/8 = 1/4, the same as for [0.10, 0.20] alone.
