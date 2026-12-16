@@ -66,6 +66,16 @@ class SignFlipPTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sign_flip_p([])
 
+    def test_non_finite_raises(self):
+        # A NaN compares false with everything, so no pattern (not even the
+        # observed one) would count as at least as extreme and p would be 0:
+        # a silent "significant" result from bad input.
+        for bad in (math.nan, math.inf, -math.inf):
+            with self.assertRaises(ValueError):
+                sign_flip_p([0.1, bad, 0.2, 0.3, 0.4])
+            with self.assertRaises(ValueError):
+                sign_flip_interval([0.1, bad, 0.2, 0.3, 0.4])
+
 
 class SignFlipIntervalTest(unittest.TestCase):
     def test_n3_is_unbounded(self):

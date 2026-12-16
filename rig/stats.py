@@ -73,6 +73,8 @@ def _check_diffs(diffs):
     diffs = [float(d) for d in diffs]
     if not diffs:
         raise ValueError("need at least one per-case difference")
+    if not all(math.isfinite(d) for d in diffs):
+        raise ValueError("per-case differences must be finite numbers")
     return diffs
 
 
