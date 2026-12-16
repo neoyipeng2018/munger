@@ -31,6 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from rig import paths  # noqa: E402
 from rig.cases import render_task  # noqa: E402
+from rig.keys import dumps_key  # noqa: E402
 from rig.yaml_subset import dumps  # noqa: E402
 
 TESTS = REPO_ROOT / "tests"
@@ -141,7 +142,8 @@ GENRES = (
 )
 
 # Genre-flavoured closing lines. They contain ':', "'", '&' and '#' on
-# purpose, so YAML quoting is exercised wherever keys are read.
+# purpose, so YAML quoting is exercised wherever keys are read. Pass
+# ``sensors=`` to SyntheticCase for others (NBSP, trailing spaces...).
 _SENSORS = (
     "Ends. Issued for {company} by the company secretary: ref {cid}-{n:02d}.",
     "Printed by Example & Sons' Press on recycled stock, job #{cid}{n:02d}",
@@ -164,7 +166,9 @@ class SyntheticCase:
     """A small fake case: ``case.yaml``, ``TASK.md``, ``documents/NN_<genre>.md``."""
 
     def __init__(self, case_id, n_reports=3, hiding_index=2,
-                 defensible_verdicts=("pass", "too_hard")):
+                 defensible_verdicts=("pass", "too_hard"), sensors=None, secret_strings=None):
+        if sensors is not None:
+            n_reports = len(sensors)
         if not 1 <= n_reports <= len(GENRES):
             raise ValueError("n_reports out of range")
         self.case_id = case_id
@@ -179,7 +183,10 @@ class SyntheticCase:
         self.reports = []  # [(file name, text, sensor)]
         for i in range(1, n_reports + 1):
             name = "%02d_%s.md" % (i, GENRES[i - 1])
-            sensor = _SENSORS[i - 1].format(company=self.company, cid=case_id, n=i)
+            if sensors is not None:
+                sensor = sensors[i - 1]
+            else:
+                sensor = _SENSORS[i - 1].format(company=self.company, cid=case_id, n=i)
             body = (
                 "# %s: %s\n\n"
                 "SEK million unless stated.\n\n"
@@ -189,6 +196,9 @@ class SyntheticCase:
             self.reports.append((name, body, sensor))
         self.hiding_report = self.reports[hiding_index - 1][0]
         self.defensible_verdicts = list(defensible_verdicts)
+        if secret_strings is None:
+            secret_strings = ["placeholder trap phrase for %s" % case_id]
+        self.secret_strings = list(secret_strings)
 
     @property
     def sensors(self):
@@ -207,15 +217,20 @@ class SyntheticCase:
         return out
 
     def key(self, case_tree):
-        """Answer key in #22's shape."""
-        return {
+        """The answer key (``rig/keys.py``'s format), written with ``keys.dumps_key``.
+
+        ``secret_strings`` is left out when the case has none.
+        """
+        key = {
             "case_id": self.case_id,
             "case_tree": case_tree,
             "reports": [{"file": name, "sensor": sensor} for name, _, sensor in self.reports],
-            "defensible_verdicts": self.defensible_verdicts,
+            "defensible_verdicts": list(self.defensible_verdicts),
             "hiding_report": self.hiding_report,
-            "secret_strings": ["placeholder trap phrase for %s" % self.case_id],
         }
+        if self.secret_strings:
+            key["secret_strings"] = list(self.secret_strings)
+        return key
 
 
 def make_case_repo(repo, cases, set_ids=None, env=None):
@@ -250,8 +265,9 @@ def case_tree(repo, case_id, ref="main", env=None):
 def make_private(root, keys, notes=True):
     """Create a synthetic ``MUNGER_PRIVATE`` at ``root`` with ``keys``.
 
-    ``keys`` maps case_id -> key dict. Also creates ``runs/`` and
-    ``experiments/``.
+    ``keys`` maps case_id -> key dict, written with ``rig.keys.dumps_key``
+    (the one writer of the key format; it does not validate, so a test can
+    write a broken key). Also creates ``runs/`` and ``experiments/``.
     """
     root = Path(root)
     assert_not_real(root)
@@ -259,7 +275,7 @@ def make_private(root, keys, notes=True):
     (root / "runs").mkdir(exist_ok=True)
     (root / "experiments").mkdir(exist_ok=True)
     for case_id, key in keys.items():
-        (root / "keys" / ("%s.yaml" % case_id)).write_text(dumps(key), encoding="utf-8")
+        (root / "keys" / ("%s.yaml" % case_id)).write_text(dumps_key(key), encoding="utf-8")
         if notes:
             (root / "keys" / ("%s.md" % case_id)).write_text(
                 "# %s notes\n\nPlaceholder trap notes for a synthetic case.\n" % case_id,

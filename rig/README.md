@@ -125,6 +125,27 @@ branch, baseline, metric, direction, cases, runs_per_case,
 case_set_version); later tickets read it with `experiment.parse_prereg`, not
 from the prose.
 
+## Answer keys
+
+`MUNGER_PRIVATE/keys/<case_id>.yaml` (+ optional notes in `<case_id>.md`),
+loaded by `rig/keys.py` (#22). Fields, in this order: `case_id`;
+`case_tree` (the tree hash of `cases/<id>` the key was written against);
+`reports`, a list of `{file, sensor}` covering every file in `documents/`
+in file-name order; `defensible_verdicts`, a non-empty subset of `buy`,
+`pass`, `too_hard`; `hiding_report`, one of the reports' files; optional
+`secret_strings`, phrases that must never appear in a harness file or a tool
+result. A sensor is its file's last non-empty line, character for character
+(`keys.sensor_line`), so quote it: `keys.dumps_key` writes the format, and
+`tests/support.py` uses it.
+
+`python3 -m rig key check <case>` reads the case at `MUNGER_CASES_REF`
+(one resolved commit) and exits 1 listing every violation: format, stale
+`case_tree`, listed files missing or unlisted, sensor mismatch, and any
+other key's sensor or any secret string found in the case's documents or
+`TASK.md`. Later tickets use `load_key`, `list_keys`, `load_keys`,
+`answer_key_strings(exclude_case=None)`, `key_notes` and `all_key_notes`;
+all of them fail closed (a key that doesn't load raises `AnswerKeyError`).
+
 ## YAML subset
 
 `rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
