@@ -256,7 +256,13 @@ def public_experiments_dir(repo_root):
 
 
 def ledger_file(env=None):
+    """``ledger.json``: the PREREG/FREEZE locks (#40, rig/lock.py)."""
     return private_root(env) / "ledger.json"
+
+
+def ledger_lock_file(env=None):
+    """``ledger.lock``: the ``flock`` that serialises ledger updates (#40)."""
+    return private_root(env) / "ledger.lock"
 
 
 def cases_dir(env=None):
