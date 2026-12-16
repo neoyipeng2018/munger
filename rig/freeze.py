@@ -668,18 +668,6 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
 
 # -- the stage ------------------------------------------------------------------------
 
-def _check_public(texts, forbidden):
-    """Raise ``leak.LeakError`` if any ``{path: text}`` would be refused."""
-    from rig import leak
-    violations = []
-    for path, text in texts.items():
-        for v in leak.check_text(text, forbidden, leak.is_json_path(path)):
-            v = dict(v, location="%s: %s" % (path.name, v["location"]))
-            violations.append(v)
-    if violations:
-        raise leak.LeakError(violations)
-
-
 def run_freeze(name, repo=None, env=None, out=sys.stdout):
     """The ``freeze`` stage. Returns the exit status; raises ReportError,
     ``leak.LeakError`` or ``leak.LeakCheckError`` on a refusal."""
@@ -706,7 +694,7 @@ def run_freeze(name, repo=None, env=None, out=sys.stdout):
         json_path = report.public_file(repo, name, report.RESULTS_PUBLIC)
         public = collections.OrderedDict(
             [(result_path, result_text), (json_path, ceiling_public_json(result))])
-        _check_public(public, forbidden)
+        report.check_public(public, forbidden)
         _write_private(name, result, None, env)
         for path, text in public.items():
             leak.write_public(path, text, env, forbidden=forbidden)
@@ -731,7 +719,7 @@ def run_freeze(name, repo=None, env=None, out=sys.stdout):
     # The file must read back as what was computed.
     if experiment.parse_freeze(text) != params:
         raise FreezeError("internal error: FREEZE.md's ## Parameters do not read back")
-    _check_public({freeze_path: text}, forbidden)
+    report.check_public({freeze_path: text}, forbidden)
     report.atomic_write(paths.stable_read_file(name, env),
                         result["stable_read_bytes"].decode("utf-8"))
     _write_private(name, result, params, env)

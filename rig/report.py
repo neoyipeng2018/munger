@@ -108,6 +108,19 @@ def read_text(path):
         raise ReportError("cannot read %s: %s" % (path, exc))
 
 
+def check_public(texts, forbidden):
+    """Raise ``leak.LeakError`` if any ``{path: text}`` would be refused, so a
+    stage checks every public file before it writes any."""
+    from rig import leak
+    violations = []
+    for path, text in texts.items():
+        for v in leak.check_text(text, forbidden, leak.is_json_path(path)):
+            v = dict(v, location="%s: %s" % (Path(path).name, v["location"]))
+            violations.append(v)
+    if violations:
+        raise leak.LeakError(violations)
+
+
 # -- private files ---------------------------------------------------------------------
 
 def atomic_write(path, text):

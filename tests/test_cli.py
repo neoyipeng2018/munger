@@ -9,7 +9,7 @@ RIG_SUBCOMMANDS = (
     "selftest", "shakedown", "init", "lock", "run-arm", "leak-check",
 )
 REPORT_STAGES = ("freeze", "confirm", "final")
-REPORT_STUBBED = ("final",)  # freeze landed in #45, confirm in #46
+REPORT_STUBBED = ()  # freeze landed in #45, confirm in #46, final in #47
 # Subcommands whose ticket has landed; every other one is still a stub.
 IMPLEMENTED = ("render", "set-version", "key", "init", "check", "export", "score",
                "run", "lock", "selftest", "leak-check", "shakedown", "run-arm")
@@ -95,10 +95,10 @@ class ReporterCli(unittest.TestCase):
                     self.assertIn("not implemented", opt_first.stderr)
             self.assertEqual(support.run_report(["publish"], env, cwd=tmp).returncode, 2)
 
-    def test_freeze_and_confirm_are_not_stubs(self):
+    def test_no_stage_is_a_stub(self):
         with support.TempDir() as tmp:
             env = support.base_env(tmp)
-            for stage in ("freeze", "confirm"):
+            for stage in REPORT_STAGES:
                 with self.subTest(stage=stage):
                     res = support.run_report([stage, "001-read-before-stop", "--dry-run"], env,
                                              cwd=tmp)

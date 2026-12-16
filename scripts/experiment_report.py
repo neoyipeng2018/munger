@@ -3,13 +3,13 @@
 
 A separate entry point from the rig CLI (name fixed by #19). ``freeze``
 (#45) is ``rig/freeze.py``; ``confirm`` (#46) is ``rig/confirm.py``;
-``final`` (#47) is not built yet: it exits with code 3 and ``not
-implemented``.
+``final`` (#47) is ``rig/final.py``. A stage whose ticket hasn't landed
+exits with code 3 and ``not implemented`` (none now).
 
 Exit codes: 0 ok (the freeze written, or the experiment stopped at the
-ceiling; the flags and confirmations recorded), 1 a refusal or an
-incomplete confirmation (printed on stderr; nothing public written), 2 a
-usage error, 3 not implemented.
+ceiling; the flags and confirmations recorded; the outcome and results
+files written), 1 a refusal or an incomplete confirmation (printed on
+stderr; nothing public written), 2 a usage error, 3 not implemented.
 
 The reporter is deliberately *not* a RUNNER_VERSION file: changing how
 results are reported cannot change how a run executed.
@@ -57,6 +57,25 @@ def run_freeze(args):
         return 1
 
 
+def _leak_refusal(stage, exc):
+    print("experiment_report %s: refused: the public leak check found private text; "
+          "nothing was written:" % stage, file=sys.stderr)
+    for v in exc.violations:
+        print("  %s at %s (%s)" % (v["rule"], v["location"], v["detail"]), file=sys.stderr)
+    return 1
+
+
+def run_final(args):
+    from rig import final, leak, report
+    try:
+        return final.run_final(args.experiment, repo=args.repo)
+    except leak.LeakError as exc:
+        return _leak_refusal("final", exc)
+    except (leak.LeakCheckError, report.ReportError) as exc:
+        print("experiment_report final: refused: %s" % exc, file=sys.stderr)
+        return 1
+
+
 def run_confirm(args):
     from rig import confirm, report
     # A SIGINT or SIGTERM stops the confirmation runs gracefully, as in rig
@@ -94,6 +113,13 @@ def build_parser():
             p.add_argument("--repo", default=None,
                            help="the public repo (default: the git repo of the current folder)")
             p.set_defaults(func=run_freeze)
+            continue
+        if name == "final":
+            p = sub.add_parser(name, help="%s (%s)" % (help_text, ticket))
+            p.add_argument("experiment", help="the experiment, NNN-<slug>")
+            p.add_argument("--repo", default=None,
+                           help="the public repo (default: the git repo of the current folder)")
+            p.set_defaults(func=run_final)
             continue
         if name == "confirm":
             from rig.cli import _positive_seconds  # as rig run-arm: > 0, not NaN
