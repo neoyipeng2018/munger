@@ -13,7 +13,7 @@ import argparse
 import json
 import sys
 
-from rig import cases, caseset, check, experiment, keys, paths, score, version
+from rig import cases, caseset, check, experiment, keys, leak, paths, score, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
@@ -21,7 +21,7 @@ EXIT_NOT_IMPLEMENTED = 3
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
 # score (#31, rig/score.py); run (#26, rig/runner.py); lock (#40, rig/lock.py);
-# selftest (#34, rig/selftest.py); run-arm (#41, rig/arm.py).
+# selftest (#34, rig/selftest.py); leak-check (#44, rig/leak.py); run-arm (#41, rig/arm.py).
 STUBS = (
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
 )
@@ -303,6 +303,10 @@ def build_parser():
                                        "treatment, as pre-registered; print its run list")
     _configure_run_arm(p)
     p.set_defaults(func=cmd_run_arm)
+    p = sub.add_parser("leak-check", help="the public leak check: refuse a draft that holds "
+                                          "anything private; with --out, write it only if clean")
+    leak.configure(p)
+    p.set_defaults(func=leak.run)
     p = sub.add_parser("paths", help="print the resolved roots (env overrides applied) as JSON")
     p.set_defaults(func=cmd_paths)
     p = sub.add_parser("runner-version", help="print RUNNER_VERSION")
