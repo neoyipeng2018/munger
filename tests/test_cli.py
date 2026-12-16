@@ -10,7 +10,7 @@ RIG_SUBCOMMANDS = (
 )
 REPORT_STAGES = ("freeze", "confirm", "final")
 # Subcommands whose ticket has landed; every other one is still a stub.
-IMPLEMENTED = ("render", "set-version", "init")  # #23, #39
+IMPLEMENTED = ("render", "set-version", "init", "check")  # #23, #39, #24
 STUBBED = tuple(n for n in RIG_SUBCOMMANDS if n not in IMPLEMENTED)
 EXIT_NOT_IMPLEMENTED = 3
 
