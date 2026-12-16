@@ -3,6 +3,7 @@
 import json
 import re
 import unittest
+from pathlib import Path
 
 import support
 
@@ -111,6 +112,13 @@ class OneModuleOwnsThePaths(unittest.TestCase):
         self.assertTrue(self.offenders("rig/export.py", 'BAD = ["munger-private", "$HOME"]\n'))
 
 
+class ExportManifestsDir(unittest.TestCase):
+    def test_is_exports_under_the_private_root(self):
+        from rig import paths
+        env = {"HOME": "/Users/someone", "MUNGER_PRIVATE": "/elsewhere/priv"}
+        self.assertEqual(paths.export_manifests_dir(env), Path("/elsewhere/priv/exports"))
+
+
 class ForbiddenHarnessStrings(unittest.TestCase):
     """What #25's static harness check refuses, owned by rig/paths.py."""
 
@@ -118,7 +126,7 @@ class ForbiddenHarnessStrings(unittest.TestCase):
         from rig import paths
         env = {"HOME": "/Users/someone", "MUNGER_PRIVATE": "/elsewhere/priv"}
         got = paths.forbidden_harness_strings(env)
-        for s in ("munger-private", "$HOME", "~/", "/Users/someone", "/elsewhere/priv"):
+        for s in ("munger-private", "$HOME", "${HOME}", "~/", "/Users/someone", "/elsewhere/priv"):
             self.assertIn(s, got)
         self.assertEqual(len(got), len(set(got)))
 

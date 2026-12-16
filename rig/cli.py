@@ -19,9 +19,9 @@ EXIT_NOT_IMPLEMENTED = 3
 
 # (name, one-line help, ticket that implements it)
 # Implemented: render, set-version (#23, rig/cases.py, rig/caseset.py); init (#39, rig/experiment.py);
-# check (#24, rig/check.py); key (#22, rig/keys.py); score (#31, rig/score.py).
+# check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
+# score (#31, rig/score.py).
 STUBS = (
-    ("export", "build a per-run export for a case at a commit", "#25"),
     ("run", "run one case on a branch with the run line", "#26"),
     ("selftest", "run the sandbox probe kit self-test", "#34"),
     ("shakedown", "run 3 plain-main runs of a candidate case", "#36"),
@@ -83,6 +83,20 @@ def cmd_key_check(args):
     return 0
 
 
+def cmd_export(args):
+    """Build a per-run export (rig/export.py) and print its path."""
+    # Imported here, not at the top: rig/export.py is a RUNNER_FILES module, and
+    # `rig runner-version` must still run (and name it) when it is missing.
+    from rig import export
+    try:
+        result = export.export(args.case, args.sha, repo=args.repo)
+    except export.ExportError as exc:
+        print("rig export: refused: %s" % exc, file=sys.stderr)
+        return 1
+    print(result.path)
+    return 0
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -114,6 +128,14 @@ def build_parser():
                                          "exit 1 with the list of violations")
     k.add_argument("case", help="case ID (keys/<case>.yaml, cases/<case>/)")
     k.set_defaults(func=cmd_key_check)
+    p = sub.add_parser("export", help="build a per-run export of a case with the harness of a "
+                                      "commit; print its path")
+    p.add_argument("case", help="case ID (cases/<case>/ in the case repo)")
+    p.add_argument("--sha", required=True,
+                   help="commit of the public repo whose .claude/, CLAUDE.md and AGENTS.md are exported")
+    p.add_argument("--repo", default=None,
+                   help="the public repo (default: the git repo of the current folder)")
+    p.set_defaults(func=cmd_export)
     p = sub.add_parser("score", help="score a run's read coverage from its transcript (JSON on stdout)")
     score.configure(p)
     p.set_defaults(func=score.run)
