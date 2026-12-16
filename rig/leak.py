@@ -145,6 +145,8 @@ PUBLIC_JSON_KEYS = frozenset({
     "full_read_rate", "mean_line_share", "verdict_hit_rate", "verdict_missing",
     "verdict_invalid", "skips", "by_position", "by_length_bucket", "position",
     "length_bucket", "count", "reads", "read_rate", "skip_rate",
+    # the final report's reading and verdict diagnostics (#49; rig/reading.py)
+    "reading", "verdict_hits", "verdict_misses", "skipped",
 })
 VERDICT_SET_KEYS = frozenset({"defensible_verdicts", "verdict_set", "verdicts", "hiding_report"})
 CASE_MAP_KEYS = frozenset({"cases", "by_case"})
