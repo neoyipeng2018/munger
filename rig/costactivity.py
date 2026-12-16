@@ -61,7 +61,10 @@ first such result holding the sensor (``subagent`` for a subagent's results).
 published: reports appear only as positions (1-based, in answer-key order),
 cases as opaque IDs. Event, tool and effort names are published only if they
 look like identifiers (else ``other``); mechanisms, actions and sources
-outside the telemetry's own values are ``other``.
+outside the telemetry's own values are ``other``. An event name is
+published only if Claude Code itself reported it (a stream entry's event in
+some scored run): an addition-log line's event is whatever the hook wrote.
+``baseline_firings`` is ``null`` when there was no mechanism to check.
 
 Not a RUNNER_FILES module: the run path never imports it.
 """
@@ -104,6 +107,19 @@ def _name(x):
 
 def _known(x, allowed):
     return x if x in allowed else OTHER
+
+
+def _event(x, claude_events):
+    """An event name for public text: one Claude Code itself reported (a
+    stream entry's event, in some scored run) that looks like an identifier.
+    An addition-log line's event is whatever the hook wrote, so it is
+    published only if Claude Code reported the same name."""
+    return _name(x) if isinstance(x, str) and x in claude_events else OTHER
+
+
+def _claude_events(activities):
+    return {e["event"] for act in activities for e in act
+            if e.get("source") == "stream" and isinstance(e.get("event"), str)}
 
 
 # -- cost --------------------------------------------------------------------------------
@@ -317,6 +333,7 @@ def compute(result, env=None):
     by_arm = {a: [(r["run_id"], get(r["run_id"])[1]) for r in result["scored"] if r["arm"] == a]
               for a in ARMS}
     mechanism, firings = check_baseline(by_arm["treatment"], by_arm["baseline"])
+    claude_events = _claude_events(act for a in ARMS for _rid, act in by_arm[a])
     if firings:
         runs = sorted({rid for rid, _ in firings})
         kinds = sorted({_sig_text(s) for _, s in firings})
@@ -361,12 +378,13 @@ def compute(result, env=None):
                     ("served_effort", [e for e in effort if isinstance(e, str)]
                      if isinstance(effort, list) else []),
                     ("firings", collections.Counter(
-                        (_known(e.get("mechanism"), telemetry.MECHANISMS), _name(e.get("event")),
+                        (_known(e.get("mechanism"), telemetry.MECHANISMS),
+                         _event(e.get("event"), claude_events),
                          _known(e.get("action"), ACTIONS), _known(e.get("source"), SOURCES))
                         for e in act)),
                     ("named", named_reports(act, key, events, dossier)),
                 ]))
-    return {"mechanism": mechanism, "runs": runs,
+    return {"mechanism": mechanism, "runs": runs, "claude_events": sorted(claude_events),
             "runs_checked": {a: len(by_arm[a]) for a in ARMS}}
 
 
@@ -449,9 +467,11 @@ def public(result):
         ("baseline_check", collections.OrderedDict([
             ("checked", bool(ca["mechanism"])),
             ("treatment_mechanism", [collections.OrderedDict([
-                ("mechanism", _known(m, telemetry.MECHANISMS)), ("event", _name(e))])
+                ("mechanism", _known(m, telemetry.MECHANISMS)),
+                ("event", _event(e, set(ca["claude_events"])))])
                 for m, e in ca["mechanism"]]),
-            ("baseline_firings", 0),
+            # None when there was nothing to check: no count is claimed.
+            ("baseline_firings", 0 if ca["mechanism"] else None),
             ("runs_checked", collections.OrderedDict((a, ca["runs_checked"][a])
                                                      for a in ARMS))])),
     ])

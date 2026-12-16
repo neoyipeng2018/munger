@@ -244,12 +244,40 @@ class NoMechanism(CostActivityWorld):
             text = self.result_md()
         self.assertEqual(ca["baseline_check"]["checked"], False)
         self.assertEqual(ca["baseline_check"]["treatment_mechanism"], [])
+        # Nothing was checked, so no firing count is claimed.
+        self.assertIsNone(ca["baseline_check"]["baseline_firings"])
         self.assertIn("there is no mechanism to check the baseline for", text)
         # The skill's name is an item, but not a report.
         self.assertIn("Firings that named something: 1, naming 1 items (0 reports, 1 other).",
                       text)
         self.assertEqual(ca["named"]["treatment"]["other_items"], 1)
         self.assertEqual(ca["named"]["treatment"]["named_reports"], 0)
+
+
+class HookChosenNames(CostActivityWorld):
+    def test_an_event_name_only_the_addition_log_gives_is_not_published(self):
+        # An addition-log line's event is whatever the hook wrote: free text
+        # that can quote the case. Only event names Claude Code itself
+        # reported (a stream entry's) are published.
+        self.through_confirm()
+        chosen = "auditor-resigned-before-the-results-announcement"
+        line = dict(logged([FILES[2]]), event=chosen)
+        with contextlib.ExitStack() as stack:
+            self.edit_runs(stack, {("treatment", "C01", 1): set_activity(stop(0), line)})
+            self.ok_final()
+            ca = self.public()["cost_activity"]
+            public_text = self.result_md() + (self.repo / RESULTS_PUBLIC).read_text(
+                encoding="utf-8")
+            private = self.final_results()
+        self.assertNotIn("auditor", public_text)
+        self.assertEqual(sorted((f["event"], f["source"])
+                                for f in ca["activity"]["treatment"]["firings"]),
+                         [("Stop", "stream"), ("other", "addition_log")])
+        self.assertEqual(ca["baseline_check"]["treatment_mechanism"],
+                         [{"mechanism": "hook", "event": "Stop"},
+                          {"mechanism": "hook", "event": "other"}])
+        # Private keeps the real name.
+        self.assertIn(["hook", chosen], private["cost_activity"]["treatment_mechanism"])
 
 
 # -- in process: named_reports on hand-written transcripts -----------------------------------

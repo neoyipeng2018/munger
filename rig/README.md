@@ -1529,7 +1529,10 @@ which addition a branch carries.
   of the first result showing the sensor (`subagent` for a subagent's).
 - **Public text.** Reports only by position, cases by opaque ID; no
   activity `message`, item text or report name. Event, tool and effort
-  names are published only if they look like identifiers (else `other`).
+  names are published only if they look like identifiers (else `other`);
+  an event name only if Claude Code itself reported it (a stream entry's
+  event), since an addition-log line's event is whatever the hook wrote.
+  With no mechanism to check, `baseline_firings` is `null`.
 
 ## YAML subset
 
