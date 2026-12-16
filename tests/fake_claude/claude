@@ -96,6 +96,14 @@ the rig deletes after collection).
     ``FAKE_CLAUDE_PURGE_STALL`` makes it sleep that many seconds (a float)
     first, so overlapping purges show in the record. None of the run
     variables above apply to it.
+
+``claude --version`` (#29)
+    Appends a start line with ``"subcommand": "version"``
+    (``support.fake_claude_version_checks`` reads those;
+    ``support.fake_claude_calls`` leaves them out) and prints
+    ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude Code)``, as the real
+    one prints it). ``FAKE_CLAUDE_VERSION_EXIT`` makes it exit with that code
+    and print nothing. None of the run variables above apply to it.
 """
 
 import fcntl
@@ -112,6 +120,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 TRANSCRIPTS = os.path.join(os.path.dirname(HERE), "fixtures", "transcripts")
 FIXTURE_SESSION = "5f1d2c3b-0000-4000-8000-00000000c001"
 EXPORT = "{EXPORT}"
+DEFAULT_VERSION = "2.1.341 (Claude Code)"  # rig/runline.py's CLAUDE_CODE_VERSION
 
 
 def die(msg):
@@ -293,6 +302,22 @@ def purge(record, argv):
     return 0
 
 
+def version(record, argv):
+    """``claude --version``: ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude
+    Code)``) on stdout, or exit ``FAKE_CLAUDE_VERSION_EXIT`` if set."""
+    append(record, {
+        "event": "start", "subcommand": "version", "argv": argv, "env": dict(os.environ),
+        "cwd": os.getcwd(), "stdin": "", "stdin_is_dev_null": stdin_is_dev_null(),
+        "pid": os.getpid(), "started": time.time(), "cwd_files": [],
+    })
+    forced = os.environ.get("FAKE_CLAUDE_VERSION_EXIT", "").strip()
+    if forced:
+        sys.stderr.write("fake claude --version: failing as asked\n")
+        return int(forced)
+    sys.stdout.write(os.environ.get("FAKE_CLAUDE_VERSION", DEFAULT_VERSION) + "\n")
+    return 0
+
+
 def append(record, data):
     with open(record, "a", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -345,6 +370,8 @@ def run(record):
     argv = sys.argv[1:]
     if argv[:1] == ["purge"]:
         return purge(record, argv)
+    if argv == ["--version"]:
+        return version(record, argv)
     cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
     append(record, {

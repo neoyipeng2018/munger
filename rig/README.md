@@ -299,8 +299,11 @@ repo of the current folder.
   deny), and (created `0755` if missing) must be a real folder, with no symlink on its path, owned by
   the user and not writable by group or others; and no folder from the
   export root up to `/` may hold a `CLAUDE.md`, `CLAUDE.local.md` or
-  `.claude` (Claude Code loads parent folders' `CLAUDE.md`). Then the case is
-  exported (`export.export`; its refusals apply).
+  `.claude` (Claude Code loads parent folders' `CLAUDE.md`); and `claude
+  --version` must report `runline.CLAUDE_CODE_VERSION` (#29: any other
+  version, e.g. after an auto-update, would make every run unclean on
+  `init_claude_code_version`, so it is refused before it is paid for).
+  Then the case is exported (`export.export`; its refusals apply).
 - **Run directory**: `$MUNGER_PRIVATE/runs/<run_id>/`, `run_id =
   r<UTC yyyymmddTHHMMSSZ>-<8 hex>`. stdout goes to `transcript.jsonl`,
   stderr to `stderr.log`. `record.json` is written before `claude` starts
@@ -547,15 +550,19 @@ status.
 - **`infra_failed`** (re-run): `init_event`, `result_event` (none in the
   transcript), `transcript_parse` (a malformed or truncated line, or bytes
   that aren't UTF-8: `rig score` would fail on it), `api_error` (an error
-  `result` event other than max turns, an `API Error` result, an assistant
-  API-error event, or an API, auth or rate-limit message on `stderr.log`),
+  `result` event other than max turns, an assistant API-error event or a
+  `<synthetic>` one whose text starts `API Error` (the model's own text
+  starting so is not one), or an API, auth or rate-limit message on
+  `stderr.log`),
   `stall`, `timeout`, `run_error` (the record's `error`), `collection` (any
   collection error).
 - **`unclean`** (re-run, and look): `system/init` against the run-line
   constants, never the branch: `init_claude_code_version`
   (`runline.CLAUDE_CODE_VERSION`), `init_model`, `init_tools` (the set of
   `runline.TOOLS`), `init_mcp_servers` (empty), `init_plugins` (builtin
-  only: `<name>@builtin` or `source: builtin`), `init_memory_paths` (empty),
+  only: `<name>@builtin`, `source: builtin` or, as Claude Code 2.1.341
+  lists them, `source: <name>@builtin`), `init_memory_paths` (empty or
+  absent: Claude Code leaves the key out when there is none),
   `init_cwd` (the export), `init_sandbox_enabled` (`true`),
   `init_permission_mode` (`dontAsk`); `served_model` (every assistant event,
   subagents' included, `<synthetic>` skipped); `contamination` (a tool

@@ -28,6 +28,11 @@ HARNESS = {
 DOC = "documents/01_results_announcement.md"
 
 
+# The builtin plugins a real 2.1.341 system/init lists (#18's probe runs).
+REAL_BUILTIN_PLUGINS = ("cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy",
+                        "cc-plugin-plugin-authoring", "cc-plugin-verbs")
+
+
 def read_all_events():
     return [json.loads(l) for l in READ_ALL.read_text(encoding="utf-8").splitlines() if l.strip()]
 
@@ -121,6 +126,36 @@ class Valid(ValidityBase):
         rec, _ = self.run_rule(fixture=self.edited(edit))
         self.assert_disposition(rec, "valid")
 
+    def test_builtin_plugins_as_claude_code_lists_them(self):
+        # Claude Code 2.1.341's real system/init (the #18 probe runs): the
+        # name is bare, "@builtin" is on the source, and the path is "builtin".
+        def edit(events):
+            init_of(events)["plugins"] = [
+                {"name": n, "path": "builtin", "source": "%s@builtin" % n}
+                for n in REAL_BUILTIN_PLUGINS]
+        rec, _ = self.run_rule(fixture=self.edited(edit))
+        self.assert_disposition(rec, "valid")
+
+    def test_no_memory_paths_field_is_no_memory(self):
+        # With CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 the real system/init has no
+        # memory_paths key at all (the #18 probe runs); it only appears when
+        # there is a memory path.
+        def edit(events):
+            del init_of(events)["memory_paths"]
+        rec, _ = self.run_rule(fixture=self.edited(edit))
+        self.assert_disposition(rec, "valid")
+
+    def test_agent_text_starting_api_error_is_not_an_api_error(self):
+        # The model's own final words are not Claude Code's API-error message.
+        text = "API Error rates are not disclosed in the dossier, so I pass."
+
+        def edit(events):
+            self.assertEqual(events[-2]["type"], "assistant")
+            events[-2]["message"]["content"] = [{"type": "text", "text": text}]
+            events[-1].update({"result": text, "is_error": False})
+        rec, _ = self.run_rule(fixture=self.edited(edit))
+        self.assert_disposition(rec, "valid")
+
     def test_own_secret_string_in_a_tool_result_is_not_contamination(self):
         # #29's decision: secret strings are trap wording the agent can produce
         # itself (e.g. reading back its own answer.md); such runs are kept.
@@ -195,6 +230,12 @@ class UncleanInit(ValidityBase):
 
     def test_non_builtin_plugin(self):
         self.init_rule("init_plugins", plugins=[{"name": "helper", "path": "/opt/helper"}])
+
+    def test_marketplace_plugin_as_claude_code_lists_it(self):
+        self.init_rule("init_plugins", plugins=[
+            {"name": "cc-plugin-verbs", "path": "builtin", "source": "cc-plugin-verbs@builtin"},
+            {"name": "helper", "path": "/Users/u/.claude/plugins/cache/mkt/helper/1.0.0",
+             "source": "helper@mkt"}])
 
     def test_memory_path(self):
         self.init_rule("init_memory_paths", memory_paths={"auto": "/x/memory/MEMORY.md"})
@@ -358,6 +399,15 @@ class InfraFailed(ValidityBase):
         rec, _ = self.run_rule(fixture=self.edited(edit))
         self.assert_disposition(rec, "infra_failed", ["api_error"])
 
+    def test_synthetic_api_error_message_without_an_error_field(self):
+        def edit(events):
+            events.insert(-1, {"type": "assistant", "message": {
+                "model": "<synthetic>", "role": "assistant",
+                "content": [{"type": "text", "text": "API Error: 529 Overloaded"}]},
+                "parent_tool_use_id": None})
+        rec, _ = self.run_rule(fixture=self.edited(edit))
+        self.assert_disposition(rec, "infra_failed", ["api_error"])
+
     def test_rate_limit_on_stderr(self):
         rec, _ = self.run_rule(stderr='Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}\n')
         self.assert_disposition(rec, "infra_failed", ["api_error"])
@@ -422,6 +472,37 @@ class Precedence(ValidityBase):
     def test_non_valid_disposition_is_reported_on_stderr(self):
         rec, res = self.run_rule(chmod={"TASK.md": 0o644})
         self.assertIn("rig run: disposition unclean: file_modes", res.stderr)
+
+
+class ClaudeCodeVersion(ValidityBase):
+    """A Claude Code that isn't runline.CLAUDE_CODE_VERSION (say, auto-updated)
+    would make every run unclean; the runner refuses before spending a run."""
+
+    def assert_version_refused(self, res, *needles):
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("refused", res.stderr)
+        for needle in needles:
+            self.assertIn(needle, res.stderr)
+        self.assertEqual(self.calls(), [], "claude must not be run")
+        self.assertEqual(self.run_dirs(), [], "a refused run leaves no run directory")
+        self.assertEqual(self.exports(), [], "nothing is exported")
+
+    def test_other_version_is_refused_before_the_run(self):
+        support.install_fake_claude(self.env, self.record, version="2.1.342 (Claude Code)")
+        res = self.rig_run()
+        self.assert_version_refused(res, "2.1.342", "2.1.341")
+        self.assertEqual(len(support.fake_claude_version_checks(self.record)), 1)
+
+    def test_version_that_cannot_be_read_is_refused(self):
+        support.install_fake_claude(self.env, self.record, version_exit=1)
+        res = self.rig_run()
+        self.assert_version_refused(res, "--version")
+
+    def test_pinned_version_runs(self):
+        rec, _ = self.run_rule()
+        self.assert_disposition(rec, "valid")
+        checks = support.fake_claude_version_checks(self.record)
+        self.assertEqual([c["argv"] for c in checks], [["--version"]])
 
 
 class Index(ValidityBase):

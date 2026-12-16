@@ -28,9 +28,10 @@ keys don't load, the manifest is missing) fails: it never passes by default.
 * ``transcript_parse``: the transcript is UTF-8 and every non-empty line is a
   JSON object (a truncated or malformed line makes ``rig score`` fail, so a
   scorer error never meets a valid run);
-* ``api_error``: a ``result`` event with ``is_error`` (other than max turns)
-  or whose text starts ``API Error``; an ``assistant`` event carrying an API
-  ``error`` (or ``isApiErrorMessage``); or ``stderr.log`` matching
+* ``api_error``: a ``result`` event with ``is_error`` (other than max turns);
+  an ``assistant`` event carrying an API ``error`` (or ``isApiErrorMessage``),
+  or a ``<synthetic>`` one whose text starts ``API Error`` (the model's own
+  text starting so is not an error); or ``stderr.log`` matching
   :data:`STDERR_API_ERRORS` (API, auth and rate-limit errors);
 * ``stall``: the runner killed the run after no stream event for
   ``runner.STALL_MINUTES`` (``record.stalled``);
@@ -42,14 +43,15 @@ keys don't load, the manifest is missing) fails: it never passes by default.
 
 **unclean checks** (stories 49-51 and #29's comments). Expected values come
 from the run-line constants (rig/runline.py), never from the branch; every
-``system/init`` event is checked, and a missing field fails:
+``system/init`` event is checked, and a missing field fails (except
+``memory_paths``, which Claude Code leaves out when there is none):
 
 * ``init_claude_code_version`` = ``runline.CLAUDE_CODE_VERSION``;
 * ``init_model`` = ``runline.MODEL``;
 * ``init_tools``: the same set as ``runline.TOOLS`` (order ignored);
 * ``init_mcp_servers``: an empty list;
 * ``init_plugins``: a list of builtin plugins only (:func:`builtin_plugin`);
-* ``init_memory_paths``: empty;
+* ``init_memory_paths``: empty or absent;
 * ``init_cwd`` = the run's export;
 * ``init_sandbox_enabled`` is ``true``;
 * ``init_permission_mode`` = ``runline.PERMISSION_MODE``;
@@ -106,13 +108,15 @@ DETAIL_CHARS = 300
 def builtin_plugin(entry):
     """A ``system/init`` plugin entry that Claude Code ships (``<name>@builtin``,
     or ``source: builtin``). Anything else is a plugin a branch or the user
-    brought in."""
+    brought in. Claude Code 2.1.341 lists its own as ``{"name": "cc-plugin-verbs",
+    "path": "builtin", "source": "cc-plugin-verbs@builtin"}`` and a marketplace
+    plugin's source as ``<name>@<marketplace>``."""
     if isinstance(entry, str):
         return entry.endswith("@builtin")
     if isinstance(entry, dict):
-        name = entry.get("name")
-        return entry.get("source") == "builtin" or (isinstance(name, str)
-                                                    and name.endswith("@builtin"))
+        name, source = entry.get("name"), entry.get("source")
+        return (source == "builtin" or (isinstance(source, str) and source.endswith("@builtin"))
+                or (isinstance(name, str) and name.endswith("@builtin")))
     return False
 
 
@@ -232,14 +236,23 @@ def _infra_checks(checks, record, run_dir, events, problems, inits):
 
     api = []
     for e in results:
-        text = e.get("result")
         if e.get("is_error") and e.get("subtype") != MAX_TURNS_SUBTYPE:
-            api.append("result event is an error (subtype %s): %s" % (e.get("subtype"), text))
-        elif isinstance(text, str) and text.startswith("API Error"):
-            api.append("result event: %s" % text)
+            api.append("result event is an error (subtype %s): %s"
+                       % (e.get("subtype"), e.get("result")))
     for e in events:
-        if e.get("type") == "assistant" and (e.get("error") or e.get("isApiErrorMessage")):
+        if e.get("type") != "assistant":
+            continue
+        if e.get("error") or e.get("isApiErrorMessage"):
             api.append("assistant API error: %s" % (e.get("error") or "isApiErrorMessage"))
+            continue
+        # Claude Code's own "API Error: ..." message is <synthetic>; the
+        # model writing those words (served by the model) is not an error.
+        message = e.get("message")
+        if isinstance(message, dict) and message.get("model") == SYNTHETIC_MODEL:
+            texts = [b.get("text") for b in _content(e) if isinstance(b, dict)]
+            if any(isinstance(t, str) and t.startswith("API Error") for t in texts):
+                api.append("assistant API error: %s" % next(
+                    t for t in texts if isinstance(t, str) and t.startswith("API Error")))
     try:
         stderr = paths.run_stderr_file(run_dir).read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
@@ -313,9 +326,11 @@ def _init_checks(checks, record, inits):
         return "non-builtin plugins: %s" % _short(json.dumps(bad)) if bad else None
 
     def memory(init):
+        # Claude Code leaves the key out when there is no memory path (every
+        # real init under CLAUDE_CODE_DISABLE_AUTO_MEMORY=1), so absent = none.
         got = field(init, "memory_paths")
         if got is _MISSING:
-            return "memory_paths is missing"
+            return None
         return "memory_paths is %s" % _short(json.dumps(got)) if got else None
 
     def sandbox(init):

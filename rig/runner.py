@@ -19,7 +19,9 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
    ``CLAUDE.md`` from every parent folder of its cwd, whatever
    ``--setting-sources`` says);
 4. export the case with the branch's harness (``rig/export.py``);
-5. find ``claude`` on ``PATH``;
+5. find ``claude`` on ``PATH``, and (before the export) check that
+   ``claude --version`` reports ``runline.CLAUDE_CODE_VERSION`` (#29: any
+   other version would make the run unclean, so it is refused unpaid);
 6. compute the record's fixed fields (#27): the case tree hash and case-set
    version at the export's one case commit (``commit=result.case_commit``),
    the harness hash and RUNNER_VERSION (the export is deleted on failure);
@@ -70,6 +72,7 @@ STALL_MINUTES = 10
 STALL_SECONDS = STALL_MINUTES * 60
 POLL_SECONDS = 1.0
 KILL_GRACE_SECONDS = 5
+VERSION_TIMEOUT_SECONDS = 60
 # Names Claude Code would load from a parent folder of its cwd.
 PARENT_HARNESS = ("CLAUDE.md", "CLAUDE.local.md", ".claude")
 
@@ -176,6 +179,26 @@ def find_claude(env):
     if path is None:
         raise RunError("%s is not on PATH" % runline.CLAUDE)
     return path
+
+
+def check_claude_version(claude, env):
+    """Refuse unless ``claude --version`` reports ``runline.CLAUDE_CODE_VERSION``
+    (#29). Any other version (an auto-update, say) would make every run
+    unclean on ``init_claude_code_version``; this refuses before the run is
+    paid for. The init check still catches an update between here and the run."""
+    try:
+        res = subprocess.run([claude, "--version"], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, env=env, timeout=VERSION_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RunError("cannot read the Claude Code version (%s --version): %s" % (claude, exc))
+    words = res.stdout.split()
+    if res.returncode != 0 or not words:
+        raise RunError("cannot read the Claude Code version: %s --version exited %s: %s"
+                       % (claude, res.returncode, (res.stderr or res.stdout).strip()[:200]))
+    if words[0] != runline.CLAUDE_CODE_VERSION:
+        raise RunError("Claude Code is %s, but the run line is pinned to %s "
+                       "(runline.CLAUDE_CODE_VERSION); every run would be unclean"
+                       % (words[0], runline.CLAUDE_CODE_VERSION))
 
 
 # -- the run -----------------------------------------------------------------------------
@@ -318,6 +341,7 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
               else full_commit(repo, commit, env))
     root = check_export_root(env)
     check_parent_folders(root)
+    check_claude_version(claude, parent_env)
 
     result = export.export(case_id, commit, env=env, repo=repo)
     try:
