@@ -39,6 +39,14 @@ class RigCli(unittest.TestCase):
                     self.assertIn(name, res.stderr)
                     self.assertEqual(res.stdout, "")
 
+    def test_stubs_refuse_with_not_implemented_when_options_come_first(self):
+        # e.g. `rig export --sha <commit> <case>` or `rig run-arm --arm baseline`
+        for name in RIG_SUBCOMMANDS:
+            with self.subTest(name=name):
+                res = support.run_rig([name, "--sha", "abc123", "C01"], self.env)
+                self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED, res.stderr)
+                self.assertIn("not implemented", res.stderr)
+
     def test_each_subcommand_has_help(self):
         for name in RIG_SUBCOMMANDS:
             with self.subTest(name=name):
@@ -68,6 +76,9 @@ class ReporterCli(unittest.TestCase):
                     self.assertEqual(stub.returncode, EXIT_NOT_IMPLEMENTED)
                     self.assertIn("not implemented", stub.stderr)
                     self.assertIn(stage, stub.stderr)
+                    opt_first = support.run_report([stage, "--dry-run", "001-read-before-stop"], env, cwd=tmp)
+                    self.assertEqual(opt_first.returncode, EXIT_NOT_IMPLEMENTED, opt_first.stderr)
+                    self.assertIn("not implemented", opt_first.stderr)
             self.assertEqual(support.run_report(["publish"], env, cwd=tmp).returncode, 2)
 
     def test_reporter_is_named_as_fixed_by_19(self):

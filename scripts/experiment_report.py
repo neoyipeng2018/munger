@@ -28,6 +28,7 @@ def not_implemented(name, ticket):
     def run(args):
         print("experiment_report %s: not implemented (%s)" % (name, ticket), file=sys.stderr)
         return EXIT_NOT_IMPLEMENTED
+    run.is_stub = True
     return run
 
 
@@ -43,7 +44,12 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    # A stub accepts any arguments, including options before positionals
+    # (which argparse.REMAINDER alone would reject as unrecognized).
+    args, extra = parser.parse_known_args(argv)
+    if extra and not getattr(args.func, "is_stub", False):
+        parser.error("unrecognized arguments: %s" % " ".join(extra))
     return args.func(args)
 
 
