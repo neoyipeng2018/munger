@@ -66,7 +66,8 @@ HARNESS_PATHSPEC = export.HARNESS_PATHS
 INDEX_FIELDS = ("run_id", "experiment", "arm", "run_number", "replaces_run_id",
                 "case_id", "case_tree", "case_set_version", "branch", "harness_commit",
                 "harness_hash", "runner_version", "requested_model", "requested_effort",
-                "claude_code_version", "exit_code", "timed_out", "disposition")
+                "claude_code_version", "exit_code", "timed_out", "disposition",
+                "selftest_bypassed", "selftest_probe")
 
 
 class CollectError(Exception):
