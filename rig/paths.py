@@ -256,6 +256,20 @@ def private_experiment_dir(name, env=None):
     return private_experiments_dir(env) / name
 
 
+def arm_run_list_file(name, arm, env=None):
+    """``<arm>-runs.json`` in experiment ``name``'s private twin: the arm's run
+    list, written by ``rig run-arm`` (#41, rig/arm.py)."""
+    return private_experiment_dir(name, env) / ("%s-runs.json" % arm)
+
+
+def runs_lock_file(env=None):
+    """``runs.lock``: the rig's run lock (rig/runlock.py), the ``flock`` that
+    keeps ``rig run-arm`` (#41) and ``rig shakedown`` (#36) from running at
+    once, so ``rule.MAX_PARALLEL_RUNS`` is the rig's limit. It holds the
+    holder's ``<command> pid <pid>``."""
+    return private_root(env) / "runs.lock"
+
+
 def public_experiments_dir(repo_root):
     """``experiments/`` in the public repo working copy at ``repo_root``."""
     return Path(os.path.abspath(str(repo_root))) / EXPERIMENTS

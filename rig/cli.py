@@ -22,10 +22,8 @@ EXIT_NOT_IMPLEMENTED = 3
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
 # score (#31, rig/score.py); run (#26, rig/runner.py); lock (#40, rig/lock.py);
 # selftest (#34, rig/selftest.py); leak-check (#44, rig/leak.py);
-# shakedown (#36, rig/shakedown.py).
-STUBS = (
-    ("run-arm", "run an experiment arm (baseline or treatment)", "#41"),
-)
+# shakedown (#36, rig/shakedown.py); run-arm (#41, rig/arm.py).
+STUBS = ()
 
 
 def not_implemented(name, ticket):
@@ -218,6 +216,27 @@ def cmd_lock(args):
     return lock.run(args)
 
 
+def _configure_run_arm(parser):
+    # rig/arm.py imports RUNNER_FILES modules: imported when needed, as in cmd_export.
+    parser.add_argument("experiment", help="the experiment, NNN-<slug>")
+    parser.add_argument("arm", choices=("baseline", "treatment"),
+                        help="which arm to run (or resume)")
+    parser.add_argument("--repo", default=None,
+                        help="the public repo (default: the git repo of the current folder)")
+    parser.add_argument("--timeout", type=_positive_seconds, default=None,
+                        help="each run's timeout in seconds (default: rig/runner.py's "
+                             "RUN_TIMEOUT_SECONDS, an hour)")
+    parser.add_argument("--stall-seconds", type=_positive_seconds, default=None,
+                        help="kill a run once no stream event has arrived for this many "
+                             "seconds (default: rig/runner.py's STALL_MINUTES, 10 minutes)")
+
+
+def cmd_run_arm(args):
+    """Run (or resume) an experiment arm as pre-registered (rig/arm.py)."""
+    from rig import arm
+    return arm.run(args)
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -305,6 +324,10 @@ def build_parser():
                                     "the private ledger")
     p.set_defaults(func=cmd_lock)
     _configure_lock(p)
+    p = sub.add_parser("run-arm", help="run (or resume) an experiment arm, baseline or "
+                                       "treatment, as pre-registered; print its run list")
+    _configure_run_arm(p)
+    p.set_defaults(func=cmd_run_arm)
     p = sub.add_parser("leak-check", help="the public leak check: refuse a draft that holds "
                                           "anything private; with --out, write it only if clean")
     leak.configure(p)
