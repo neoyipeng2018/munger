@@ -9,6 +9,9 @@ RIG_SUBCOMMANDS = (
     "selftest", "shakedown", "init", "lock", "run-arm",
 )
 REPORT_STAGES = ("freeze", "confirm", "final")
+# Subcommands whose ticket has landed; every other one is still a stub.
+IMPLEMENTED = ("render", "set-version")  # #23
+STUBBED = tuple(n for n in RIG_SUBCOMMANDS if n not in IMPLEMENTED)
 EXIT_NOT_IMPLEMENTED = 3
 
 
@@ -30,7 +33,7 @@ class RigCli(unittest.TestCase):
             self.assertIn(name, res.stdout)
 
     def test_stubs_exit_non_zero_with_not_implemented(self):
-        for name in RIG_SUBCOMMANDS:
+        for name in STUBBED:
             for extra in ([], ["C01", "--sha", "abc123", "-x"]):
                 with self.subTest(name=name, extra=extra):
                     res = support.run_rig([name] + extra, self.env)
@@ -41,7 +44,7 @@ class RigCli(unittest.TestCase):
 
     def test_stubs_refuse_with_not_implemented_when_options_come_first(self):
         # e.g. `rig export --sha <commit> <case>` or `rig run-arm --arm baseline`
-        for name in RIG_SUBCOMMANDS:
+        for name in STUBBED:
             with self.subTest(name=name):
                 res = support.run_rig([name, "--sha", "abc123", "C01"], self.env)
                 self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED, res.stderr)
@@ -53,14 +56,21 @@ class RigCli(unittest.TestCase):
                 res = support.run_rig([name, "--help"], self.env)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_implemented_subcommands_are_not_stubs(self):
+        for name in IMPLEMENTED:
+            with self.subTest(name=name):
+                res = support.run_rig([name, "C01", "--sha", "abc123", "-x"], self.env)
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertNotIn("not implemented", res.stderr)
+
     def test_unknown_or_missing_subcommand_is_a_usage_error(self):
         self.assertEqual(support.run_rig(["no-such-thing"], self.env).returncode, 2)
         self.assertEqual(support.run_rig([], self.env).returncode, 2)
 
     def test_runs_from_any_cwd_via_python_path(self):
         env = dict(self.env, PYTHONPATH=str(support.REPO_ROOT))
-        res = support.run_rig(["render"], env, cwd=self.tmp)
-        self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED)
+        res = support.run_rig(["paths"], env, cwd=self.tmp)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 class ReporterCli(unittest.TestCase):

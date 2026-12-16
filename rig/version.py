@@ -2,8 +2,8 @@
 
 It is computed from the files below, never bumped by hand. Baseline reuse
 keys on it, so it must change whenever run execution could change, and must
-not change for edits that cannot affect a run (the reporter, the scorer, the
-case tools, docs, tests).
+not change for edits that cannot affect a run (the reporter, the scorer,
+docs, tests).
 
 Definition: sha256 over the files in ``RUNNER_FILES``, taken in sorted order
 of their repo-relative POSIX paths; for each file the hash is fed
@@ -13,7 +13,8 @@ The result is the full hex digest. A missing file is an error rather than
 being skipped.
 
 Every rig module the run path imports (exporter, runner, run line,
-validity, and what they use: roots, the YAML reader, the key loader) must be
+validity, and what they use: roots, the YAML reader, the key loader, the
+case tools) must be
 in ``RUNNER_FILES``. Adding a file changes the version, as it should.
 """
 
@@ -21,7 +22,9 @@ import hashlib
 from pathlib import Path
 
 # Repo-relative paths: exporter, runner, run-line constants, validity, and the
-# modules they import (roots, YAML reader, answer-key loader).
+# modules they import (roots, YAML reader, answer-key loader, case tools: the
+# runner records the case tree hash and case-set version, and the key loader
+# checks case_tree with case_tree_hash).
 RUNNER_FILES = (
     "rig/export.py",
     "rig/runner.py",
@@ -30,6 +33,7 @@ RUNNER_FILES = (
     "rig/paths.py",
     "rig/yaml_subset.py",
     "rig/keys.py",
+    "rig/cases.py",
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
