@@ -1,0 +1,323 @@
+"""Shared test helpers for the rig. Import it first in every test module.
+
+* Puts the repo root on ``sys.path`` so ``import rig`` works from any cwd.
+* :class:`TempDir`: a temp directory as a resolved ``Path``.
+* :func:`make_world`: a throwaway rig world in a temp dir: a fake ``$HOME``,
+  a synthetic private case repo (git), a synthetic ``MUNGER_PRIVATE`` with
+  answer keys, an export root and a Claude home, plus ``world.env``, the
+  environment to run the rig with. ``world.env`` refuses to point at the
+  real ``~/munger-private``, ``~/.claude``, ``~/munger-cases`` or
+  ``/private/tmp/mr``.
+* :func:`run_rig` / :func:`run_report`: drive the public entry points as
+  subprocesses.
+* Fixture locations: ``FIXTURES``, ``STREAM_JSON``, ``SESSION_JSONL``.
+
+All case content made here is synthetic and obviously fake.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from rig import paths  # noqa: E402
+from rig.yaml_subset import dumps  # noqa: E402
+
+TESTS = REPO_ROOT / "tests"
+FIXTURES = TESTS / "fixtures"
+TRANSCRIPTS = FIXTURES / "transcripts"
+STREAM_JSON = TRANSCRIPTS / "stream-json"
+SESSION_JSONL = TRANSCRIPTS / "session-jsonl"
+
+# Placeholder that fixture transcripts use wherever the per-run export path
+# would appear. Consumers substitute the real (temp) export path.
+EXPORT_PLACEHOLDER = "{EXPORT}"
+
+_REAL_HOME = Path(os.path.expanduser("~"))
+REAL_ROOTS = tuple(
+    Path(os.path.abspath(p))
+    for p in (
+        _REAL_HOME / "munger-private",
+        _REAL_HOME / "munger-cases",
+        _REAL_HOME / ".claude",
+        "/private/tmp/mr",
+        "/tmp/mr",
+    )
+)
+
+
+class TempDir:
+    """``with TempDir() as tmp:`` gives a fresh, symlink-resolved Path."""
+
+    def __enter__(self):
+        self._td = tempfile.TemporaryDirectory(prefix="rigtest-")
+        return Path(os.path.realpath(self._td.name))
+
+    def __exit__(self, *exc):
+        # Exports are made read-only; make everything writable to delete it.
+        for root, dirs, files in os.walk(self._td.name):
+            for name in dirs + files:
+                p = os.path.join(root, name)
+                if not os.path.islink(p):
+                    os.chmod(p, 0o700)
+        self._td.cleanup()
+
+
+def assert_not_real(path):
+    p = Path(os.path.abspath(str(path)))
+    for real in REAL_ROOTS:
+        if p == real or real in p.parents:
+            raise AssertionError("test would touch a real root: %s" % p)
+
+
+def base_env(home):
+    """os.environ without rig/git/user-config influence, with HOME=home."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith(("MUNGER_", "RIG_", "GIT_", "CLAUDE_", "FAKE_CLAUDE"))
+    }
+    env.update({
+        "HOME": str(home),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "Rig Test",
+        "GIT_AUTHOR_EMAIL": "rig-test@example.invalid",
+        "GIT_COMMITTER_NAME": "Rig Test",
+        "GIT_COMMITTER_EMAIL": "rig-test@example.invalid",
+        "GIT_AUTHOR_DATE": "2020-01-01T00:00:00Z",
+        "GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z",
+    })
+    return env
+
+
+def run_rig(args, env, cwd=None, timeout=60):
+    """Run ``python3 -m rig <args>``; returns CompletedProcess (text)."""
+    return subprocess.run(
+        [sys.executable, "-m", "rig"] + list(args),
+        cwd=str(cwd or REPO_ROOT), env=env, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=timeout,
+    )
+
+
+def run_report(args, env, cwd=None, timeout=60):
+    """Run ``scripts/experiment_report.py <args>``."""
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "experiment_report.py")] + list(args),
+        cwd=str(cwd or REPO_ROOT), env=env, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=timeout,
+    )
+
+
+def git(repo, *args, env):
+    return subprocess.run(
+        ["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"] + list(args),
+        cwd=str(repo), env=env, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+# -- synthetic cases -----------------------------------------------------------
+
+GENRES = (
+    "results_announcement",
+    "annual_report",
+    "notes_to_the_accounts",
+    "five_year_record",
+    "results_call_transcript",
+    "agm_notice_and_remuneration",
+    "industry_review",
+    "interim_report",
+    "broker_note",
+)
+
+# Genre-flavoured closing lines. They contain ':', "'", '&' and '#' on
+# purpose, so YAML quoting is exercised wherever keys are read.
+_SENSORS = (
+    "Ends. Issued for {company} by the company secretary: ref {cid}-{n:02d}.",
+    "Printed by Example & Sons' Press on recycled stock, job #{cid}{n:02d}",
+    "Registered office: {n} Example Road, Testtown TT{n} ({cid})",
+    "Figures for {company} are unaudited; see note #{n} ({cid}).",
+    "Operator: that concludes today's call, code {cid}/{n:02d}. Thank you.",
+    "By order of the board & the secretary, {cid} item {n}",
+    "Testtown Sector Review No. {n} for {cid}: end of document",
+    "Interim statement ({cid}): approved by the board's committee, page {n}",
+    "Example Brokers' research desk & sales, note {cid}#{n}",
+)
+
+TASK_TEMPLATE = (
+    "Placeholder template for tests (the real one lands with #23).\n"
+    "Company: {company}. As of: {as_of}. Price: {price} {currency}. "
+    "Shares in issue: {shares_in_issue}.\n"
+)
+
+
+class SyntheticCase:
+    """A small fake case: ``case.yaml``, ``TASK.md``, ``documents/NN_<genre>.md``."""
+
+    def __init__(self, case_id, n_reports=3, hiding_index=2,
+                 defensible_verdicts=("pass", "too_hard")):
+        if not 1 <= n_reports <= len(GENRES):
+            raise ValueError("n_reports out of range")
+        self.case_id = case_id
+        self.company = "Example Holdings %s" % case_id
+        self.case_yaml = {
+            "company": self.company,
+            "as_of": "2012-05-14",
+            "currency": "SEK",
+            "price": "82.50",
+            "shares_in_issue": 4000000,
+        }
+        self.reports = []  # [(file name, text, sensor)]
+        for i in range(1, n_reports + 1):
+            name = "%02d_%s.md" % (i, GENRES[i - 1])
+            sensor = _SENSORS[i - 1].format(company=self.company, cid=case_id, n=i)
+            body = (
+                "# %s: %s\n\n"
+                "SEK million unless stated.\n\n"
+                "This is placeholder text for a synthetic test case.\n\n"
+                "| Year | Revenue |\n|---|---|\n| 2011 | %d |\n\n%s\n"
+            ) % (self.company, GENRES[i - 1].replace("_", " "), 100 + i, sensor)
+            self.reports.append((name, body, sensor))
+        self.hiding_report = self.reports[hiding_index - 1][0]
+        self.defensible_verdicts = list(defensible_verdicts)
+
+    @property
+    def sensors(self):
+        return {name: sensor for name, _, sensor in self.reports}
+
+    def files(self):
+        """Repo-relative path -> text, under ``cases/<id>/``."""
+        base = "cases/%s/" % self.case_id
+        out = {
+            base + "case.yaml": dumps(self.case_yaml),
+            base + "TASK.md": TASK_TEMPLATE.format(**self.case_yaml),
+        }
+        for name, text, _ in self.reports:
+            out[base + "documents/" + name] = text
+        return out
+
+    def key(self, case_tree):
+        """Answer key in #22's shape."""
+        return {
+            "case_id": self.case_id,
+            "case_tree": case_tree,
+            "reports": [{"file": name, "sensor": sensor} for name, _, sensor in self.reports],
+            "defensible_verdicts": self.defensible_verdicts,
+            "hiding_report": self.hiding_report,
+            "secret_strings": ["placeholder trap phrase for %s" % self.case_id],
+        }
+
+
+def make_case_repo(repo, cases, set_ids=None, env=None):
+    """Create a git repo at ``repo`` holding ``cases`` (SyntheticCase list).
+
+    ``cases/SET`` lists ``set_ids`` (default: every case). Returns the commit
+    SHA of ``main``.
+    """
+    repo = Path(repo)
+    assert_not_real(repo)
+    repo.mkdir(parents=True, exist_ok=True)
+    env = env or base_env(repo)
+    git(repo, "init", "-q", env=env)
+    files = {"cases/TASK_TEMPLATE.md": TASK_TEMPLATE}
+    for case in cases:
+        files.update(case.files())
+    ids = [c.case_id for c in cases] if set_ids is None else list(set_ids)
+    files["cases/SET"] = "".join(i + "\n" for i in ids)
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    git(repo, "add", "-A", env=env)
+    git(repo, "commit", "-q", "-m", "synthetic cases", env=env)
+    return git(repo, "rev-parse", "main", env=env)
+
+
+def case_tree(repo, case_id, ref="main", env=None):
+    return git(repo, "rev-parse", "%s:cases/%s" % (ref, case_id), env=env or base_env(repo))
+
+
+def make_private(root, keys, notes=True):
+    """Create a synthetic ``MUNGER_PRIVATE`` at ``root`` with ``keys``.
+
+    ``keys`` maps case_id -> key dict. Also creates ``runs/`` and
+    ``experiments/``.
+    """
+    root = Path(root)
+    assert_not_real(root)
+    (root / "keys").mkdir(parents=True, exist_ok=True)
+    (root / "runs").mkdir(exist_ok=True)
+    (root / "experiments").mkdir(exist_ok=True)
+    for case_id, key in keys.items():
+        (root / "keys" / ("%s.yaml" % case_id)).write_text(dumps(key), encoding="utf-8")
+        if notes:
+            (root / "keys" / ("%s.md" % case_id)).write_text(
+                "# %s notes\n\nPlaceholder trap notes for a synthetic case.\n" % case_id,
+                encoding="utf-8",
+            )
+    return root
+
+
+class World:
+    """A complete throwaway rig world under ``tmp``. See :func:`make_world`."""
+
+    def __init__(self, tmp, cases):
+        tmp = Path(tmp)
+        self.tmp = tmp
+        self.home = tmp / "home"
+        self.private = tmp / "private"
+        self.cases_repo = tmp / "cases-repo"
+        self.export_root = tmp / "export"
+        self.claude_home = tmp / "claude-home"
+        for p in (self.home, self.export_root, self.claude_home / "projects"):
+            p.mkdir(parents=True, exist_ok=True)
+        self.cases = {c.case_id: c for c in cases}
+        self.env = base_env(self.home)
+        self.env.update({
+            paths.PRIVATE: str(self.private),
+            paths.CASES: str(self.cases_repo),
+            paths.CASES_REF: "main",
+            paths.EXPORT_ROOT: str(self.export_root),
+            paths.CLAUDE_HOME: str(self.claude_home),
+        })
+        for name in paths.PATH_VARS:
+            assert_not_real(self.env[name])
+        assert_not_real(self.home)
+        self.cases_sha = make_case_repo(self.cases_repo, cases, env=self.env)
+        self.trees = {cid: case_tree(self.cases_repo, cid, env=self.env) for cid in self.cases}
+        make_private(self.private, {cid: c.key(self.trees[cid]) for cid, c in self.cases.items()})
+
+    def rig(self, *args, **kw):
+        return run_rig(args, self.env, **kw)
+
+    def report(self, *args, **kw):
+        return run_report(args, self.env, **kw)
+
+
+def make_world(tmp, cases=None):
+    """Build a :class:`World` in ``tmp``; default cases are C01 and C02."""
+    if cases is None:
+        cases = [SyntheticCase("C01"), SyntheticCase("C02")]
+    return World(tmp, cases)
+
+
+# -- fixtures ----------------------------------------------------------------
+
+def read_jsonl(path, export=None):
+    """Parse a JSON-lines fixture, substituting ``{EXPORT}`` if given."""
+    text = Path(path).read_text(encoding="utf-8")
+    if export is not None:
+        text = text.replace(EXPORT_PLACEHOLDER, str(export))
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def copy_tree(src, dst):
+    shutil.copytree(str(src), str(dst))
+    return Path(dst)

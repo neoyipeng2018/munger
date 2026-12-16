@@ -1,0 +1,169 @@
+"""The rig's roots and the paths derived from them. The only place they live.
+
+Every root can be overridden by an environment variable, read at call time
+(never cached at import), so tests can point the rig at temp directories:
+
+==================== ===================== =====================================
+Variable             Default               What it is
+==================== ===================== =====================================
+MUNGER_PRIVATE       ~/munger-private      keys, run records, private experiment
+                                           twins, ledger
+MUNGER_CASES         ~/munger-cases        working copy of the private case repo
+                                           (holds ``cases/``)
+MUNGER_CASES_REF     main                  pinned git ref cases are read from
+MUNGER_EXPORT_ROOT   /private/tmp/mr       parent of per-run exports
+MUNGER_CLAUDE_HOME   ~/.claude             where Claude Code persists sessions
+                                           (``projects/<slug>/``)
+==================== ===================== =====================================
+
+Value handling: an unset, empty or all-whitespace variable means "use the
+default". Surrounding whitespace is stripped. For the four path roots, a
+leading ``~`` is expanded (with ``$HOME``) and a relative path is made
+absolute against the current directory; symlinks are *not* resolved, so
+``/private/tmp/mr`` stays as written. ``MUNGER_CASES_REF`` is passed to git
+as is. Every function takes an optional ``env`` mapping (default: the process
+environment); an explicit ``env`` without ``HOME`` raises ``ValueError`` when
+``HOME`` is needed, rather than falling back to the real home directory.
+
+``forbidden_harness_strings(env)`` gives the root-related strings #25's static
+harness check refuses, so the exporter never spells them itself.
+
+No other module may spell these defaults or call ``expanduser``; a test
+enforces that.
+"""
+
+import os
+from pathlib import Path
+
+PRIVATE = "MUNGER_PRIVATE"
+CASES = "MUNGER_CASES"
+CASES_REF = "MUNGER_CASES_REF"
+EXPORT_ROOT = "MUNGER_EXPORT_ROOT"
+CLAUDE_HOME = "MUNGER_CLAUDE_HOME"
+
+DEFAULTS = {
+    PRIVATE: "~/munger-private",
+    CASES: "~/munger-cases",
+    CASES_REF: "main",
+    EXPORT_ROOT: "/private/tmp/mr",
+    CLAUDE_HOME: "~/.claude",
+}
+
+PATH_VARS = (PRIVATE, CASES, EXPORT_ROOT, CLAUDE_HOME)
+
+
+def _raw(name, env):
+    env = os.environ if env is None else env
+    value = (env.get(name) or "").strip()
+    return value or DEFAULTS[name]
+
+
+def _home(env):
+    """``$HOME`` from ``env``. An explicit ``env`` without it is an error (never
+    the real home); only the process environment may fall back."""
+    if env is None:
+        return (os.environ.get("HOME") or "").strip() or os.path.expanduser("~")
+    home = (env.get("HOME") or "").strip()
+    if not home:
+        raise ValueError("env has no HOME; set HOME explicitly (refusing to fall back to the real home)")
+    return home
+
+
+def _path(name, env):
+    raw = _raw(name, env)
+    if raw == "~" or raw.startswith("~/"):
+        raw = _home(env) + raw[1:]
+    return Path(os.path.abspath(raw))
+
+
+# -- roots -------------------------------------------------------------------
+
+def private_root(env=None):
+    return _path(PRIVATE, env)
+
+
+def cases_repo(env=None):
+    return _path(CASES, env)
+
+
+def cases_ref(env=None):
+    return _raw(CASES_REF, env)
+
+
+def export_root(env=None):
+    return _path(EXPORT_ROOT, env)
+
+
+def claude_home(env=None):
+    return _path(CLAUDE_HOME, env)
+
+
+def roots(env=None):
+    """All five resolved values, keyed by variable name (paths as strings)."""
+    return {
+        PRIVATE: str(private_root(env)),
+        CASES: str(cases_repo(env)),
+        CASES_REF: cases_ref(env),
+        EXPORT_ROOT: str(export_root(env)),
+        CLAUDE_HOME: str(claude_home(env)),
+    }
+
+
+def forbidden_harness_strings(env=None):
+    """Strings no exported harness file may contain (#25's static check).
+
+    Hooks run outside the sandbox, so a harness that names the private root
+    or the home directory could reach them. Kept here so the exporter never
+    spells a root itself: the literal ``munger-private``, ``$HOME``, ``~/``,
+    the absolute home path and the resolved private root. Answer-key strings
+    come from the key loader; the repo path from the exporter.
+    """
+    home = os.path.abspath(_home(env))
+    out = []
+    for s in ("munger-private", "$HOME", "~/", home, str(private_root(env))):
+        if s not in out:
+            out.append(s)
+    return out
+
+
+# -- derived paths (layout from spec #20) -------------------------------------
+
+def keys_dir(env=None):
+    return private_root(env) / "keys"
+
+
+def key_file(case_id, env=None):
+    return keys_dir(env) / ("%s.yaml" % case_id)
+
+
+def key_notes_file(case_id, env=None):
+    return keys_dir(env) / ("%s.md" % case_id)
+
+
+def runs_dir(env=None):
+    return private_root(env) / "runs"
+
+
+def runs_index(env=None):
+    return runs_dir(env) / "index.jsonl"
+
+
+def run_dir(run_id, env=None):
+    return runs_dir(env) / run_id
+
+
+def private_experiments_dir(env=None):
+    return private_root(env) / "experiments"
+
+
+def ledger_file(env=None):
+    return private_root(env) / "ledger.json"
+
+
+def cases_dir(env=None):
+    """``cases/`` inside the case repo working copy (read via git at the ref)."""
+    return cases_repo(env) / "cases"
+
+
+def claude_projects_dir(env=None):
+    return claude_home(env) / "projects"

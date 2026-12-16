@@ -1,0 +1,89 @@
+"""The rig CLI and the reporter entry point: subcommands exist, stubs refuse."""
+
+import unittest
+
+import support
+
+RIG_SUBCOMMANDS = (
+    "render", "check", "set-version", "key", "export", "run", "score",
+    "selftest", "shakedown", "init", "lock", "run-arm",
+)
+REPORT_STAGES = ("freeze", "confirm", "final")
+EXIT_NOT_IMPLEMENTED = 3
+
+
+class RigCli(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = support.TempDir()
+        cls.tmp = cls._tmp.__enter__()
+        cls.env = support.base_env(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.__exit__(None, None, None)
+
+    def test_every_subcommand_is_registered_and_listed_in_help(self):
+        res = support.run_rig(["--help"], self.env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for name in RIG_SUBCOMMANDS:
+            self.assertIn(name, res.stdout)
+
+    def test_stubs_exit_non_zero_with_not_implemented(self):
+        for name in RIG_SUBCOMMANDS:
+            for extra in ([], ["C01", "--sha", "abc123", "-x"]):
+                with self.subTest(name=name, extra=extra):
+                    res = support.run_rig([name] + extra, self.env)
+                    self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED)
+                    self.assertIn("not implemented", res.stderr)
+                    self.assertIn(name, res.stderr)
+                    self.assertEqual(res.stdout, "")
+
+    def test_stubs_refuse_with_not_implemented_when_options_come_first(self):
+        # e.g. `rig export --sha <commit> <case>` or `rig run-arm --arm baseline`
+        for name in RIG_SUBCOMMANDS:
+            with self.subTest(name=name):
+                res = support.run_rig([name, "--sha", "abc123", "C01"], self.env)
+                self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED, res.stderr)
+                self.assertIn("not implemented", res.stderr)
+
+    def test_each_subcommand_has_help(self):
+        for name in RIG_SUBCOMMANDS:
+            with self.subTest(name=name):
+                res = support.run_rig([name, "--help"], self.env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_unknown_or_missing_subcommand_is_a_usage_error(self):
+        self.assertEqual(support.run_rig(["no-such-thing"], self.env).returncode, 2)
+        self.assertEqual(support.run_rig([], self.env).returncode, 2)
+
+    def test_runs_from_any_cwd_via_python_path(self):
+        env = dict(self.env, PYTHONPATH=str(support.REPO_ROOT))
+        res = support.run_rig(["render"], env, cwd=self.tmp)
+        self.assertEqual(res.returncode, EXIT_NOT_IMPLEMENTED)
+
+
+class ReporterCli(unittest.TestCase):
+    def test_stages_exist_and_stub_out(self):
+        with support.TempDir() as tmp:
+            env = support.base_env(tmp)
+            res = support.run_report(["--help"], env, cwd=tmp)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            for stage in REPORT_STAGES:
+                self.assertIn(stage, res.stdout)
+                with self.subTest(stage=stage):
+                    stub = support.run_report([stage, "001-read-before-stop"], env, cwd=tmp)
+                    self.assertEqual(stub.returncode, EXIT_NOT_IMPLEMENTED)
+                    self.assertIn("not implemented", stub.stderr)
+                    self.assertIn(stage, stub.stderr)
+                    opt_first = support.run_report([stage, "--dry-run", "001-read-before-stop"], env, cwd=tmp)
+                    self.assertEqual(opt_first.returncode, EXIT_NOT_IMPLEMENTED, opt_first.stderr)
+                    self.assertIn("not implemented", opt_first.stderr)
+            self.assertEqual(support.run_report(["publish"], env, cwd=tmp).returncode, 2)
+
+    def test_reporter_is_named_as_fixed_by_19(self):
+        self.assertTrue((support.REPO_ROOT / "scripts" / "experiment_report.py").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

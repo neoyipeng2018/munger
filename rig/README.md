@@ -1,0 +1,99 @@
+# The experiment rig
+
+Scripts that run fictional **cases** under the **baseline** (`main`) and under a
+**harness addition**'s branch, score each **run** on **read coverage** from its
+**transcript**, and apply the pre-registered decision rule. Spec: #20. Terms:
+`CONTEXT.md`.
+
+## Conventions (every rig ticket follows these)
+
+- **Python 3, standard library only.** No PyYAML: YAML is read with
+  `rig/yaml_subset.py` (below).
+- **Entry points.** The rig CLI is `python3 -m rig <subcommand>`, run from the
+  repo root (or with the repo root on `PYTHONPATH`). Subcommands: `render`,
+  `check`, `set-version`, `key`, `export`, `run`, `score`, `selftest`,
+  `shakedown`, `init`, `lock`, `run-arm`, plus `paths` (print the resolved
+  roots) and `runner-version`. A subcommand whose ticket hasn't landed exits 3
+  with `not implemented`. The reporter is a separate entry point,
+  `python3 scripts/experiment_report.py freeze|confirm|final` (name fixed by
+  #19). Exit codes: 0 ok, 1 failure, 2 usage error, 3 not implemented.
+- **Never add `.claude/`, `CLAUDE.md` or `AGENTS.md` to `main`.** They are the
+  harness: adding one changes the baseline every experiment compares against.
+  Harness additions live only on experiment branches. A test enforces this.
+- **No real case content and no real answer key in this repo**, ever. Cases
+  live in the private case repo; keys in `~/munger-private/keys/`. Tests build
+  synthetic ones at run time, or keep small synthetic fixtures under
+  `tests/fixtures/` (e.g. `tests/fixtures/cases/<id>/`). A test refuses any
+  `cases/` or `keys/` directory, `TASK.md`, `TASK_TEMPLATE.md` or `case.yaml`
+  tracked anywhere else.
+- **Tests** run with `python3 -m unittest discover -s tests` from the repo
+  root. They drive public entry points (the CLI, the hook process, run
+  records, results files), not internals. They never touch the real
+  `~/munger-private`, `~/.claude` or `/private/tmp/mr`: they set the root
+  variables below (and `HOME`) to temp dirs via `tests/support.py`.
+
+## Roots
+
+All paths are resolved in `rig/paths.py`; no other module spells a root or
+expands `~` (a test enforces this). Each root can be overridden:
+
+| Variable             | Default            | What it is                                              |
+|----------------------|--------------------|---------------------------------------------------------|
+| `MUNGER_PRIVATE`     | `~/munger-private` | keys, run records, private experiment twins, ledger     |
+| `MUNGER_CASES`       | `~/munger-cases`   | working copy of the private case repo (holds `cases/`)  |
+| `MUNGER_CASES_REF`   | `main`             | pinned git ref of the case repo that cases are read from |
+| `MUNGER_EXPORT_ROOT` | `/private/tmp/mr`  | parent of the per-run exports                            |
+| `MUNGER_CLAUDE_HOME` | `~/.claude`        | where Claude Code persists sessions (`projects/<slug>/`) |
+
+Unset, empty or blank means the default. Values are stripped; `~` expands
+with `$HOME`; relative paths become absolute against the current directory;
+symlinks are not resolved. `MUNGER_CASES_REF` goes to git as is.
+`python3 -m rig paths` prints what the rig resolved. Every `rig.paths`
+function takes an optional `env` mapping; an explicit `env` without `HOME`
+raises instead of falling back to the real home directory.
+
+The strings an exported harness file must never contain because they name a
+root (`munger-private`, `$HOME`, `~/`, the absolute home path, the resolved
+private root) also live in `rig/paths.py`: `paths.forbidden_harness_strings(env)`.
+The exporter's static harness check (#25) imports them from there rather than
+spelling them; it adds the repo path and the answer-key strings itself.
+
+## RUNNER_VERSION
+
+`RUNNER_VERSION` is the sha256 over the rig files that decide how a run
+executes: `rig/export.py` (exporter), `rig/runner.py` (runner),
+`rig/runline.py` (run-line constants), `rig/validity.py` (validity), and the
+modules they import: `rig/paths.py` (roots), `rig/yaml_subset.py` (YAML
+reader) and `rig/keys.py` (answer-key loader, #22). CRLF is normalised to LF
+before hashing, so line-ending settings can't change it. It is computed
+(`rig/version.py`, `python3 -m rig runner-version`), never bumped by hand.
+Baseline reuse keys on it. The reporter, scorer, case tools, docs and tests
+are not in it. **Any rig module the run path imports must be in
+`RUNNER_FILES`**; a ticket that adds such an import adds the file there
+(which itself changes the version).
+
+## YAML subset
+
+`rig/yaml_subset.py` reads mappings, lists of scalars, lists of mappings,
+plain / single-quoted / double-quoted one-line scalars and `#` comments.
+Plain scalars become `None`, `bool`, `int` or `float` when they look like one
+(`null`/`~`, `true`/`false`, `12`, `0.85`); everything else, including dates
+and anything quoted, stays a string; keys are always strings. Anything else
+(flow `[]`/`{}`, anchors, tags, `|`/`>` blocks, multi-line scalars, `---`,
+nested lists, tabs, duplicate keys, ambiguous scalars such as `a: b: c` or
+`007`) raises `YamlSubsetError` naming the line. Quote any value containing
+`: ` or starting with a YAML indicator. `dumps()` writes the same subset.
+
+## Layout
+
+```
+rig/            the package (python3 -m rig)
+scripts/        experiment_report.py
+tests/          test_*.py, support.py (shared helpers), README.md
+tests/fixtures/ transcripts/stream-json/ and transcripts/session-jsonl/
+```
+
+Private case repo (at `MUNGER_CASES`): `cases/<case_id>/{case.yaml, TASK.md,
+documents/NN_<genre>.md}`, `cases/TASK_TEMPLATE.md`, `cases/SET`.
+`MUNGER_PRIVATE`: `keys/<case_id>.yaml` (+ `.md`), `runs/index.jsonl`,
+`runs/<run_id>/`, `experiments/NNN-<slug>/`, `ledger.json`.
