@@ -38,7 +38,7 @@ class RunnerVersion(unittest.TestCase):
         self.assertEqual(
             sorted(RUNNER_FILES),
             ["rig/caseset.py", "rig/collect.py", "rig/export.py", "rig/keys.py", "rig/paths.py", "rig/runline.py", "rig/runner.py",
-             "rig/validity.py", "rig/yaml_subset.py"],
+             "rig/validity.py", "rig/verdict.py", "rig/yaml_subset.py"],
         )
 
     def test_line_endings_do_not_change_it(self):

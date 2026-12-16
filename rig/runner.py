@@ -28,11 +28,16 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
 
 Then it runs the run line (``rig/runline.py``) with cwd = the export, stdin
 = ``/dev/null``, stdout to ``transcript.jsonl`` and stderr to ``stderr.log``,
-in its own process group. A run still going after ``timeout`` seconds (a
-stall) is killed, group and all. Whatever happened, ``rig/collect.py`` then
-collects the run (answer, export manifest, session, addition log), purges
-the run's project with ``claude purge``, deletes the export, fills
-``record.json`` (schema 1, #27) and appends a line to ``runs/index.jsonl``.
+in its own process group. A run still going after ``timeout`` seconds, or
+whose transcript has not grown for ``STALL_MINUTES`` (a stall: no stream
+event, #29), is killed, group and all. Whatever happened, the export's
+state is read (``export.export_state``, for the integrity checks), then
+``rig/collect.py`` collects the run (answer, export manifest, session,
+addition log), purges the run's project with ``claude purge``, deletes the
+export, fills ``record.json`` (schema 1, #27) and appends a line to
+``runs/index.jsonl``. Last, ``rig/validity.py`` classifies the run (#29):
+its ``validity`` and ``disposition`` go into ``record.json`` and a second
+index line for the run.
 
 RUNNER_VERSION is read with ``rig/version.py``, the one run-path import not
 in ``RUNNER_FILES``: it is what hashes them.
@@ -55,10 +60,15 @@ import time
 import uuid
 from pathlib import Path
 
-from rig import caseset, collect, export, paths, runline, version
+from rig import caseset, collect, export, paths, runline, validity, version
 
 RECORD_SCHEMA = 1  # #27's core record
 RUN_TIMEOUT_SECONDS = 3600
+# A run with no stream event (no transcript growth) for this long is killed and
+# classed infra_failed (#29, story 52). ``run(stall_seconds=)`` overrides it (tests).
+STALL_MINUTES = 10
+STALL_SECONDS = STALL_MINUTES * 60
+POLL_SECONDS = 1.0
 KILL_GRACE_SECONDS = 5
 # Names Claude Code would load from a parent folder of its cwd.
 PARENT_HARNESS = ("CLAUDE.md", "CLAUDE.local.md", ".claude")
@@ -71,6 +81,9 @@ RunResult = collections.namedtuple("RunResult", [
     "exit_code",  # int or None (killed)
     "timed_out",  # bool
     "errors",     # [str]: collection failures (rig/collect.py), empty if none
+    "stalled",    # bool: killed after STALL_MINUTES with no stream event (#29)
+    "disposition",  # "valid", "unclean", "infra_failed" (rig/validity.py), or None
+    "failed_checks",  # [str]: the validity checks that failed
 ])
 
 
@@ -209,6 +222,40 @@ def _kill_group(proc):
             continue
 
 
+def _wait(proc, transcript, timeout, stall_seconds):
+    """Wait for ``proc``; returns None once it exits, ``"timeout"`` after
+    ``timeout`` seconds, or ``"stall"`` once ``transcript`` (its stdout) has
+    not grown for ``stall_seconds``: no stream event (#29)."""
+    start = last = time.monotonic()
+    size = 0
+    poll = min(POLL_SECONDS, stall_seconds / 4.0, timeout / 4.0)
+    while True:
+        try:
+            proc.wait(poll)
+            return None
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.monotonic()
+        try:
+            current = os.stat(str(transcript)).st_size
+        except OSError:
+            current = size
+        if current != size:
+            size, last = current, now
+        if now - start >= timeout:
+            return "timeout"
+        if now - last >= stall_seconds:
+            return "stall"
+
+
+def _export_state(result):
+    """The export as the run left it, read before collection touches it (#29)."""
+    try:
+        return export.export_state(result.path)
+    except Exception:  # the integrity checks then fail: never assumed clean
+        return None
+
+
 def _pre_run_fields(result, repo, env):
     """Record fields fixed before ``claude`` runs (#27): the case tree hash and
     case-set version at the export's one case commit, the harness hash and
@@ -238,22 +285,28 @@ def _pre_run_fields(result, repo, env):
 
 
 def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, *, commit=None,
-        experiment=None, arm=None, run_number=None):
+        experiment=None, arm=None, run_number=None, stall_seconds=STALL_SECONDS):
     """Export ``case_id`` with the harness of ``branch`` (a local branch) or of
     ``commit`` (keyword-only, a full commit SHA) and run ``claude`` on it,
     then collect the run and clean up (rig/collect.py). Exactly one of
     ``branch`` and ``commit`` must be given. ``experiment``, ``arm`` and
     ``run_number`` are recorded as given (``None`` for a plain run).
+    ``stall_seconds``: kill the run once its transcript has not grown for
+    this long (default ``STALL_MINUTES``; tests pass a second or two).
 
     Returns a :class:`RunResult` once ``claude`` has exited or been killed
-    and the run is collected; ``errors`` lists collection failures (empty if
-    none). Raises :class:`RunError` (or ``export.ExportError``) if the run
+    and the run is collected and classified; ``errors`` lists collection
+    failures (empty if none), ``disposition`` and ``failed_checks`` the
+    validity classifier's verdict on the run (rig/validity.py). Raises :class:`RunError` (or ``export.ExportError``) if the run
     was refused, in which case nothing was invoked and no run directory
     exists.
     """
     if (branch is None) == (commit is None):
         raise RunError("give exactly one of a branch and a commit, got branch=%r commit=%r"
                        % (branch, commit))
+    for name, value in (("timeout", timeout), ("stall_seconds", stall_seconds)):
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not value > 0:
+            raise RunError("%s must be a positive number of seconds, got %r" % (name, value))
     parent_env = dict(os.environ if env is None else env)
     try:
         caseset.check_case_id(case_id)
@@ -318,6 +371,8 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "wall_seconds": None,
         "exit_code": None,
         "timed_out": False,
+        "stall_seconds": stall_seconds,
+        "stalled": False,
         "error": None,
         "collection": None,
         "collected_at": None,
@@ -329,7 +384,8 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         "activity": None,
         "lock_hashes": None,
     }
-    timed_out = False
+    timed_out = stalled = False
+    export_state = None
     start = time.monotonic()
     proc = None
     start_error = None
@@ -357,10 +413,11 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
                 start_error = "cannot start %s: %s" % (claude, exc)
             if proc is not None:
                 try:
-                    proc.wait(timeout)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    _kill_group(proc)
+                    ended = _wait(proc, paths.run_transcript_file(run_dir), timeout,
+                                  stall_seconds)
+                    if ended is not None:
+                        timed_out, stalled = ended == "timeout", ended == "stall"
+                        _kill_group(proc)
                 except BaseException:
                     _kill_group(proc)
                     raise
@@ -376,22 +433,50 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         record.update({
             "ended_at": _utc(),
             "wall_seconds": round(time.monotonic() - start, 3),
-            "exit_code": None if (timed_out or proc is None) else proc.returncode,
+            "exit_code": None if (timed_out or stalled or proc is None) else proc.returncode,
             "timed_out": timed_out,
+            "stalled": stalled,
             "error": start_error or failure,
         })
+        # The export as the run left it, for the integrity checks (#29), read
+        # before collection changes anything or deletes it.
+        export_state = _export_state(result)
         # Collect and clean up whatever happened, even on an interrupt.
         record["collection"] = collect.collect(result, run_dir, session_id, claude, run_env, env)
         record.update(collect.core_fields(run_dir))
         record["collected_at"] = _utc()
-        try:
-            _write_record(run_dir, record)
-        except Exception as exc:
-            record["collection"]["errors"].append("record: cannot write record.json: %s: %s"
-                                                  % (type(exc).__name__, exc))
+        _save_record(run_dir, record)
         # Always, so the run directory stays findable even without its record.
+        # Its disposition is still null; the classified line follows.
         collect.append_index(record, env)
+        _classify(record, run_dir, export_state, env)
     if start_error:
         raise RunError("%s (run directory %s)" % (start_error, run_dir))
+    v = record["validity"]
     return RunResult(run_id, run_dir, result, session_id, record["exit_code"], timed_out,
-                     list(record["collection"]["errors"]))
+                     list(record["collection"]["errors"]), stalled, record["disposition"],
+                     validity.failed_checks(v) if v else [])
+
+
+def _save_record(run_dir, record):
+    try:
+        _write_record(run_dir, record)
+    except Exception as exc:
+        record["collection"]["errors"].append("record: cannot write record.json: %s: %s"
+                                              % (type(exc).__name__, exc))
+
+
+def _classify(record, run_dir, export_state, env):
+    """Decide the run's disposition (rig/validity.py, #29), write it into
+    ``record.json`` and append the run's second ``runs/index.jsonl`` line.
+    A classifier failure is a collection error: the disposition stays null
+    and no second line is appended."""
+    try:
+        record["validity"], record["disposition"] = validity.classify(
+            record, run_dir, export_state, env)
+    except Exception as exc:
+        record["collection"]["errors"].append("validity: %s: %s" % (type(exc).__name__, exc))
+        _save_record(run_dir, record)
+        return
+    _save_record(run_dir, record)
+    collect.append_index(record, env)
