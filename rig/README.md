@@ -936,7 +936,9 @@ nothing.
   self-test gate bypassed; then the whole freeze is **recomputed** from the
   baseline runs and every parameter must equal the file's (the listed runs
   are exactly the baseline's valid runs, the frozen n is what the power
-  re-check gives), the baseline is below the ceiling and the case set is
+  re-check gives), the file is byte for byte the text the reporter renders
+  from them (prose included), the private `stable-read.json` is the list
+  its hash names, the baseline is below the ceiling and the case set is
   big enough; and the treatment pin is a commit on the experiment branch,
   an ancestor of FREEZE.md's commit, not `main`'s harness, with the harness
   hash given. It holds the rig's run lock meanwhile, so no run is in flight
@@ -1290,7 +1292,8 @@ written); 2 usage. Details in the module docstring.
   experiment's PREREG and #42 matched its reuse key) under another PREREG or
   harness commit; an answer key for another case tree; a leak.
 - **Ceiling.** Case score = mean of its runs' read coverage; the baseline
-  mean = mean of the case scores. Above `rule.CEILING` (85%): outcome
+  mean = mean of the case scores. Above `rule.CEILING` (85%; exactly 85%,
+  within 1e-9 of float rounding, is not above): outcome
   **Stopped at ceiling**, written to `RESULT.md`'s generated `outcome`
   section and `results.public.json` (`stage: freeze`, `outcome`,
   `stopped_at_ceiling`, `mean_read_coverage`, `ceiling`, `n`,

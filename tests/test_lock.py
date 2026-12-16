@@ -45,13 +45,16 @@ class LockWorld(unittest.TestCase):
     """A rig world plus a public repo (``main``) with a bare ``origin``."""
 
     CASES = None  # the world's synthetic cases (make_world's default if None)
+    REPORTS = {}  # case ID -> its number of reports (default: SyntheticCase's 3)
 
     def setUp(self):
         self._tmp = support.TempDir()
         self.tmp = self._tmp.__enter__()
         self.addCleanup(self._tmp.__exit__, None, None, None)
         self.world = support.make_world(
-            self.tmp, None if self.CASES is None else [support.SyntheticCase(c) for c in self.CASES])
+            self.tmp, None if self.CASES is None else
+            [support.SyntheticCase(c, **({"n_reports": self.REPORTS[c]} if c in self.REPORTS
+                                         else {})) for c in self.CASES])
         self.env = self.world.env
         self.env["PYTHONPATH"] = str(support.REPO_ROOT)
         self.record = self.tmp / "fake-claude.jsonl"

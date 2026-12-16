@@ -150,6 +150,28 @@ class Ceiling(FreezeWorld):
         self.assertFalse(paths.private_results_file(EXP, self.env).exists())
 
 
+class AtTheCeiling(FreezeWorld):
+    # C01 and C02 have 5 reports. C01 reads 4/5 in both runs (case 0.8), C02
+    # 5/5 and 4/5 (case 0.9): the mean is exactly 85%, which is not *above*
+    # the ceiling, although 0.8 and 0.9 average to 0.8500000000000001 in
+    # floating point. sigma2 = 0.02 / 2 = 0.01, so n = ceil(4.704561 x 2) = 10
+    # > the 7 cases in SET: a shortfall, not Stopped at ceiling.
+    REPORTS = {"C01": 5, "C02": 5}
+    SPEC = {"C01": [[1, 2, 3, 4]], "C02": [[1, 2, 3, 4, 5], [1, 2, 3, 4]]}
+
+    def test_exactly_the_ceiling_is_not_stopped(self):
+        self.baseline(self.SPEC)
+        res = self.freeze_report()
+        self.assertNotIn("Stopped at ceiling", res.stdout + res.stderr)
+        self.assertFalse((self.repo / RESULT).exists(), "no outcome at exactly 85%")
+        self.assertFalse((self.repo / RESULTS_PUBLIC).exists())
+        private = self.private_results()["freeze"]
+        self.assertIs(private["stopped_at_ceiling"], False)
+        self.assertEqual(private["power"]["n_required"], 10)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("needs 10 cases", res.stderr)
+
+
 class BelowCeiling(FreezeWorld):
     # Run scores (3 reports each): C01 1, 1; C02 2/3, 2/3; C03 0, 0; C04 1/3, 1/3.
     # Mean (1 + 2/3 + 0 + 1/3) / 4 = 50%; every case's runs agree, so sigma2 = 0
@@ -337,6 +359,32 @@ class LockChecks(FreezeWorld):
         with open(str(paths.runs_index(self.env)), "a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
         self.refused_freeze(text, "unfinished or unclassified", "r20200101T000000Z-0000beef")
+
+    def test_prose_that_differs_from_the_generated_text_is_refused(self):
+        # The ## Parameters block is untouched, but the public prose claims
+        # another frozen n: FREEZE.md must be exactly what the reporter writes.
+        text = self.frozen()
+        self.assertIn("Frozen n = **6**", text)
+        self.refused_freeze(text.replace("Frozen n = **6**", "Frozen n = **12**"),
+                            "FREEZE.md", "experiment_report.py freeze")
+
+    def test_trailing_text_is_refused(self):
+        text = self.frozen()
+        self.refused_freeze(text + "\nAdded by hand: the treatment may start early.\n",
+                            "experiment_report.py freeze")
+
+    def test_a_stable_read_file_that_does_not_match_the_hash_is_refused(self):
+        text = self.frozen()
+        path = paths.stable_read_file(EXP, self.env)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["stable_read"]["C03"] = [FILES[0]]
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        self.refused_freeze(text, "stable-read.json")
+
+    def test_a_missing_stable_read_file_is_refused(self):
+        text = self.frozen()
+        paths.stable_read_file(EXP, self.env).unlink()
+        self.refused_freeze(text, "stable-read.json")
 
     def test_a_treatment_pin_with_another_harness_is_refused(self):
         text = self.frozen()

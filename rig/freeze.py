@@ -24,8 +24,8 @@ than the run's; and a public file the leak check refuses.
 
 **Ceiling** (story 9). Read coverage per run (``score.score_run``), case
 score = mean of its runs, baseline mean = mean of the case scores. Above
-``rule.CEILING`` the outcome is **Stopped at ceiling**: the reporter writes
-it into ``RESULT.md``'s generated ``outcome`` section and
+``rule.CEILING`` (exactly 85%, within float rounding, is not above) the
+outcome is **Stopped at ceiling**: the reporter writes it into ``RESULT.md``'s generated ``outcome`` section and
 ``results.public.json``, records it privately, writes no FREEZE.md, and
 stops (exit 0). ``rig lock freeze`` refuses a FREEZE.md for such a
 baseline.
@@ -73,7 +73,9 @@ PREREG's; every listed run exists in the index, was collected, is
 ``arm: baseline`` and ``valid`` and ran under the locked PREREG; then the
 whole freeze is recomputed from the runs and every parameter except the
 treatment pin must equal it (so a hand-written FREEZE.md can't unlock the
-treatment before the baseline exists, nor pick its own n); the baseline is
+treatment before the baseline exists, nor pick its own n); the file is
+exactly the text :func:`render_freeze` gives for them (prose included); the
+private ``stable-read.json`` is the list its hash names; the baseline is
 not at the ceiling and has no shortfall; and the treatment pin is a commit
 on the experiment branch, an ancestor of FREEZE.md's commit, not ``main``'s
 harness, whose harness hash is the one given.
@@ -106,6 +108,18 @@ def _pct(x):
 
 def _sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# Read coverages are ratios such as 4/5, whose means float arithmetic can put
+# a hair above their exact value (0.8 and 0.9 average to 0.8500000000000001):
+# a mean within this of the ceiling is *at* it, not above.
+_CEILING_EPS = 1e-9
+
+
+def above_ceiling(mean):
+    """Whether a baseline mean read coverage is above ``rule.CEILING`` (story 9:
+    *above* 85%; exactly 85% goes on)."""
+    return mean > rule.CEILING + _CEILING_EPS
 
 
 def stable_min_reads(runs_per_case):
@@ -254,7 +268,7 @@ def compute(name, repo, env=None):
         "experiment": name, "prereg": prereg, "prereg_sha256": prereg_entry.get("sha256"),
         "baseline_commit": base_commit, "branch": prereg["branch"], "cases": list(runs),
         "runs_per_case": runs_per_case, "runs": runs, "case_means": case_means,
-        "mean_read_coverage": mean, "at_ceiling": mean > rule.CEILING,
+        "mean_read_coverage": mean, "at_ceiling": above_ceiling(mean),
         "baseline_run_ids": [r["run_id"] for rs in runs.values() for r in rs],
         "baseline_runs": sources,
     }
@@ -598,6 +612,26 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
         raise FreezeError("FREEZE.md does not match the freeze recomputed from the baseline "
                           "runs: %s differ (regenerate it: experiment_report.py freeze %s)"
                           % (", ".join(differ), name))
+    # The whole file, not only its block: the public prose states the same
+    # numbers, and a hand edit there would publish a freeze that isn't the one
+    # enforced.
+    if text != render_freeze(expected, result):
+        raise FreezeError("FREEZE.md is not the text the reporter generates for this freeze "
+                          "(its prose or layout was edited): regenerate it "
+                          "(experiment_report.py freeze %s)" % name)
+    # The private list FREEZE.md hashes must exist and be that list (#46 reads it).
+    stable_path = paths.stable_read_file(name, env)
+    try:
+        stable_bytes = stable_path.read_bytes()
+    except OSError as exc:
+        raise FreezeError("cannot read the private stable-read.json %s: %s (regenerate it: "
+                          "experiment_report.py freeze %s)" % (stable_path, exc, name))
+    if stable_bytes != result["stable_read_bytes"]:
+        raise FreezeError("the private stable-read.json %s is not the stable-read list "
+                          "FREEZE.md hashes (sha256 %s, expected %s): regenerate it "
+                          "(experiment_report.py freeze %s)"
+                          % (stable_path, _sha256(stable_bytes), params["stable_read_sha256"],
+                             name))
     check_treatment_pin(params, repo, result["branch"], freeze_commit, env)
     return params
 
