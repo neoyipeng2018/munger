@@ -16,6 +16,22 @@ def tracked_files():
     return [p for p in out.decode("utf-8").split("\0") if p]
 
 
+def case_or_key_files(files):
+    """Tracked paths that look like real case content or answer keys.
+
+    Synthetic fixtures under ``tests/fixtures/`` are allowed. Elsewhere, any
+    ``cases/`` or ``keys/`` directory, and any file named exactly ``TASK.md``,
+    ``TASK_TEMPLATE.md`` or ``case.yaml``, is refused.
+    """
+    bad = []
+    for f in files:
+        if f.startswith("tests/fixtures/"):
+            continue
+        if re.search(r"(^|/)(cases|keys)/", f) or f.split("/")[-1] in ("TASK.md", "TASK_TEMPLATE.md", "case.yaml"):
+            bad.append(f)
+    return bad
+
+
 class Hygiene(unittest.TestCase):
     def setUp(self):
         self.files = tracked_files()
@@ -29,9 +45,27 @@ class Hygiene(unittest.TestCase):
 
     def test_no_case_repo_or_key_files_are_committed(self):
         # Cases and keys live only in private repos; tests build synthetic ones at run time.
-        bad = [f for f in self.files
-               if re.search(r"(^|/)(cases|keys)/", f) or f.endswith(("case.yaml", "TASK.md", "TASK_TEMPLATE.md"))]
-        self.assertEqual(bad, [])
+        self.assertEqual(case_or_key_files(self.files), [])
+
+
+class CaseOrKeyRule(unittest.TestCase):
+    """The rule itself: real-looking case or key files outside tests/fixtures/."""
+
+    def test_flags_case_and_key_files_at_repo_level(self):
+        for path in ("cases/C01/documents/01_results_announcement.md", "cases/SET",
+                     "cases/TASK_TEMPLATE.md", "keys/C01.yaml", "keys/C01.md",
+                     "TASK.md", "case.yaml", "experiments/001-x/TASK.md", "rig/cases/C01/case.yaml",
+                     "scripts/keys/C01.yaml", "tests/TASK.md", "tests/cases/C01/case.yaml"):
+            with self.subTest(path=path):
+                self.assertEqual(case_or_key_files([path]), [path])
+
+    def test_allows_synthetic_fixtures_and_unrelated_names(self):
+        for path in ("tests/fixtures/cases/C01/case.yaml", "tests/fixtures/cases/C01/TASK.md",
+                     "tests/fixtures/cases/C01/documents/01_results_announcement.md",
+                     "tests/fixtures/cases/TASK_TEMPLATE.md", "tests/fixtures/render/expected_TASK.md",
+                     "tests/fixtures/keys/C01.yaml", "rig/keys.py", "rig/case_tools.py", "CONTEXT.md"):
+            with self.subTest(path=path):
+                self.assertEqual(case_or_key_files([path]), [])
 
 
 class Readme(unittest.TestCase):

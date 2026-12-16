@@ -22,7 +22,10 @@ Scripts that run fictional **cases** under the **baseline** (`main`) and under a
   Harness additions live only on experiment branches. A test enforces this.
 - **No real case content and no real answer key in this repo**, ever. Cases
   live in the private case repo; keys in `~/munger-private/keys/`. Tests build
-  synthetic ones at run time.
+  synthetic ones at run time, or keep small synthetic fixtures under
+  `tests/fixtures/` (e.g. `tests/fixtures/cases/<id>/`). A test refuses any
+  `cases/` or `keys/` directory, `TASK.md`, `TASK_TEMPLATE.md` or `case.yaml`
+  tracked anywhere else.
 - **Tests** run with `python3 -m unittest discover -s tests` from the repo
   root. They drive public entry points (the CLI, the hook process, run
   records, results files), not internals. They never touch the real
