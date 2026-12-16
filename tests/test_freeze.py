@@ -285,6 +285,25 @@ class Refusals(FreezeWorld):
         self.assertIn("self-test gate bypassed", res.stderr)
         self.assert_no_outputs()
 
+    def test_a_reset_that_retired_a_valid_run_is_refused(self):
+        # rig run-arm --reset-slot only retires a given-up chain. A line added
+        # to slot-resets.jsonl by hand that retires a valid run would let its
+        # slot be re-run until a more convenient run came up (cherry-picking).
+        self.baseline(BelowCeiling.SPEC)
+        victim = self.baseline_ids()[0]
+        path = paths.slot_resets_file(EXP, self.env)
+        with open(str(path), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "2026-01-01T00:00:00Z", "experiment": EXP,
+                                 "arm": "baseline", "case_id": "C01", "run_number": 1,
+                                 "retired_run_ids": [victim], "reason": "did not like it"})
+                     + "\n")
+        self.ok_arm("baseline")  # re-fills C01 run 1
+        res = self.freeze_report()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn(victim, res.stderr)
+        self.assertIn("valid", res.stderr)
+        self.assert_no_outputs()
+
     def test_an_incomplete_baseline_is_refused(self):
         self.experiment(cases=2, runs=2)
         res = self.freeze_report()

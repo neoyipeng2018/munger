@@ -15,7 +15,9 @@ runs, so no baseline run is in flight); a baseline slot without a valid run;
 a baseline run of the experiment that is unfinished or unclassified
 (``disposition`` null and not replaced); **any baseline run of the
 experiment made with the self-test gate bypassed** (``selftest_bypassed``:
-the rig's own tests only); a used run whose index line or ``record.json``
+the rig's own tests only); a valid run retired by a slot reset
+(``slot-resets.jsonl`` may only retire a given-up chain); a used run whose
+index line or ``record.json``
 says it was not collected, not ``valid``, not ``arm: baseline``, of
 another case or case-set version, or (for the arm's own runs, not reused
 ones) under another PREREG (``lock_hashes.prereg_sha256``) or on another
@@ -186,6 +188,14 @@ def compute(name, repo, env=None):
     except index.IndexFileError as exc:
         raise FreezeError(str(exc))
     retired = arm.retired_run_ids(name, "baseline", env)
+    # --reset-slot retires only a given-up chain (no valid run); a retired
+    # valid run would let its slot be re-run until a convenient run came up.
+    retired_valid = sorted(r for r in retired if (latest.get(r) or {}).get("disposition")
+                           == "valid")
+    if retired_valid:
+        raise FreezeError("baseline run(s) %s are valid yet retired in %s: a slot reset may "
+                          "only retire a given-up slot's discarded attempts"
+                          % (", ".join(retired_valid), paths.slot_resets_file(name, env)))
     mine = [l for l in latest.values()
             if l.get("experiment") == name and l.get("arm") == "baseline"
             and not l.get("selftest_probe")]
