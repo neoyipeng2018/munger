@@ -126,9 +126,6 @@ def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
     """The PREREG.md text. Rule values are read from the constants at call time."""
     pending = rule.PENDING_MARK
     stable_runs = int(math.ceil(rule.STABLE_READ * runs - 1e-9))
-    csv = ("`%s`" % case_set_version if case_set_version else
-           "%s (#23): the `rig set-version` hash of `cases/SET` (IDs and their tree "
-           "hashes); fill in before `rig lock`." % pending)
     parameters = yaml_subset.dumps({
         "experiment": name, "branch": branch, "baseline": BASELINE_BRANCH,
         "metric": metric, "direction": direction, "cases": cases, "runs_per_case": runs,
@@ -174,7 +171,7 @@ Reported for both arms; none has a vote in the outcome.
 ## Design
 
 - n: {cases} cases × {runs} runs per case per arm (baseline on `{baseline}`, treatment on `{branch}`), paired by case. n may grow only at the power re-check, before any treatment run, and is then frozen in FREEZE.md.
-- Case-set version: {csv}
+- Case-set version: `case_set_version` in ## {parameters_title} above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
 
 ## Run line
 
@@ -217,6 +214,7 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
 - The baseline always completes before any treatment run.
 - Within an arm, run k of every case finishes before run k+1 starts.
 - Regression confirmation runs alternate arms.
+- The rig executes up to {parallel} runs in parallel, keeping the order above.
 - Runs judged unclean or infra-failed are discarded and re-run automatically; each discard is logged with its reason and the replacing run's ID.
 - Runs that hit max-turns, runs with no verdict and runs where the addition itself failed are scored as they stand.
 - Baseline runs are reused only when the harness hash, runner version, per-case tree hash, model, effort and Claude Code version all match, and both arms share one case-set version.
@@ -225,14 +223,14 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
         name=name, branch=branch, baseline=BASELINE_BRANCH, pending=pending,
         parameters_title=PARAMETERS, parameters=parameters,
         hypothesis=hypothesis.strip(), metric=metric, direction=direction,
-        floor=floor, diagnostics=diagnostics, cases=cases, runs=runs, csv=csv,
+        floor=floor, diagnostics=diagnostics, cases=cases, runs=runs,
         outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES),
         ceiling=_pct(rule.CEILING), power="%g" % rule.POWER, lift=lift,
         alpha="%g" % rule.ALPHA, stable=_pct(rule.STABLE_READ), stable_runs=stable_runs,
         flag=rule.FLAG_MAX_READS, confirm=rule.CONFIRM_RUNS, fisher="%g" % rule.FISHER_ALPHA,
         z_alpha="%.3f" % stats.Z_ALPHA, z_beta="%.3f" % stats.Z_BETA,
         delta="%.2f" % stats.TARGET_LIFT, omega="%.2f" % stats.ASSUMED_OMEGA,
-        min_cases=stats.MIN_CASES, level=_pct(rule.INTERVAL_LEVEL),
+        min_cases=stats.MIN_CASES, parallel=rule.MAX_PARALLEL_RUNS, level=_pct(rule.INTERVAL_LEVEL),
     )
 
 
@@ -377,8 +375,7 @@ def configure(parser):
                         help="the hypothesis, as stated in the experiment's ticket")
     parser.add_argument("--cases", type=_positive(stats.MIN_CASES, "--cases"),
                         default=None, help="cases (default %d)" % rule.N_CASES)
-    # The power re-check needs at least two runs per case.
-    parser.add_argument("--runs", type=_positive(2, "--runs"), default=None,
+    parser.add_argument("--runs", type=_positive(rule.MIN_RUNS_PER_CASE, "--runs"), default=None,
                         help="runs per case per arm (default %d)" % rule.RUNS_PER_CASE)
     parser.add_argument("--case-set-version", default=None, type=_case_set_version,
                         help="case-set version (rig set-version); left %s if omitted" % rule.PENDING_MARK)

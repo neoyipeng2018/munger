@@ -294,7 +294,9 @@ class PreregContents(Base):
         self.assertIn("%d cases × %d runs" % (rule.N_CASES, rule.RUNS_PER_CASE), s)
         self.assertIn("10 cases × 5 runs", s)
         self.assertIn("Case-set version:", s)
-        self.assertIn(rule.PENDING_MARK, s)  # not given: pending #23
+        self.assertIn("## Parameters", s)  # refers to the single copy
+        self.assertNotIn(rule.PENDING_MARK, s)  # the value lives only in ## Parameters
+        self.assertIn("case_set_version: %s" % rule.PENDING_MARK, self.section("Parameters"))
 
     def test_run_line_is_a_marked_placeholder_for_26(self):
         s = self.section("Run line")
@@ -356,7 +358,9 @@ class PreregContents(Base):
                        "unclean", "infra-failed", "replacing run's ID",
                        "max-turns", "no verdict", "scored as they stand",
                        "harness hash", "runner version", "case-set version",
-                       "No extension runs"):
+                       "No extension runs",
+                       "up to %d runs in parallel" % rule.MAX_PARALLEL_RUNS,
+                       "up to 3 runs in parallel"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, s)
 
@@ -371,7 +375,8 @@ class CaseSetVersionOption(Base):
         self.ok(self.w.init("coverage-read-before-stop", "read-before-stop",
                             "--case-set-version", "abc123def", "--cases", "12", "--runs", "6"))
         text = self.w.prereg("001-read-before-stop")
-        self.assertIn("Case-set version: `abc123def`", text)
+        self.assertEqual(text.count("abc123def"), 1)  # one copy: ## Parameters
+        self.assertIn("case_set_version: abc123def", text)
         self.assertIn("12 cases × 6 runs", text)
         self.assertIn("≤ %d of 6" % rule.FLAG_MAX_READS, text)
         self.assertIn("K = 6", text)
@@ -400,7 +405,7 @@ class SingleSource(Base):
             (rule, "CEILING"): 0.8, (rule, "STABLE_READ"): 0.8, (rule, "CONFIRM_RUNS"): 12,
             (rule, "LIFT_FLOOR"): 0.04, (rule, "FLAG_MAX_READS"): 2, (rule, "N_CASES"): 11,
             (rule, "RUNS_PER_CASE"): 4, (stats, "TARGET_LIFT"): 0.12, (stats, "ASSUMED_OMEGA"): 0.15,
-            (stats, "MIN_CASES"): 7,
+            (stats, "MIN_CASES"): 7, (rule, "MAX_PARALLEL_RUNS"): 4,
         }
         ctx = [mock.patch.object(mod, name, value) for (mod, name), value in patches.items()]
         for c in ctx:
@@ -415,9 +420,22 @@ class SingleSource(Base):
         text = self.w.prereg("001-read-before-stop")
         for needle in ("above 80%", "≥ 80% of baseline runs", "12 more runs per side",
                        "Lift floor: 4 points", "≤ 2 of 4", "11 cases × 4 runs",
-                       "12-point lift", "δ = 0.12", "assumed ω = 0.15", "minimum 7 cases"):
+                       "12-point lift", "δ = 0.12", "assumed ω = 0.15", "minimum 7 cases",
+                       "up to 4 runs in parallel"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+
+
+    def test_minimum_runs_comes_from_rule(self):
+        self.w.checkout_new("coverage-read-before-stop")
+        argv = ["init", "--branch", "coverage-read-before-stop", "--slug", "read-before-stop",
+                "--metric", "read_coverage", "--direction", "up", "--hypothesis", HYPOTHESIS,
+                "--runs", "2"]
+        with mock.patch.object(rule, "MIN_RUNS_PER_CASE", 3):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_in_process(argv)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.w.experiments(), [])
 
 
 class ConstantsAgree(unittest.TestCase):

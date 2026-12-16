@@ -76,7 +76,7 @@ are not in it. **Any rig module the run path imports must be in
 
 The rule's values live in two modules and nowhere else: `rig/stats.py`
 (`TARGET_LIFT`, `ASSUMED_OMEGA`, `Z_ALPHA`, `Z_BETA`, `MIN_CASES`) and
-`rig/rule.py` (n cases × runs, ceiling, power, α, lift floor, interval level,
+`rig/rule.py` (n cases × runs, minimum runs per case, parallel runs, ceiling, power, α, lift floor, interval level,
 stable-read, flag, confirmation runs, Fisher α, metrics, diagnostics).
 `rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them. Fields a
 later ticket owns are rendered with `rule.PENDING_MARK` (`PENDING`): the run

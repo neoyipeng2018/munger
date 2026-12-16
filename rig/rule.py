@@ -18,6 +18,12 @@ DIRECTIONS = ("up",)
 # Design: cases x runs per case per arm.
 N_CASES = 10
 RUNS_PER_CASE = 5
+# Fewest runs per case an experiment may use: the power re-check needs a
+# within-case variance, so at least two.
+MIN_RUNS_PER_CASE = 2
+
+# Most runs in flight at once (#20 story 13).
+MAX_PARALLEL_RUNS = 3
 
 # Ceiling check: stop if the baseline's mean read coverage is above this.
 CEILING = 0.85
