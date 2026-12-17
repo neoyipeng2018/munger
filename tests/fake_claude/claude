@@ -149,6 +149,23 @@ the rig deletes after collection).
     entry in ``$HOME/.claude.json`` and a ``history.jsonl`` line, as Claude
     Code does. The run variables above don't apply.
     ``FAKE_CLAUDE_SHARED_TMP`` stands in for ``/tmp/claude`` in its commands.
+``FAKE_CLAUDE_GRADES`` (#99)
+    Grader mode, for ``rig grade``: a JSON object ``{figure: reply}``. The
+    figure is read from the stdin line ``FIGURE: <figure>`` (the last such
+    line); ``"*"`` is the reply for any figure not listed (none: exit 98).
+    A reply that is a string is the model's text verbatim (bad JSON, a
+    fenced block...); any other value is JSON-encoded. The fake prints
+    Claude Code's ``--output-format json`` result object, ``{"type":
+    "result", "subtype": "success", "is_error": false, "result": <text>,
+    "total_cost_usd": <cost>}``; ``FAKE_CLAUDE_GRADE_COST`` sets the cost
+    (default ``0.01``; ``none`` leaves the field out).
+    ``FAKE_CLAUDE_GRADE_DELAY`` sleeps that many seconds first (a float),
+    so parallel calls overlap in the record; ``FAKE_CLAUDE_GRADE_EXIT``
+    exits with that code instead, printing nothing. The run variables
+    above don't apply. Every start line holds ``system_prompt_file_text``:
+    the text of the ``--system-prompt-file`` argument's file (``null``
+    without one).
+
 """
 
 import fcntl
@@ -445,6 +462,42 @@ def version(record, argv):
     return 0
 
 
+def system_prompt_file_text(argv, cwd):
+    path = arg_value(argv, "--system-prompt-file")
+    if path is None:
+        return None
+    with open(os.path.join(cwd, path), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def grade(replies, stdin):
+    """Grader mode (``FAKE_CLAUDE_GRADES``): one scripted reply per figure."""
+    figures = re.findall(r"^FIGURE: (.*)$", stdin, re.M)
+    if not figures:
+        die("FAKE_CLAUDE_GRADES: no 'FIGURE: ' line on stdin")
+    figure = figures[-1]
+    if figure in replies:
+        reply = replies[figure]
+    elif "*" in replies:
+        reply = replies["*"]
+    else:
+        die("FAKE_CLAUDE_GRADES has no reply for %r" % figure)
+    delay = os.environ.get("FAKE_CLAUDE_GRADE_DELAY", "").strip()
+    if delay:
+        time.sleep(float(delay))
+    forced = os.environ.get("FAKE_CLAUDE_GRADE_EXIT", "").strip()
+    if forced:
+        sys.stderr.write("fake claude: grader call failing as asked\n")
+        return int(forced)
+    out = {"type": "result", "subtype": "success", "is_error": False,
+           "result": reply if isinstance(reply, str) else json.dumps(reply)}
+    cost = os.environ.get("FAKE_CLAUDE_GRADE_COST", "0.01").strip()
+    if cost != "none":
+        out["total_cost_usd"] = float(cost)
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0
+
+
 def append(record, data):
     with open(record, "a", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -654,7 +707,11 @@ def run(record):
         "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
         "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
         "cwd_files": cwd_files(cwd), "reads_marker": marker, "reads_arm": reads_arm,
+        "system_prompt_file_text": system_prompt_file_text(argv, cwd),
     })
+    grades = os.environ.get("FAKE_CLAUDE_GRADES", "").strip()
+    if grades:
+        return grade(json.loads(grades), stdin)
 
     session = arg_value(argv, "--session-id")
     plan = os.environ.get("FAKE_CLAUDE_AGENT", "").strip()
