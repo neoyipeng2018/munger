@@ -5,7 +5,8 @@ Shakedown runs a candidate case 3 times on plain ``main`` (the harness of
 runs (rig/rerun.py, #30), records them with experiment ``shakedown``, and
 prints a per-report read table (read count out of 3, by report file, from
 the scorer, #31), each run's verdict (#32), and ``ADMIT`` if the key's
-hiding report was skipped in at least one run, else ``REJECT``. With fewer
+hiding report was skipped in at least one run with a verdict (#52), else
+``REJECT``. With fewer
 than 3 valid runs (a slot gave up after 3 attempts, or a refusal part-way)
 it prints neither: ``INCONCLUSIVE``, exit 1.
 
