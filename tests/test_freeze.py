@@ -12,6 +12,7 @@ hand-computed values.
 import hashlib
 import json
 import math
+import re
 import unittest
 
 import support
@@ -426,8 +427,16 @@ class LockChecks(FreezeWorld):
         from rig import collect
         same = collect.harness_hash(self.repo, commit)
         self.assertEqual(same, collect.harness_hash(self.repo, p["baseline_commit"]))
+        # Swap whole lines, as the reporter renders them: whether a SHA is
+        # quoted depends on its first character, so a bare string swap could
+        # leave the new SHA in the old one's quotes (then the text check, not
+        # the harness check, refuses it).
+        from rig import yaml_subset
         text = text.replace(p["treatment_commit"], commit).replace(
             p["treatment_harness_hash"], same)
+        for k, v in (("treatment_commit", commit), ("treatment_harness_hash", same)):
+            text = re.sub(r"(?m)^%s: .*$" % k,
+                          lambda m: yaml_subset.dumps({k: v}).rstrip("\n"), text)
         self.refused_freeze(text, "doesn't change the harness")
 
     def test_a_treatment_pin_with_another_harness_is_refused(self):

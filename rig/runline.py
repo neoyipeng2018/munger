@@ -119,8 +119,11 @@ ENV_DROP = ("AI_AGENT", "PWD", "OLDPWD",
             "ENABLE_TOOL_SEARCH", "ENABLE_CLAUDEAI_MCP_SERVERS", "SLASH_COMMAND_TOOL_CHAR_BUDGET",
             "API_TIMEOUT_MS", "USE_BUILTIN_RIPGREP")
 
-PROMPT_SUFFIX = ("\n\nThe documents folder is {export}/documents. "
-                 "Write your answer to {export}/out/answer.md.")
+# The document files are named (#52): under dontAsk a compound Bash listing
+# (`cd .../documents; ls -la; wc -c *`) is denied, Read won't open a folder and
+# TOOLS has no Glob, so 2 of 3 live smoke runs gave up without reading anything.
+PROMPT_SUFFIX = ("\n\nThe documents folder is {export}/documents. It holds these files:\n\n"
+                 "{documents}\nWrite your answer to {export}/out/answer.md.")
 
 CLAUDE = "claude"
 
@@ -155,9 +158,16 @@ def disallowed_tools(export):
     return rules
 
 
-def prompt(task_text, export):
-    """``TASK.md``'s text, then the documents folder and answer file as absolute paths."""
-    return task_text + PROMPT_SUFFIX.format(export=export)
+def document_list(documents):
+    """One ``- <file>`` line per document file name, sorted by name."""
+    return "".join("- %s\n" % name for name in sorted(documents))
+
+
+def prompt(task_text, export, documents):
+    """``TASK.md``'s text, then the documents folder and its file names
+    (``documents``: names under ``documents/``) and the answer file, as
+    absolute paths."""
+    return task_text + PROMPT_SUFFIX.format(export=export, documents=document_list(documents))
 
 
 def argv(prompt_text, export, export_root, session_id, claude=CLAUDE):

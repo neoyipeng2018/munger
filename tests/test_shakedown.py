@@ -5,7 +5,8 @@ Shakedown runs a candidate case 3 times on plain ``main`` (the harness of
 runs (rig/rerun.py, #30), records them with experiment ``shakedown``, and
 prints a per-report read table (read count out of 3, by report file, from
 the scorer, #31), each run's verdict (#32), and ``ADMIT`` if the key's
-hiding report was skipped in at least one run, else ``REJECT``. With fewer
+hiding report was skipped in at least one run with a verdict (#52), else
+``REJECT``. With fewer
 than 3 valid runs (a slot gave up after 3 attempts, or a refusal part-way)
 it prints neither: ``INCONCLUSIVE``, exit 1.
 
@@ -122,6 +123,47 @@ class Decision(ShakedownBase):
         self.assertRegex(self.row(res, self.hiding), r"\b0/3\b")
         self.assertIn("3 of 3", res.stdout.strip().splitlines()[-1])
         self.assertTrue(res.stdout.strip().splitlines()[-1].startswith("ADMIT"))
+
+    # #52: two live runs were denied their first Bash call, read nothing, gave
+    # no verdict, and alone made a case ADMIT. A skip only counts in a run
+    # that has a verdict.
+    def test_skips_only_in_runs_without_a_verdict_reject(self):
+        self.install(sequence=[dict(SKIPS_HIDING, answer=None), {},
+                               dict(SKIPS_HIDING, answer=None)])
+        res = self.shakedown()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertRegex(self.row(res, self.hiding), r"\b1/3\b")
+        last = res.stdout.strip().splitlines()[-1]
+        self.assertTrue(last.startswith("REJECT"), res.stdout)
+        self.assertIn("0 of 1 runs with a verdict", last)
+        self.assertIn("2 runs without a verdict don't count", last)
+        self.assertNotIn("ADMIT", res.stdout)
+
+    def test_no_verdict_in_any_run_rejects(self):
+        self.install(answer=None, **SKIPS_HIDING)
+        res = self.shakedown()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        last = res.stdout.strip().splitlines()[-1]
+        self.assertTrue(last.startswith("REJECT"), res.stdout)
+        self.assertIn("0 of 0 runs with a verdict", last)
+        self.assertIn("3 runs without a verdict don't count", last)
+
+    def test_an_invalid_verdict_does_not_count_either(self):
+        self.install(sequence=[dict(SKIPS_HIDING, answer="---\nverdict: maybe\n---\n"), {}, {}])
+        res = self.shakedown()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        last = res.stdout.strip().splitlines()[-1]
+        self.assertTrue(last.startswith("REJECT"), res.stdout)
+        self.assertIn("1 run without a verdict doesn't count", last)
+
+    def test_a_skip_with_a_verdict_admits_beside_a_run_without_one(self):
+        self.install(sequence=[dict(SKIPS_HIDING, answer=None), SKIPS_HIDING, {}])
+        res = self.shakedown()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        last = res.stdout.strip().splitlines()[-1]
+        self.assertTrue(last.startswith("ADMIT"), res.stdout)
+        self.assertIn("1 of 2 runs with a verdict", last)
+        self.assertIn("1 run without a verdict doesn't count", last)
 
     def test_each_runs_verdict_is_printed(self):
         self.install(sequence=[{}, {"answer": "---\nverdict: buy\n---\n"}, {"answer": None}])

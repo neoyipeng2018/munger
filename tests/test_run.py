@@ -49,9 +49,18 @@ def expected_disallowed(export):
     ]
 
 
-def expected_prompt(task_text, export):
-    return task_text + ("\n\nThe documents folder is %s/documents. Write your answer to "
-                        "%s/out/answer.md." % (export, export))
+def expected_prompt(task_text, export, documents):
+    # #52: the files are named, so a run can't stall on listing the folder
+    # (dontAsk denies compound `cd ...; ls` commands and there is no Glob).
+    return task_text + ("\n\nThe documents folder is %s/documents. It holds these files:\n\n"
+                        % export
+                        + "".join("- %s\n" % d for d in documents)
+                        + "\nWrite your answer to %s/out/answer.md." % export)
+
+
+def case_documents(case):
+    """The case's document file names, sorted."""
+    return sorted(path.rsplit("/", 1)[1] for path in case.files() if "/documents/" in path)
 
 
 def expected_argv(prompt, settings, disallowed, session_id):
@@ -170,7 +179,7 @@ class RunLine(RunBase):
         task = self.world.cases["C01"].files()["cases/C01/TASK.md"]
         export = str(self.export)
         self.assertEqual(argv, expected_argv(
-            expected_prompt(task, export),
+            expected_prompt(task, export, case_documents(self.world.cases["C01"])),
             expected_settings(str(self.world.export_root), export),
             expected_disallowed(export), session_id))
 
@@ -178,8 +187,12 @@ class RunLine(RunBase):
         prompt = self.call["argv"][1]
         task = self.world.cases["C01"].files()["cases/C01/TASK.md"]
         export = str(self.export)
+        documents = case_documents(self.world.cases["C01"])
+        self.assertGreater(len(documents), 1)
         self.assertEqual(prompt, task + "\n\nThe documents folder is " + export
-                         + "/documents. Write your answer to " + export + "/out/answer.md.")
+                         + "/documents. It holds these files:\n\n"
+                         + "".join("- " + d + "\n" for d in documents)
+                         + "\nWrite your answer to " + export + "/out/answer.md.")
         self.assertTrue(os.path.isabs(export))
 
     def test_settings_extend_18_verbatim(self):
