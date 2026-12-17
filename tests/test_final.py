@@ -33,7 +33,7 @@ from test_lock import ADDITION, BRANCH, EXP
 from test_reuse import SECOND, ReuseWorld
 from test_run_arm import INFRA
 
-from rig import paths
+from rig import paths, report, rule
 
 # Cases C03-C05 read 3 then 2 reports in the treatment (+1/6); C06 reads the
 # same as the baseline (0); C01 and C02 read everything (+2/6).
@@ -578,6 +578,34 @@ class ReusedBaseline(ReuseWorld, FinalWorld):
                           res.stderr)
         res = self.report("final", SECOND)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class PText(unittest.TestCase):
+    """report.p_text: a p-value is never printed on the other side of alpha
+    (#48's review; the p counterpart of #47's lift-floor fix)."""
+
+    def test_a_p_just_under_alpha_is_not_printed_as_alpha(self):
+        p = 6553 / 2 ** 17  # 0.049995..., a sign-flip p for 17 cases
+        self.assertLess(p, rule.ALPHA)
+        text = report.p_text(p)
+        self.assertNotEqual(text, "0.05")
+        self.assertLess(float(text), rule.ALPHA)
+        self.assertEqual(text, "0.049995")
+
+    def test_exactly_alpha_and_just_above_print_as_alpha(self):
+        self.assertEqual(report.p_text(Fraction(1, 20)), "0.05")
+        self.assertEqual(report.p_text(1 / 20), "0.05")
+        self.assertEqual(report.p_text(0.0500001), "0.05")
+
+    def test_ordinary_values_keep_four_significant_digits(self):
+        self.assertEqual(report.p_text(1 / 32), "0.03125")
+        self.assertEqual(report.p_text(0.123456), "0.1235")
+        self.assertEqual(report.p_text(1.0), "1")
+
+    def test_fisher_p_with_four_decimals_and_its_own_alpha(self):
+        p = 0.04997
+        self.assertEqual(report.p_text(p, alpha=rule.FISHER_ALPHA, fixed=True), "0.04997")
+        self.assertEqual(report.p_text(0.25, alpha=rule.FISHER_ALPHA, fixed=True), "0.2500")
 
 
 if __name__ == "__main__":

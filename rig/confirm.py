@@ -577,9 +577,10 @@ def render_private(g, res):
     lines += ["", "| Case | Report | Treatment read | Baseline read | Fisher p | Confirmed |",
               "|---|---|---|---|---|---|"]
     for c in res["confirmations"]:
-        lines.append("| %s (%s) | %s | %d/%d | %d/%d | %.4f | %s |"
+        lines.append("| %s (%s) | %s | %d/%d | %d/%d | %s | %s |"
                      % (c["case_id"], c["opaque_id"], c["report"], c["treatment_read"],
-                        c["treatment_total"], c["baseline_read"], c["baseline_total"], c["p"],
+                        c["treatment_total"], c["baseline_read"], c["baseline_total"],
+                        report.p_text(c["p"], alpha=rule.FISHER_ALPHA, fixed=True),
                         "yes" if c["confirmed"] else "no"))
     lines += ["", "Confirmation runs:", ""]
     for c, ids_ in res["confirmation_runs"].items():
@@ -648,9 +649,10 @@ def _confirm(name, repo, env, out, stop, timeout, stall_seconds):
     res = _results(g, flags, treatment_reads, confirmations, run_ids, True)
     _write_private(name, g, res, env)
     for c in confirmations:
-        print("%s %s: treatment read it in %d/%d, baseline in %d/%d; Fisher p = %.4f: %s"
+        print("%s %s: treatment read it in %d/%d, baseline in %d/%d; Fisher p = %s: %s"
               % (c["opaque_id"], c["report"], c["treatment_read"], c["treatment_total"],
-                 c["baseline_read"], c["baseline_total"], c["p"],
+                 c["baseline_read"], c["baseline_total"],
+                 report.p_text(c["p"], alpha=rule.FISHER_ALPHA, fixed=True),
                  "confirmed" if c["confirmed"] else "not confirmed"), file=out)
     print("%s; recorded in %s" % ("confirmed regression" if res["confirmed_regression"]
                                   else "no flag confirmed",

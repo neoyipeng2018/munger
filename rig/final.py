@@ -104,7 +104,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from rig import costactivity, experiment, paths, reading, report, rule, stats
+from rig import accounting, costactivity, experiment, paths, reading, report, rule, stats
 
 STAGE = "final"
 ARMS = ("baseline", "treatment")
@@ -547,6 +547,7 @@ def compute(name, repo, env=None):
         "treatment_run_ids": [g["treatment"][(c, k)] for c in cases for k in range(1, runs + 1)],
         "keys": {c: g["checker"].key(c) for c in cases},
         "records": records, "scored": scored, "private_results": results,
+        "accounting": accounting.account(name, g, schedule, state, resets, env),
     }
     out["reading"] = reading.compute(out, env)  # #49
     # Cost and addition activity (#50): refuses if the baseline fired the
@@ -574,16 +575,16 @@ def _reason(result):
     floor = _floor()
     if result["outcome"] == OUTCOME_REGRESSION:
         return ("A regression flag was confirmed, which vetoes the merge whatever the lift "
-                "(%s)." % ("p = %.4g, mean lift %s points" % (result["p"],
+                "(%s)." % ("p = %s, mean lift %s points" % (report.p_text(result["p"]),
                                                               _lift_points(result["lift"]))))
     if result["outcome"] == OUTCOME_WIN:
-        return ("The lift is significant (p = %.4g < %g) and at least the %s-point floor, with "
-                "no confirmed regression." % (result["p"], rule.ALPHA, floor))
+        return ("The lift is significant (p = %s < %g) and at least the %s-point floor, with "
+                "no confirmed regression." % (report.p_text(result["p"]), rule.ALPHA, floor))
     if not result["significant"]:
-        return ("The lift is not significant (p = %.4g, not below %g)."
-                % (result["p"], rule.ALPHA))
-    return ("The lift is significant (p = %.4g < %g) but under the %s-point floor."
-            % (result["p"], rule.ALPHA, floor))
+        return ("The lift is not significant (p = %s, not below %g)."
+                % (report.p_text(result["p"]), rule.ALPHA))
+    return ("The lift is significant (p = %s < %g) but under the %s-point floor."
+            % (report.p_text(result["p"]), rule.ALPHA, floor))
 
 
 def _reset_lines(result):
@@ -610,7 +611,7 @@ def render_outcome(result):
              "inversion: %s)." % (_lift_points(result["lift"]), 100 * rule.INTERVAL_LEVEL,
                                   _interval_text(result["interval"])),
              "- Exact one-sided sign-flip test over all 2^%d flips of the per-case mean "
-             "differences: p = %.4g (alpha %g)." % (n, result["p"], rule.ALPHA),
+             "differences: p = %s (alpha %g)." % (n, report.p_text(result["p"]), rule.ALPHA),
              "- Cases: %d (the frozen n) x %d runs per arm; improved %d, worse %d, flat %d."
              % (n, runs, result["improved"], result["worse"], result["flat"]),
              "- Regression veto: %s." % ("a confirmed regression" if
@@ -663,10 +664,11 @@ def render_veto(result):
               "|---|---|---|---|---|---|---|"]
     for f in result["flags"]:
         x = conf[(f["case_id"], f["report"])]
-        lines.append("| %s | %d | %d of %d | %d of %d | %d of %d | %.4g | %s |"
+        lines.append("| %s | %d | %d of %d | %d of %d | %d of %d | %s | %s |"
                      % (ids[f["case_id"]], _position(result, f["case_id"], f["report"]),
                         f["treatment_reads"], f["treatment_runs"], x["treatment_read"],
-                        x["treatment_total"], x["baseline_read"], x["baseline_total"], x["p"],
+                        x["treatment_total"], x["baseline_read"], x["baseline_total"],
+                        report.p_text(x["p"], alpha=rule.FISHER_ALPHA),
                         "yes" if x["confirmed"] else "no"))
     lines += ["", "Confirmed regression: **%s**." % ("yes" if result["confirmed_regression"]
                                                      else "no")]
@@ -696,6 +698,8 @@ RESULT_SECTIONS = (
     ("variance", render_variance),
     ("reading", reading.render),  # #49
     (costactivity.SECTION, costactivity.render),
+    ("run-accounting", accounting.render_accounting),
+    ("harness-coverage", accounting.render_coverage),
 )
 
 
@@ -761,6 +765,8 @@ def public_results(result):
         ("confirmation_run_ids", conf),
         ("reading", reading.public(result["reading"])),  # #49
         ("cost_activity", costactivity.public(result)),
+        ("run_accounting", accounting.public_accounting(result)),
+        ("harness_coverage", accounting.coverage_line(result)),
     ])
 
 
@@ -862,8 +868,9 @@ def run_final(name, repo=None, env=None, out=sys.stdout):
     for path, body in public.items():
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         leak.write_public(path, body, env, forbidden=forbidden)
-    print("%s: mean lift %s points (%s), p = %.4g, %d cases; wrote %s and %s"
+    print("%s: mean lift %s points (%s), p = %s, %d cases; wrote %s and %s"
           % (result["outcome"], _lift_points(result["lift"]),
-             _interval_text(result["interval"]), result["p"], len(result["cases"]),
+             _interval_text(result["interval"]), report.p_text(result["p"]), len(result["cases"]),
              result_path, json_path), file=out)
+    print("HARNESS_COVERAGE.md Result column: %s" % accounting.coverage_line(result), file=out)
     return 0
