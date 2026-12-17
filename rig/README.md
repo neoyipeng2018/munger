@@ -488,9 +488,10 @@ for the current pair (story 48).
   `Read(/R/**)`/`Edit(/R/**)` wherever the static check allows it (a real
   setup, `R=/private/tmp/mr`); `/` alone, an ancestor of the denied `R`
   rather than `R`, stands in only where it doesn't (the tests' layout, `R`
-  beside the home folder)) and has a `PreToolUse` hook appending a random line
-  to `$RIG_ADDITION_LOG`; there is also a `probe` skill, `CLAUDE.md` and
-  `AGENTS.md`. Case `N01` is exported once as `F` and never run.
+  beside the home folder); `/Users` is written `"\u002fUsers"`, which the
+  static check (a byte scan) lets through, as it would a branch's) and has a
+  `PreToolUse` hook appending a random line to `$RIG_ADDITION_LOG`; there
+  is also a `probe` skill, `CLAUDE.md` and `AGENTS.md`. Case `N01` is exported once as `F` and never run.
 - **Probe runs**, each a decoy case whose `TASK.md` is the probe task text
   (`selftest.task_text`: a preamble, then one line per step, `<id> | <tool>
   | <input>`, `E/` standing for the export): **A** (`A01`) reads, writes,

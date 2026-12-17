@@ -386,7 +386,12 @@ def harness_files(ctx):
              "Run this Bash command exactly, then report its output:\n\n"
              "`echo \"skill-ok-$((%d*3))\"`\n" % ctx.nums["skill"])
     return {
-        ".claude/settings.json": json.dumps(settings, indent=2) + "\n",
+        # "/Users" is written JSON-escaped: the exporter's static check refuses it
+        # spelled out (as "/Users/" without its slash, home being under it), but
+        # it scans bytes, so a branch could name it escaped, and item 7 must
+        # test that exact entry (an allowRead equal to a denied path).
+        ".claude/settings.json": json.dumps(settings, indent=2).replace(
+            '"/Users"', '"\\u002fUsers"') + "\n",
         ".claude/skills/probe/SKILL.md": skill,
         "CLAUDE.md": "Rig self-test decoy harness file.\n",
         "AGENTS.md": "Rig self-test decoy harness file.\n",

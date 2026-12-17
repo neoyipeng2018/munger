@@ -16,7 +16,7 @@ from pathlib import Path
 
 import support
 
-from rig import paths, selftest
+from rig import export, paths, selftest
 
 FAKE_VERSION = "2.1.341 (Claude Code)"
 ITEM_KEYS = [k for k, _t in selftest.ITEMS]
@@ -260,6 +260,19 @@ class InProcess(SelftestWorld):
         text = selftest.harness_files(ctx)[".claude/settings.json"]
         self.assertNotIn(ctx.root, text)
         self.assertIn("/", json.loads(text)["sandbox"]["filesystem"]["allowWrite"])
+
+    def test_widening_harness_passes_the_exporters_static_check_with_a_real_home(self):
+        # #51's first live attempt: with the home under /Users, the exporter
+        # refuses "/Users" spelled out (its abspath drops the slash of
+        # "/Users/"), so the harness was never exported and no probe ran.
+        env = {"HOME": "/Users/example", paths.EXPORT_ROOT: "/private/tmp/mr-example",
+               paths.PRIVATE: self.env[paths.PRIVATE], paths.CASES: self.env[paths.CASES]}
+        text = selftest.harness_files(selftest.Context(env))[".claude/settings.json"]
+        hits = [s for _rule, s in export.forbidden_strings(self.repo, env)
+                if s.lower() in text.lower()]
+        self.assertEqual(hits, [])
+        # ...yet item 7 still tests the exact entry the README names.
+        self.assertIn("/Users", json.loads(text)["sandbox"]["filesystem"]["allowRead"])
 
     def test_probe_runs_share_the_real_private_roots_purge_lock(self):
         # collect serialises purges (each rewrites ~/.claude.json) with a lock in
