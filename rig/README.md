@@ -1252,7 +1252,12 @@ counts the **material figure errors** in a run's answer and writes
   without either file, with a record lacking a valid case ID or commit, or
   when the tree or the documents don't match.
 - **Extraction (code).** A figure is a number token in the answer that is
-  not verbatim (commas ignored) in the documents or `TASK.md`. Excluded:
+  not verbatim (commas ignored) in the documents or `TASK.md` **with the same
+  kind of unit** (#100): percentage, pence, multiple or money, read from the
+  number's sign and suffix or, in a document table, from the row label; a
+  token with no unit matches any, and one opening a range takes the other
+  end's unit. So `70p` is a figure even with `£70m` in the documents, and
+  `8.6%` even with `£8.6m`. Excluded:
   bare years 1900-2099 (and the `14` of `2013/14`), list and section
   numbering (`1.` / `3)` opening a line; after `section`, `note`, `page`,
   `part`, `No.`, `#`...), and bare integers 0-10. A currency sign and a

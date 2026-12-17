@@ -146,6 +146,33 @@ class TestExtraction(unittest.TestCase):
             self.assertEqual(w.grade().returncode, 0)
             self.assertEqual([f["token"] for f in w.figures()["figures"]], ["9.2×", "£45m", "7%"])
 
+    def test_verbatim_needs_the_same_unit(self):
+        # #100: a derived figure whose bare number happens to be in the
+        # documents with another unit is still a figure (70p of net cash per
+        # share against £70.2m... and a 70 in a £m table; an 8.6% margin
+        # against £8.6m of profit; 31% against 31 December; 5.4x against
+        # £5.4m). The same number with the same unit is verbatim, in prose or
+        # in a table row whose label names the unit.
+        docs = ["Profit rose to £8.6m. Net cash at 31 December was £70.2m.\n"
+                "The exceptional charge was £5.4m. ROCE was 35.1% and cover 2.2 times.\n"
+                "The share price is GBP 3.58. Growth was 7.5 per cent; EPS 39.8 pence.\n\n"
+                "| | 2016 |\n|---|---|\n| Cash | 70 |\n| Revenue | 47.3 |\n"
+                "| Underlying earnings per share (p) | 41.2 |\n| Operating margin (%) | 18.2 |\n"]
+        answer = ("The 70p of net cash is 31% of the market cap, with an 8.6% margin and 5.4x EBIT.\n"
+                  "Net cash is £70m, profit £8.6m, ROCE 35.1%, cover 2.2x, price £3.58.\n"
+                  "Growth 7.5%, EPS 39.8p and 41.2p, margin 18.2%, revenue £47.3m but 47.3%.\n"
+                  "A bare 8.6 and 70 stay verbatim whatever the unit.\n")
+        got = [f["token"] for f in grade.extract(answer, docs)]
+        self.assertEqual(got, ["70p", "31%", "8.6%", "5.4x", "47.3%"])
+
+    def test_range_first_half_takes_its_partners_unit(self):
+        # 150 in "150–200p" is pence, so the 150 employees don't make it
+        # verbatim; 12 in "12–13x" is a multiple, not the 12 of 12 months.
+        docs = ["We employ 150 people. Results for the 12 months.\n"]
+        answer = "Fair value is 150–200p, or 12–13x earnings, and 150 to 200 staff.\n"
+        got = [f["token"] for f in grade.extract(answer, docs)]
+        self.assertEqual(got, ["150", "200p", "12", "13x", "200"])
+
     def test_reads_documents_at_the_runs_commit(self):
         # 394.4 is in the extra document at the run's commit only.
         answer = "---\nverdict: pass\n---\n\nNet cash is SEK 394.4 million, or 98.6 a share.\n"

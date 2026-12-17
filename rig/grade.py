@@ -16,9 +16,19 @@ module: the run path never imports it.
   currency sign before it (``£ $ €``) and a unit after it (``%``, ``x``,
   ``×``, ``bn``, ``m``, ``k``, ``p``, ``pc``) are part of the token's text, not of
   its number.
-* **Verbatim** means the number, commas removed, equals some digit run in
+* **Verbatim** means the number, commas removed, equals some number in
   the documents or ``TASK.md``, commas removed (``1250.0`` matches
-  ``1,250.0``; ``12.4`` does not match ``12.40``). Units are ignored.
+  ``1,250.0``; ``12.4`` does not match ``12.40``), **with the same kind of
+  unit** (#100): a percentage (``%``, ``pc``; ``per cent``), pence (``p``;
+  ``pence``), a multiple (``x``, ``×``; ``times``) or money (a currency sign
+  or ``GBP``/``USD``, or a scale ``m``/``bn``/``k``; ``million``). So ``70p``
+  is a figure even with ``£70m`` in the documents, and ``8.6%`` even with
+  ``£8.6m``. A number in a document table takes its kind from the row label
+  (``%``, ``margin``, ``rate``, ``growth``, ``return on``, ``yield`` ->
+  percentage; ``(p)``, ``pence``, ``per share`` -> pence; ``cover``,
+  ``times`` -> multiple; otherwise money). A token with no unit matches the
+  number with any unit or none; one with no unit that opens a range takes
+  the unit of the range's other end (the ``150`` of ``150–200p`` is pence).
 * Excluded: **years** (a bare 4-digit 1900-2099 with no currency sign or
   unit) and a 2-digit year suffix after one (``2013/14``, ``2013-14``);
   **numbering** (an integer that opens a line, after any ``#``, ``-``, ``*``
@@ -151,7 +161,6 @@ _TOKEN_RE = re.compile(
     r"(?!\.\d)(?!,\d)"
     r"(?P<suffix>%|x|×|bn|m|k|pc|p)?"
     r"(?![\w])")
-_CORPUS_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _YEAR_RE = re.compile(r"(?:19|20)\d\d\Z")
 _YEAR_BEFORE_RE = re.compile(r"(?<!\d)(?:19|20)\d\d[/\-–]\Z")
 _LABEL_BEFORE_RE = re.compile(
@@ -168,13 +177,68 @@ def _plain(core):
     return core.replace(",", "")
 
 
+_CORPUS_NUM_RE = re.compile(
+    r"(?<![\w.])(?P<pre>(?:GBP|USD|EUR|US\$|[£$€])\s?)?"
+    r"(?P<core>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\.\d)(?!,\d)"
+    r"(?P<post>\s?(?:%|per\s?cent\b|pc\b|pence\b|p\b|x\b|×|times\b|bn\b|billion\b|"
+    r"m\b|million\b|k\b))?")
+_RANGE_END_RE = re.compile(
+    r"\s?(?:–|—|-|to)\s?[£$€]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(%|x|×|bn|m|k|pc|p)(?!\w)")
+_UNIT_KIND = {"%": "pct", "percent": "pct", "per cent": "pct", "pc": "pct",
+              "p": "pence", "pence": "pence", "x": "mult", "×": "mult", "times": "mult",
+              "bn": "money", "billion": "money", "m": "money", "million": "money", "k": "money"}
+_ROW_PCT_RE = re.compile(r"%|margin|\brate\b|growth|return on|yield", re.I)
+_ROW_PENCE_RE = re.compile(r"\(p\)|pence|per share", re.I)
+_ROW_MULT_RE = re.compile(r"\bcover\b|\btimes\b|\(x\)", re.I)
+BARE = "bare"
+
+
+def _kind(prefix, suffix):
+    """A number's unit kind: ``pct``, ``pence``, ``mult``, ``money`` or ``bare``."""
+    suffix = " ".join((suffix or "").split()).lower()
+    if suffix:
+        return _UNIT_KIND.get(suffix, "money" if prefix else BARE)
+    return "money" if prefix else BARE
+
+
+def _row_kind(label):
+    if _ROW_PCT_RE.search(label):
+        return "pct"
+    if _ROW_PENCE_RE.search(label):
+        return "pence"
+    if _ROW_MULT_RE.search(label):
+        return "mult"
+    return "money"
+
+
 def corpus_numbers(texts):
-    """Every digit run (commas removed) in ``texts``."""
-    out = set()
+    """``{number (commas removed): {unit kinds it appears with}}`` in ``texts``."""
+    out = {}
     for text in texts:
-        for m in _CORPUS_RE.finditer(text):
-            out.add(_plain(m.group(0).rstrip(",")))
+        for line in text.splitlines():
+            row = line.strip().startswith("|")
+            label = line.strip().strip("|").split("|")[0] if row else ""
+            for m in _CORPUS_NUM_RE.finditer(line):
+                kind = _kind(m.group("pre"), m.group("post"))
+                if row and kind == BARE:
+                    kind = _row_kind(label)
+                out.setdefault(_plain(m.group("core")), set()).add(kind)
     return out
+
+
+def _token_kind(m, line):
+    kind = _kind(m.group("prefix"), m.group("suffix"))
+    if kind == BARE:
+        end = _RANGE_END_RE.match(line, m.end())
+        if end:
+            kind = _kind(None, end.group(1))
+    return kind
+
+
+def _verbatim(m, line, known):
+    kinds = known.get(_plain(m.group("core")))
+    return bool(kinds) and (_token_kind(m, line) in kinds or _token_kind(m, line) == BARE)
 
 
 def _excluded(m, line):
@@ -236,7 +300,7 @@ def extract(answer, documents):
     for line in _body_lines(answer):
         sentences = _sentences(line)
         for m in _TOKEN_RE.finditer(line):
-            if _plain(m.group("core")) in known or _excluded(m, line):
+            if _verbatim(m, line, known) or _excluded(m, line):
                 continue
             sentence = [t for s, t in sentences if s <= m.start()][-1]
             token = m.group(0)
