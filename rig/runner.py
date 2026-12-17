@@ -529,7 +529,9 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
     failure = None
     try:
         task = (result.path / export.TASK).read_text(encoding="utf-8")
-        prompt = runline.prompt(task, exp)
+        prefix = export.DOCUMENTS + "/"
+        prompt = runline.prompt(task, exp, [f[len(prefix):] for f in result.manifest["files"]
+                                            if f.startswith(prefix)])
         argv = runline.argv(prompt, exp, str(root), session_id)
         run_env = runline.environment(parent_env, addition_log)
         record.update({

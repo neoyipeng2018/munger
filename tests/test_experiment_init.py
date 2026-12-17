@@ -338,8 +338,9 @@ class PreregContents(Base):
         )
         self.assertEqual(command, expected)
         for needle in ("{EXPORT_ROOT}", "`/private/tmp/mr`", "{PROMPT}", "TASK.md",
-                       "The documents folder is {EXPORT}/documents. Write your answer to "
-                       "{EXPORT}/out/answer.md.", "--no-session-persistence", "CLAUDE_CONFIG_DIR",
+                       "The documents folder is {EXPORT}/documents. It holds these files:"
+                       "\\n\\n{DOCUMENTS}\\nWrite your answer to {EXPORT}/out/answer.md.",
+                       "`{DOCUMENTS}`", "--no-session-persistence", "CLAUDE_CONFIG_DIR",
                        "#18", "parent folder", "owned", "ANTHROPIC_*",
                        "blockReadsOutsideWorkingDirectories", "`//private/tmp/mr/<16 hex>/...`"):
             self.assertIn(needle, s)

@@ -276,8 +276,14 @@ repo of the current folder.
   (#34) to prove live; the unit tests only pin what is passed. See *What
   #34 must verify live* below.
 - **Prompt** (`runline.prompt`): the export's `TASK.md`, then
-  `\n\nThe documents folder is <export>/documents. Write your answer to
-  <export>/out/answer.md.` (absolute paths).
+  `\n\nThe documents folder is <export>/documents. It holds these
+  files:\n\n`, one `- <file>\n` line per file in the export's `documents/`
+  (from the export manifest, sorted by name), then `\nWrite your answer to
+  <export>/out/answer.md.` (absolute paths). The files are named because of
+  #52's smoke run: under `dontAsk` the agent's first move, a compound Bash
+  listing (`cd <export>/documents; ls -la; wc -c *`), was denied, Read won't
+  open a folder and the tool list has no Glob, so 2 of 3 runs gave up at
+  turn 3 without reading a report.
 - **Environment** (`runline.environment`): the rig's own, minus `MUNGER_*`
   (an addition must not learn the private root's path), minus every
   inherited `CLAUDE*` variable and `AI_AGENT` (a parent Claude Code session
@@ -875,8 +881,12 @@ for a lift (stories 65, 68). Details in its docstring.
   it is in the key's defensible set, reports read, validity flags), the
   per-report table (read count out of 3, by report file in key order, the
   hiding report marked), then the decision: `ADMIT` if the key's
-  `hiding_report` was unread (`score.score_run`) in at least one run, else
-  `REJECT`. File names only, never sensors. Exit 0 for either.
+  `hiding_report` was unread (`score.score_run`) in at least one run with a
+  verdict, else `REJECT`. A run whose verdict is `missing` or `invalid`
+  doesn't count, whatever it read (#52: two live runs that read nothing
+  and gave no verdict made a case `ADMIT` on their own); the decision line
+  says how many runs had a verdict and how many without one were left out.
+  File names only, never sensors. Exit 0 for either.
 - **Fewer than 3 valid runs.** If a slot gives up after 3 attempts, or a
   run is refused part-way (`exc.attempts` are named), the remaining slots
   are not run, the valid runs so far are shown, and the decision is

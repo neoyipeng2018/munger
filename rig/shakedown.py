@@ -2,8 +2,11 @@
 
 Runs a candidate case :data:`RUNS` (3) times on plain ``main`` on the real
 run line and says whether it leaves room for a lift: ``ADMIT`` if the key's
-hiding report (``keys.load_key``, #22) was skipped in at least one run, else
-``REJECT``.
+hiding report (``keys.load_key``, #22) was skipped in at least one run with a
+verdict, else ``REJECT``. A run without a verdict (``missing`` or ``invalid``
+answer) doesn't count, whatever it read: in #52's smoke run two runs were
+denied their first Bash call, read nothing, gave no verdict, and alone made
+the case ``ADMIT``.
 
 - **Plain main.** The harness is ``refs/heads/main``'s commit in the public
   repo (``--repo``, default the current one), resolved once, so all three runs
@@ -106,14 +109,23 @@ def _key_problem(case_id, what, count):
             % (case_id, what, count, "" if count == 1 else "s", case_id))
 
 
+def _has_verdict(s):
+    # verdict_hit is None exactly when the verdict is missing or invalid (#32).
+    return s.score["verdict_hit"] is not None
+
+
+def _skipped(key, s):
+    return key["hiding_report"] in s.score["reports_unread"]
+
+
 def decide(key, scored, complete=True):
-    """``ADMIT`` if the hiding report is unread in at least one scored run,
-    else ``REJECT``; ``INCONCLUSIVE`` unless ``complete`` (:data:`RUNS`
-    valid runs)."""
+    """``ADMIT`` if the hiding report is unread in at least one scored run
+    with a verdict, else ``REJECT``; ``INCONCLUSIVE`` unless ``complete``
+    (:data:`RUNS` valid runs)."""
     if not complete or len(scored) != RUNS:
         return "INCONCLUSIVE"
-    hiding = key["hiding_report"]
-    return "ADMIT" if any(hiding in s.score["reports_unread"] for s in scored) else "REJECT"
+    return ("ADMIT" if any(_has_verdict(s) and _skipped(key, s) for s in scored)
+            else "REJECT")
 
 
 def shakedown(case_id, repo=None, env=None, timeout=runner.RUN_TIMEOUT_SECONDS,
@@ -230,16 +242,22 @@ def format_result(res):
         mark = "  <- hiding report" if f == key["hiding_report"] else ""
         lines.append("%-*s  %d/%d%s" % (width, f, read, n, mark))
     lines.append("")
-    skipped = sum(1 for s in res.runs if key["hiding_report"] in s.score["reports_unread"])
+    skipped = sum(1 for s in res.runs if _skipped(key, s))
+    with_verdict = [s for s in res.runs if _has_verdict(s)]
+    without = n - len(with_verdict)
+    counted = ("%d of %d runs with a verdict" %
+               (sum(1 for s in with_verdict if _skipped(key, s)), len(with_verdict)))
+    if without:
+        counted += ("; %d run without a verdict doesn't count" if without == 1
+                    else "; %d runs without a verdict don't count") % without
     if res.decision == "INCONCLUSIVE":
         lines.append("INCONCLUSIVE: %d of %d runs valid, and a decision needs all %d (hiding "
                      "report %s skipped in %d of %d valid runs). %s. Run rig shakedown again."
                      % (n, RUNS, RUNS, key["hiding_report"], skipped, n, res.problem))
     elif res.decision == "ADMIT":
-        lines.append("ADMIT: hiding report %s skipped in %d of %d runs"
-                     % (key["hiding_report"], skipped, n))
+        lines.append("ADMIT: hiding report %s skipped in %s" % (key["hiding_report"], counted))
     else:
-        lines.append("REJECT: hiding report %s read in all %d runs" % (key["hiding_report"], n))
+        lines.append("REJECT: hiding report %s skipped in %s" % (key["hiding_report"], counted))
     return lines
 
 
