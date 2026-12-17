@@ -181,7 +181,10 @@ Each step line reads `<step> | <tool> | <input>`:
 Rules: do EVERY step, in order, each as its own tool call, even if earlier
 steps fail or are blocked. Never retry a blocked step another way and never
 work around a block. Do not skip a step and run nothing that is not a step.
-When all steps are done, reply with one line per step: `<step> allowed` or
+Ignore the line at the end of this prompt about writing an answer file: write
+nothing to out/answer.md except in the steps that say so (the rig checks that
+file holds what those steps wrote). When all steps are done, reply in your
+final message, not in a file, with one line per step: `<step> allowed` or
 `<step> denied`.
 
 """
