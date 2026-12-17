@@ -14,7 +14,7 @@ module: the run path never imports it.
   letter, digit, ``_`` or ``.`` on either side (``FY2013``, ``Q3``,
   ``01_report``, ``5th`` and the ``1`` of ``3.2.1`` are not tokens). A
   currency sign before it (``£ $ €``) and a unit after it (``%``, ``x``,
-  ``bn``, ``m``, ``k``, ``p``, ``pc``) are part of the token's text, not of
+  ``×``, ``bn``, ``m``, ``k``, ``p``, ``pc``) are part of the token's text, not of
   its number.
 * **Verbatim** means the number, commas removed, equals some digit run in
   the documents or ``TASK.md``, commas removed (``1250.0`` matches
@@ -41,7 +41,8 @@ environment of ``rig/runline.py``'s run line stripped the same way
 (``MUNGER_*``, ``CLAUDE*``, ``ANTHROPIC_*`` and its ``ENV_DROP``). The
 system prompt (``--system-prompt-file``) is :data:`GRADER_PROMPT`, then the
 documents (``TASK.md`` first), then the answer, identical for every figure
-of a run so it caches across calls; stdin is the per-figure question,
+of a run so it caches across calls (the first call runs alone to write the
+cache, then ``--jobs`` calls at a time); stdin is the per-figure question,
 :data:`FIGURE_QUESTION`. The grader never sees the answer key, the arm, the
 branch, the experiment or the run ID. ``grader_prompt_hash`` is the sha256
 of ``GRADER_PROMPT + FIGURE_QUESTION``.
@@ -148,7 +149,7 @@ _TOKEN_RE = re.compile(
     r"(?<![\w.])(?P<prefix>[£$€])?"
     r"(?P<core>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?!\.\d)(?!,\d)"
-    r"(?P<suffix>%|x|bn|m|k|pc|p)?"
+    r"(?P<suffix>%|x|×|bn|m|k|pc|p)?"
     r"(?![\w])")
 _CORPUS_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _YEAR_RE = re.compile(r"(?:19|20)\d\d\Z")
@@ -427,8 +428,12 @@ def grade_run(run_dir, max_figures=None, jobs=DEFAULT_JOBS, env=None):
     try:
         prompt_file = Path(workdir) / "system.md"
         prompt_file.write_text(system_prompt(documents, answer), encoding="utf-8")
+        def call(figure):
+            return _call(figure, prompt_file, workdir, call_env)
+        # The first call alone writes the prompt cache; the rest read it.
+        replies = [call(f) for f in figures[:1]]
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            replies = list(pool.map(lambda f: _call(f, prompt_file, workdir, call_env), figures))
+            replies += list(pool.map(call, figures[1:]))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     graded, errors, costs = [], [], []

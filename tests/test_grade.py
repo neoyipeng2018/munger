@@ -139,6 +139,13 @@ class TestExtraction(unittest.TestCase):
             self.assertEqual(out["candidates"], 0)
             self.assertEqual(w.calls(), [])
 
+    def test_currency_and_units_belong_to_the_token(self):
+        answer = "---\nverdict: pass\n---\n\nThe stub is 9.2× NOPAT, with £45m of cash and a 7% yield.\n"
+        with support.TempDir() as tmp:
+            w = GradeWorld(tmp, answer=answer)
+            self.assertEqual(w.grade().returncode, 0)
+            self.assertEqual([f["token"] for f in w.figures()["figures"]], ["9.2×", "£45m", "7%"])
+
     def test_reads_documents_at_the_runs_commit(self):
         # 394.4 is in the extra document at the run's commit only.
         answer = "---\nverdict: pass\n---\n\nNet cash is SEK 394.4 million, or 98.6 a share.\n"
