@@ -161,10 +161,13 @@ Protocol (environment variables the rig passes through):
 | `FAKE_CLAUDE_VERSION_SEQUENCE` | Per-call versions (#30): a JSON list of strings or nulls. The Nth `claude --version` call (counting the version start lines already in the record) prints element N instead of `FAKE_CLAUDE_VERSION`; `null` or past the end prints as usual. `install_fake_claude(env, rec, version_sequence=[None, "9.9.9 (Claude Code)"])` refuses the second run (one version check per run) before it starts. |
 | `FAKE_CLAUDE_AGENT` | Agent mode, for `rig selftest` (#34): a JSON plan for `fake_claude/agent.py`, which parses the probe steps out of the prompt and plays each out as stream-json (see its docstring): `run` really does it (no sandbox here, so a run escape really escapes), `sandbox` and `deny` simulate a sandbox or permission-layer refusal, `detach` starts a background command in its own session, `skip` never makes the call. The fake also writes the session file, a `projects` entry in `$HOME/.claude.json` and a `history.jsonl` line, as Claude Code does. The other run variables don't apply. |
 | `FAKE_CLAUDE_SHARED_TMP` | Agent mode: replaces `/tmp/claude` in commands, so the self-test's temp-folder probes never write to the real `/tmp`. |
+| `FAKE_CLAUDE_GRADES` | Grader mode, for `rig grade` (#99): a JSON object `{figure: reply}`. The figure is read from the last `FIGURE: <figure>` line on stdin; `"*"` answers any figure not listed (none: exit 98). A string reply is the model's text verbatim (bad JSON, a fenced block); anything else is JSON-encoded. Prints Claude Code's `--output-format json` result object (`type`, `subtype`, `is_error: false`, `result`, `total_cost_usd`). `FAKE_CLAUDE_GRADE_COST` sets the cost (default `0.01`; `none` leaves it out), `FAKE_CLAUDE_GRADE_DELAY` sleeps first (a float, so parallel calls overlap in the record) and `FAKE_CLAUDE_GRADE_EXIT` exits with that code instead, printing nothing. The other run variables don't apply. |
 
 Every run's start line also has `cwd_files`, the sorted relative paths
 under the cwd at start: the export as the agent first saw it (collection
-deletes the export afterwards).
+deletes the export afterwards); and `system_prompt_file_text`, the text of
+the `--system-prompt-file` argument's file (`null` without one), so
+`test_grade.py` can check everything the grader is given.
 
 Order: start line, answer, writes/chmod/chflags/symlinks, session files, addition
 log, stdout (with any mid-stream pause), stderr, stall, end line, exit. In the

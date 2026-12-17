@@ -12,7 +12,7 @@ Scripts that run fictional **cases** under the **baseline** (`main`) and under a
 - **Entry points.** The rig CLI is `python3 -m rig <subcommand>`, run from the
   repo root (or with the repo root on `PYTHONPATH`). Subcommands: `render`,
   `check`, `set-version`, `key`, `export`, `run`, `score`, `selftest`,
-  `shakedown`, `init`, `lock`, `run-arm`, `leak-check`, plus `paths` (print
+  `shakedown`, `init`, `lock`, `run-arm`, `leak-check`, `grade`, plus `paths` (print
   the resolved roots) and `runner-version`. A subcommand whose ticket hasn't landed exits 3
   with `not implemented`. The reporter is a separate entry point,
   `python3 scripts/experiment_report.py freeze|confirm|final` (name fixed by
@@ -1237,6 +1237,71 @@ adds a `full_read` object to the output: per report, in key order, `file`,
   `attribute(results, dossier)` and `load_dossier(key, env=None,
   case_tree=None)`; `score.ScoreError` on failure.
 
+## Figure grader (`rig grade <run_dir>`)
+
+`rig/grade.py` (#99, spec #97; not a `RUNNER_FILES` module: it runs on a
+collected run, never inside one, and the run path never imports it). It
+counts the **material figure errors** in a run's answer and writes
+`<run_dir>/figures.json`. The full rules are in the module docstring.
+
+- **Input.** A run directory with `record.json` (its `case_id`,
+  `case_set_ref`, the case commit, and `case_tree`, which must be
+  `cases/<id>` at that commit) and `answer.md`. The documents and `TASK.md`
+  are read from the case repo at that commit (`caseset.read_at`), not at
+  `MUNGER_CASES_REF`. Refused (exit 1, nothing written, no grader call)
+  without either file, with a record lacking a valid case ID or commit, or
+  when the tree or the documents don't match.
+- **Extraction (code).** A figure is a number token in the answer that is
+  not verbatim (commas ignored) in the documents or `TASK.md`. Excluded:
+  bare years 1900-2099 (and the `14` of `2013/14`), list and section
+  numbering (`1.` / `3)` opening a line; after `section`, `note`, `page`,
+  `part`, `No.`, `#`...), and bare integers 0-10. A currency sign and a
+  unit (`%`, `x`, `×`, `bn`, `m`, `k`, `p`, `pc`) belong to the token's
+  text. Each figure carries its sentence (a table row is one sentence);
+  identical `(token, sentence)` pairs are graded once. `--max-figures N`
+  grades the first N in answer order.
+- **Grading (one `claude -p` call per figure).** `--model
+  claude-sonnet-5-5 --effort medium --tools "" --setting-sources ""
+  --strict-mcp-config --disable-slash-commands --no-session-persistence
+  --output-format json --max-turns 1 --system-prompt-file <file>`, in an
+  empty temp folder, with the environment stripped as the run line's is
+  (`MUNGER_*`, `CLAUDE*`, `ANTHROPIC_*`, `runline.ENV_DROP`) plus
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. The system prompt is the fixed
+  instructions (`grade.GRADER_PROMPT`), then `TASK.md` and the documents,
+  then the answer: the same for every figure of a run, so it is cached (the
+  first call runs alone to write the cache, then `--jobs N`, default 4, at a
+  time). Stdin is the per-figure question (`grade.FIGURE_QUESTION`). The
+  grader never gets the answer key, the arm, the branch, the experiment or
+  the run ID (a test checks argv, stdin, the prompt file and the
+  environment). `grader_prompt_hash` is the sha256 of `GRADER_PROMPT +
+  FIGURE_QUESTION`; changing either changes it.
+- **Validation (code).** The reply must be one JSON object (a single fenced
+  block is tolerated) with `verdict` (`correct`, `assumption`, `wrong`),
+  `quotes` (strings), `recomputed` (string, number or null), `material`
+  (bool) and `reason` (string); otherwise the figure is `ungradable`. So
+  is a `correct`/`wrong` grade with no quote, and any grade with a quote not
+  found in the documents or `TASK.md` after collapsing whitespace and
+  dropping `|`, `*` and backticks (a quote from the answer itself does not
+  count). A failed call (non-zero exit, no result, `is_error`) is
+  `ungradable` with an `error`; `rig grade` then exits 1, after writing.
+- **Output** (`figures.json`, replaced atomically on a re-run): `schema`,
+  `run_id`, `case_id`, `case_commit`, `model`, `effort`,
+  `grader_prompt_hash`, `graded_at`, `candidates` (figures extracted),
+  `max_figures`, `totals`, `grader_cost_usd` (sum of the CLI's
+  `total_cost_usd`; null if none reported) and `figures`: per figure
+  `token`, `sentence`, `verdict`, `quotes`, `recomputed`, `material`,
+  `reason` (plus `model_verdict` when validation overrode it, `raw_reply`
+  when it was not JSON, `error` when the call failed). `totals`:
+  `figures_checked` = correct + wrong, `figure_errors` = wrong and
+  material (the metric, lower is better), and `correct`, `wrong`,
+  `assumption`, `ungradable`. `rig grade` prints the file's path and a
+  one-line summary on stderr.
+- **Calibration.** The grader's verdicts are not trusted until the hand
+  audit of #97 (ticket 3) agrees with them.
+- **In-process API**: `grade_run(run_dir, max_figures=None, jobs=4,
+  env=None)` returns `(figures dict, call errors)`; `extract(answer,
+  documents)`; `GradeError` on a refusal.
+
 ## Public leak check (`rig leak-check <draft> [--out <file>]`)
 
 `rig/leak.py` (#44, not a `RUNNER_FILES` module: it runs inside the
@@ -1629,7 +1694,7 @@ tests/fixtures/ transcripts/stream-json/ and transcripts/session-jsonl/
 Private case repo (at `MUNGER_CASES`): `cases/<case_id>/{case.yaml, TASK.md,
 documents/NN_<genre>.md}`, `cases/TASK_TEMPLATE.md`, `cases/SET`.
 `MUNGER_PRIVATE`: `keys/<case_id>.yaml` (+ `.md`), `runs/index.jsonl`,
-`runs/<run_id>/`, `experiments/NNN-<slug>/` (`<arm>-runs.json`,
+`runs/<run_id>/` (`figures.json` from `rig grade`), `experiments/NNN-<slug>/` (`<arm>-runs.json`,
 `slot-resets.jsonl`, `stable-read.json`, `stable-read-added.json`,
 `confirm-runs.json`, `results.json`, `PRIVATE.md`),
 `ledger.json`.
