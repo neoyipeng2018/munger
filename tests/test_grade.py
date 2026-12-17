@@ -309,6 +309,25 @@ class TestTotalsAndRecord(unittest.TestCase):
             for call in w.calls():
                 self.assertTrue(call["system_prompt_file_text"].startswith(grade.GRADER_PROMPT))
 
+    def test_grader_version_is_recorded(self):
+        with support.TempDir() as tmp:
+            w = GradeWorld(tmp)
+            self.assertEqual(w.grade().returncode, 0)
+            self.assertEqual(grade.GRADER_VERSION, 2)
+            self.assertEqual(w.figures()["grader_version"], 2)
+
+    def test_prompt_states_the_calibration_policies(self):
+        # #100's adjudicated policies, each in the fixed instructions.
+        p = " ".join(grade.GRADER_PROMPT.split())
+        # P1: arithmetic on the answer's own assumptions or earlier figures is
+        # checked end to end; only the chosen input itself is an assumption.
+        self.assertIn("Only an input the answer itself chooses is an assumption", p)
+        self.assertIn("an error carried from an earlier step makes this figure wrong", p)
+        # P2: a hedged figure ("about", "roughly", "~") may be up to 5% off.
+        self.assertIn("within 5% of the true value", p)
+        # P3: any wrong figure that feeds the valuation or verdict is material.
+        self.assertIn("however small the error", p)
+
     def test_rerun_overwrites_atomically(self):
         with support.TempDir() as tmp:
             w = GradeWorld(tmp)

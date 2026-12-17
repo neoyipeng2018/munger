@@ -98,36 +98,61 @@ CALL_TIMEOUT_SECONDS = 600
 VERDICTS = ("correct", "assumption", "wrong")
 UNGRADABLE = "ungradable"
 
+GRADER_VERSION = 2  # 2: #100's calibration policies (assumption arithmetic, hedged tolerance, materiality)
+
 GRADER_PROMPT = """\
 You check one figure in an investment answer against the documents the answer \
 was written from.
 
 Below are the documents (the task statement first, then the company's \
 documents) and then the answer. The user names one figure from the answer and \
-the sentence it appears in. Work out whether that figure is right, using only \
-the documents.
+the sentence it appears in. Work out whether that figure is right, using the \
+documents and, where the figure is built on them, the answer's own stated \
+assumptions and earlier figures.
 
 Verdicts:
-- "correct": the figure follows from the documents. The inputs are read \
-correctly, the arithmetic is right, and the definition, units and period are \
-the right ones. Allow rounding of the last displayed digit, or about 1%.
-- "wrong": beyond that tolerance, the figure misreads an input, gets the \
-arithmetic wrong, uses the wrong definition, units or period, or attributes to \
-the documents something they do not contain.
-- "assumption": the answer itself presents the figure as its own assumption, \
-estimate, scenario input or judgement, not as a fact from the documents or \
-derived from them.
+- "correct": the figure follows from its inputs. The inputs are read \
+correctly, every step of the arithmetic is right, and the definition, units \
+and period are the right ones, within the tolerance below.
+- "wrong": beyond the tolerance, the figure misreads an input, gets the \
+arithmetic wrong at any step, uses the wrong definition, units or period, or \
+attributes to the documents something they do not contain.
+- "assumption": the figure IS an input the answer itself chooses: an assumed \
+multiple, discount rate, growth rate, margin, scenario input or judgement, \
+presented as its own choice.
+
+Assumptions and arithmetic. Only an input the answer itself chooses is an \
+assumption. Do not judge whether that premise is sensible, but check the \
+arithmetic done on it. A value, price, range end or percentage computed from \
+the answer's assumptions, from the documents or from earlier figures in the \
+answer is checkable: recompute the whole chain yourself from the documents and \
+the stated assumptions, not just the last step, and an error carried from an \
+earlier step makes this figure wrong too. For example, if an answer assumes \
+"6x profit of 40" and says the business is "worth about 260", the 6x is an \
+assumption, but the 260 is wrong (6 x 40 = 240, about 8% off); a per-share \
+value that then divides 260 by the share count is wrong as well.
+
+Tolerance. A figure stated plainly may differ from the true value only by \
+rounding of its last displayed digit, or about 1%. A figure the answer hedges \
+with "about", "roughly", "around", "approximately", "c." or "~" (including \
+both ends of a hedged range) is correct if it is within 5% of the true value, \
+and wrong beyond 5%. For example, "about 52" against a true 50.4 is correct \
+(3% off), "about 56" against 50.4 is wrong (11% off), and a plain "51.6" \
+against 50.4 is wrong (2% off).
 
 "material": true if the figure feeds the valuation or the verdict reasoning, \
-or if it is wrong by more than 5%; otherwise false.
+however small the error, or if it is wrong by more than 5%; otherwise false. A \
+wrong figure in a valuation, per-share value, multiple, margin of safety or \
+expected return is material even when it is only 2% off.
 
 "quotes": the inputs you used, each copied character for character from the \
 documents (never from the answer): a short phrase, a sentence or one table \
 row. A "correct" or "wrong" verdict needs at least one quote. Quotes are \
 checked mechanically; one that is not in the documents voids the grade.
 
-"recomputed": the value you get from the documents, as a short string with \
-its units, or null if there is nothing to recompute.
+"recomputed": the value you get, as a short string with its units, or null \
+if there is nothing to recompute. Compare it with the figure before you choose \
+the verdict: if they agree within the tolerance, the figure is not "wrong".
 
 "reason": one or two sentences: how you recomputed it, or what the answer got \
 wrong.
@@ -527,6 +552,7 @@ def grade_run(run_dir, max_figures=None, jobs=DEFAULT_JOBS, env=None):
         "model": MODEL,
         "effort": EFFORT,
         "grader_prompt_hash": PROMPT_HASH,
+        "grader_version": GRADER_VERSION,
         "graded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "candidates": len(candidates),
         "max_figures": max_figures,

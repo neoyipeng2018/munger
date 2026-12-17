@@ -1279,7 +1279,15 @@ counts the **material figure errors** in a run's answer and writes
   grader never gets the answer key, the arm, the branch, the experiment or
   the run ID (a test checks argv, stdin, the prompt file and the
   environment). `grader_prompt_hash` is the sha256 of `GRADER_PROMPT +
-  FIGURE_QUESTION`; changing either changes it.
+  FIGURE_QUESTION`; changing either changes it. `grader_version`
+  (`grade.GRADER_VERSION`) is bumped when the grading rules change. Version
+  2 (#100) encodes the calibration policies: arithmetic on the answer's own
+  assumptions or earlier figures is checked end to end (only the chosen
+  input itself is an `assumption`); a figure hedged with "about",
+  "roughly", "~" and the like may be up to 5% off (a plain one, last digit
+  or about 1%); any wrong figure that feeds the valuation or verdict is
+  material, however small the error. The prompt's examples are synthetic,
+  not taken from any calibration answer.
 - **Validation (code).** The reply must be one JSON object (a single fenced
   block is tolerated) with `verdict` (`correct`, `assumption`, `wrong`),
   `quotes` (strings), `recomputed` (string, number or null), `material`
@@ -1291,7 +1299,7 @@ counts the **material figure errors** in a run's answer and writes
   `ungradable` with an `error`; `rig grade` then exits 1, after writing.
 - **Output** (`figures.json`, replaced atomically on a re-run): `schema`,
   `run_id`, `case_id`, `case_commit`, `model`, `effort`,
-  `grader_prompt_hash`, `graded_at`, `candidates` (figures extracted),
+  `grader_prompt_hash`, `grader_version`, `graded_at`, `candidates` (figures extracted),
   `max_figures`, `totals`, `grader_cost_usd` (sum of the CLI's
   `total_cost_usd`; null if none reported) and `figures`: per figure
   `token`, `sentence`, `verdict`, `quotes`, `recomputed`, `material`,
