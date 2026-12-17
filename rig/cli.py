@@ -22,7 +22,7 @@ EXIT_NOT_IMPLEMENTED = 3
 # check (#24, rig/check.py); key (#22, rig/keys.py); export (#25, rig/export.py);
 # score (#31, rig/score.py); run (#26, rig/runner.py); lock (#40, rig/lock.py);
 # selftest (#34, rig/selftest.py); leak-check (#44, rig/leak.py);
-# shakedown (#36, rig/shakedown.py); run-arm (#41, rig/arm.py).
+# shakedown (#36, rig/shakedown.py); run-arm (#41, rig/arm.py); grade (#99, rig/grade.py).
 STUBS = ()
 
 
@@ -243,6 +243,32 @@ def cmd_run_arm(args):
     return arm.run(args)
 
 
+def _configure_grade(parser):
+    # rig/grade.py imports rig/runline.py (a RUNNER_FILES module): imported when
+    # needed, as in cmd_export; so its options are declared here.
+    parser.add_argument("run_dir", help="run directory holding answer.md and record.json")
+    parser.add_argument("--max-figures", type=_positive_int, default=None, metavar="N",
+                        help="grade only the first N figures, in answer order")
+    parser.add_argument("--jobs", type=_positive_int, default=4, metavar="N",
+                        help="grader calls in parallel (default 4)")
+
+
+def _positive_int(value):
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number: %r" % value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1: %r" % value)
+    return n
+
+
+def cmd_grade(args):
+    """Grade a run's derived figures into <run_dir>/figures.json (rig/grade.py)."""
+    from rig import grade
+    return grade.run(args)
+
+
 def cmd_runner_version(args):
     print(version.runner_version())
     return 0
@@ -338,6 +364,10 @@ def build_parser():
                                           "anything private; with --out, write it only if clean")
     leak.configure(p)
     p.set_defaults(func=leak.run)
+    p = sub.add_parser("grade", help="grade the derived figures in a run's answer, one grader "
+                                     "call per figure; write <run_dir>/figures.json")
+    _configure_grade(p)
+    p.set_defaults(func=cmd_grade)
     p = sub.add_parser("paths", help="print the resolved roots (env overrides applied) as JSON")
     p.set_defaults(func=cmd_paths)
     p = sub.add_parser("runner-version", help="print RUNNER_VERSION")
