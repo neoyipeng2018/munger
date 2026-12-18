@@ -1287,7 +1287,8 @@ counts the **material figure errors** in a run's answer and writes
   "roughly", "~" and the like may be up to 5% off (a plain one, last digit
   or about 1%); any wrong figure that feeds the valuation or verdict is
   material, however small the error. The prompt's examples are synthetic,
-  not taken from any calibration answer.
+  not taken from any calibration answer. Version 3 adds `answer_quotes`
+  (below).
 - **Validation (code).** The reply must be one JSON object (a single fenced
   block is tolerated) with `verdict` (`correct`, `assumption`, `wrong`),
   `quotes` (strings), `recomputed` (string, number or null), `material`
@@ -1295,14 +1296,18 @@ counts the **material figure errors** in a run's answer and writes
   is a `correct`/`wrong` grade with no quote, and any grade with a quote not
   found in the documents or `TASK.md` after collapsing whitespace and
   dropping `|`, `*` and backticks (a quote from the answer itself does not
-  count). A failed call (non-zero exit, no result, `is_error`) is
+  count). Inputs the grader takes from the answer (its own assumptions or
+  earlier figures) go in the optional `answer_quotes` (strings), each of
+  which must be in the answer, normalised the same way, or the figure is
+  `ungradable`; they never replace the document quote a `correct`/`wrong`
+  grade needs. A failed call (non-zero exit, no result, `is_error`) is
   `ungradable` with an `error`; `rig grade` then exits 1, after writing.
 - **Output** (`figures.json`, replaced atomically on a re-run): `schema`,
   `run_id`, `case_id`, `case_commit`, `model`, `effort`,
   `grader_prompt_hash`, `grader_version`, `graded_at`, `candidates` (figures extracted),
   `max_figures`, `totals`, `grader_cost_usd` (sum of the CLI's
   `total_cost_usd`; null if none reported) and `figures`: per figure
-  `token`, `sentence`, `verdict`, `quotes`, `recomputed`, `material`,
+  `token`, `sentence`, `verdict`, `quotes`, `answer_quotes`, `recomputed`, `material`,
   `reason` (plus `model_verdict` when validation overrode it, `raw_reply`
   when it was not JSON, `error` when the call failed). `totals`:
   `figures_checked` = correct + wrong, `figure_errors` = wrong and

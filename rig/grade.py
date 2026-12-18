@@ -98,7 +98,8 @@ CALL_TIMEOUT_SECONDS = 600
 VERDICTS = ("correct", "assumption", "wrong")
 UNGRADABLE = "ungradable"
 
-GRADER_VERSION = 2  # 2: #100's calibration policies (assumption arithmetic, hedged tolerance, materiality)
+GRADER_VERSION = 3  # 2: #100's calibration policies (assumption arithmetic, hedged tolerance,
+# materiality); 3: answer_quotes, the answer's own inputs, checked against the answer
 
 GRADER_PROMPT = """\
 You check one figure in an investment answer against the documents the answer \
@@ -150,6 +151,11 @@ documents (never from the answer): a short phrase, a sentence or one table \
 row. A "correct" or "wrong" verdict needs at least one quote. Quotes are \
 checked mechanically; one that is not in the documents voids the grade.
 
+"answer_quotes": the inputs you took from the answer itself (its own stated \
+assumptions or earlier figures), each copied character for character from the \
+answer, or [] if none. Never put answer text in "quotes", and never put \
+document text here. These are checked mechanically against the answer.
+
 "recomputed": the value you get, as a short string with its units, or null \
 if there is nothing to recompute. Compare it with the figure before you choose \
 the verdict: if they agree within the tolerance, the figure is not "wrong".
@@ -159,7 +165,8 @@ wrong.
 
 Reply with exactly one JSON object and nothing else:
 {"verdict": "correct" | "wrong" | "assumption", "quotes": ["..."], \
-"recomputed": "..." | null, "material": true | false, "reason": "..."}
+"answer_quotes": ["..."], "recomputed": "..." | null, "material": true | false, \
+"reason": "..."}
 """
 
 FIGURE_QUESTION = """\
@@ -362,6 +369,9 @@ def _parse_reply(text):
     quotes = reply["quotes"]
     if not isinstance(quotes, list) or not all(isinstance(q, str) for q in quotes):
         raise ValueError("quotes is not a list of strings")
+    answer_quotes = reply.setdefault("answer_quotes", [])
+    if not isinstance(answer_quotes, list) or not all(isinstance(q, str) for q in answer_quotes):
+        raise ValueError("answer_quotes is not a list of strings")
     rec = reply["recomputed"]
     if isinstance(rec, bool) or not (rec is None or isinstance(rec, (str, int, float))):
         raise ValueError("recomputed is not a string, a number or null")
@@ -372,15 +382,17 @@ def _parse_reply(text):
     return reply
 
 
-def judge(text, corpus):
+def judge(text, corpus, answer_corpus=""):
     """One figure's grade from the model's reply ``text``; ``corpus`` is the
-    normalised documents. Returns the record's verdict fields."""
+    normalised documents and ``answer_corpus`` the normalised answer. Returns
+    the record's verdict fields."""
     try:
         reply = _parse_reply(text)
     except ValueError as exc:
-        return {"verdict": UNGRADABLE, "quotes": [], "recomputed": None, "material": None,
-                "reason": "ungradable: %s" % exc, "raw_reply": text[:2000]}
+        return {"verdict": UNGRADABLE, "quotes": [], "answer_quotes": [], "recomputed": None,
+                "material": None, "reason": "ungradable: %s" % exc, "raw_reply": text[:2000]}
     out = {"verdict": reply["verdict"], "quotes": reply["quotes"],
+           "answer_quotes": reply["answer_quotes"],
            "recomputed": reply["recomputed"], "material": reply["material"],
            "reason": reply["reason"]}
     problem = None
@@ -390,6 +402,9 @@ def judge(text, corpus):
         if not _normalise(q) or _normalise(q) not in corpus:
             problem = "quote not found in the documents: %r" % q
             break
+    for q in reply["answer_quotes"]:
+        if not problem and (not _normalise(q) or _normalise(q) not in answer_corpus):
+            problem = "answer quote not in the answer: %r" % q
     if problem:
         out.update(verdict=UNGRADABLE, model_verdict=reply["verdict"],
                    reason="ungradable: %s (grader said %s: %s)" % (problem, reply["verdict"],
@@ -512,6 +527,7 @@ def grade_run(run_dir, max_figures=None, jobs=DEFAULT_JOBS, env=None):
     candidates = extract(answer, texts)
     figures = candidates if max_figures is None else candidates[:max_figures]
     corpus = _normalise("\n".join(texts))
+    answer_corpus = _normalise(answer)
     call_env = call_environment(env)
     workdir = tempfile.mkdtemp(prefix="rig-grade-")
     try:
@@ -530,10 +546,10 @@ def grade_run(run_dir, max_figures=None, jobs=DEFAULT_JOBS, env=None):
         rec = dict(figure)
         if error:
             errors.append("%s: %s" % (figure["token"], error))
-            rec.update(verdict=UNGRADABLE, quotes=[], recomputed=None, material=None,
+            rec.update(verdict=UNGRADABLE, quotes=[], answer_quotes=[], recomputed=None, material=None,
                        reason="ungradable: %s" % error, error=error)
         else:
-            rec.update(judge(text, corpus))
+            rec.update(judge(text, corpus, answer_corpus))
         if cost is not None:
             costs.append(cost)
         graded.append(rec)

@@ -235,6 +235,38 @@ class TestVerdicts(unittest.TestCase):
         res, out = self.run_with(correct(quotes=["net cash per share is SEK 98.6"]))
         self.assertEqual(out["figures"][0]["verdict"], "ungradable")
 
+    def test_answer_quotes_back_the_answers_own_inputs(self):
+        # #100: inputs taken from the answer (its own assumptions or earlier
+        # figures) go in answer_quotes, checked against the answer text.
+        res, out = self.run_with(correct(answer_quotes=["Net cash per share is SEK 98.6."]))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        f = out["figures"][0]
+        self.assertEqual(f["verdict"], "correct")
+        self.assertEqual(f["answer_quotes"], ["Net cash per share is SEK 98.6."])
+        self.assertEqual(f["quotes"], [QUOTE])
+
+    def test_answer_quote_not_in_the_answer_is_ungradable(self):
+        res, out = self.run_with(correct(answer_quotes=["Net cash per share is SEK 99.9."]))
+        f = out["figures"][0]
+        self.assertEqual(f["verdict"], "ungradable")
+        self.assertIn("not in the answer", f["reason"])
+
+    def test_answer_quotes_alone_do_not_support_a_grade(self):
+        # At least one document quote is still required for correct/wrong.
+        res, out = self.run_with(correct(quotes=[], answer_quotes=["Net cash per share is SEK 98.6."],
+                                         verdict="wrong"))
+        self.assertEqual(out["figures"][0]["verdict"], "ungradable")
+
+    def test_answer_quotes_must_be_strings(self):
+        res, out = self.run_with(correct(answer_quotes="Net cash per share"))
+        self.assertEqual(out["figures"][0]["verdict"], "ungradable")
+
+    def test_reply_without_answer_quotes_is_fine(self):
+        res, out = self.run_with(correct())
+        f = out["figures"][0]
+        self.assertEqual(f["verdict"], "correct")
+        self.assertEqual(f["answer_quotes"], [])
+
     def test_no_quote_is_ungradable(self):
         res, out = self.run_with(correct(quotes=[], verdict="wrong"))
         self.assertEqual(out["figures"][0]["verdict"], "ungradable")
@@ -313,8 +345,8 @@ class TestTotalsAndRecord(unittest.TestCase):
         with support.TempDir() as tmp:
             w = GradeWorld(tmp)
             self.assertEqual(w.grade().returncode, 0)
-            self.assertEqual(grade.GRADER_VERSION, 2)
-            self.assertEqual(w.figures()["grader_version"], 2)
+            self.assertEqual(grade.GRADER_VERSION, 3)
+            self.assertEqual(w.figures()["grader_version"], 3)
 
     def test_prompt_states_the_calibration_policies(self):
         # #100's adjudicated policies, each in the fixed instructions.
