@@ -47,6 +47,23 @@ Reported for both arms; none has a vote in the outcome.
 - Addition activity: firings, what they named, and whether and how the named reports were read afterwards (the baseline arm must show no firings).
 - Observed run-to-run and between-case variance, for sizing the next experiment.
 - Compactions per run per arm, and decisive facts found per run (a check of each case's unique identifiers in the answer); computed after the runs by private scripts (#106).
+- Key-figure errors per run per arm (the task's strict-definition key-figures block checked against each case's numeric model; a regression guard with no vote: the error rate should not rise); computed after the runs by private scripts (#106).
+- Hook firings per run (blocks issued by the addition's Stop hook, at most one per run), from the run records' activity lists.
+
+## Merge criterion (#106)
+
+Set before any experiment run (issue #106, comment of 2026-12-18 "Merge criterion, set before any experiment run", which applies the same criterion to this cheap variant, #107). The rule's outcome above is reported as the rule decides it, but the merge decision for this branch is stricter:
+
+1. The rule calls a **Win** on read coverage; and
+2. the secondary metric, the defensible-verdict hit rate paired by case, improves with an exact one-sided sign-flip p < 0.05, with no case worse.
+
+The branch merges into `main` only if both hold. With 6 cases, p < 0.05 needs at least 5 of 6 cases improved. If only the first holds, the outcome is recorded as **"coverage win, decision effect not shown"** and the branch does not merge. Unlike experiment 001, this hook does not require reading, so whether coverage rises at all is an open question here.
+
+## Disclosure
+
+The design was informed by a pilot run before this pre-registration: 3 plain-`main` runs and 3 runs of experiment 001's full-read branch on each of two large pilot cases of the same kind. One of those two pilot cases, after its sensors were revised, is in this case set; the other is not. The pilot showed plain `main` reading a small share of each dossier and missing buried facts, and the full-read branch reading nearly all reports at about 7 times the cost per run; this variant tests whether a one-time nudge gets most of that gain more cheaply. The pilot runs are not part of either arm and are not reused. Each case in the set also had a 3-run plain-`main` shakedown (#36) on an earlier `main`; those runs are not experiment runs and are not reused.
+
+This experiment is pre-registered at the same time as experiment 001 (`coverage-read-before-stop`), before 001's baseline starts, so that its baseline arm reuses 001's baseline runs through the rig's baseline reuse (same `main` commit, runner version, case trees, model, effort and Claude Code version).
 
 ## Design
 
