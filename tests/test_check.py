@@ -232,6 +232,32 @@ class Rules(CheckTest):
         got = self.assertViolations([("dossier_size", "cases/C01/documents", None)])
         self.assertIn("25,000", got[0]["detail"])
 
+    # The case set's range (#106): cases/DOSSIER_WORDS, read from the same
+    # source as the case (working copy, or the ref with --ref).
+
+    def test_the_case_sets_range_replaces_the_default(self):
+        self.write("cases/DOSSIER_WORDS", "1,000-2,000\n")
+        got = self.assertViolations([("dossier_size", "cases/C01/documents", None)])
+        self.assertIn("want 1,000-2,000", got[0]["detail"])
+        self.write("cases/DOSSIER_WORDS", "20000-30000\n")
+        self.assertEqual(self.check(), [])
+
+    def test_the_range_is_read_at_the_ref_with_ref(self):
+        self.write("cases/DOSSIER_WORDS", "1000-2000\n")  # uncommitted: --ref ignores it
+        self.assertEqual(self.check("--ref"), [])
+        git(self.world, "add", "cases/DOSSIER_WORDS")
+        git(self.world, "commit", "-q", "-m", "range")
+        self.assertEqual([v["rule"] for v in self.check("--ref")], ["dossier_size"])
+
+    def test_a_malformed_range_is_an_error(self):
+        for bad in ("300000\n", "450000-300000\n", "a-b\n", "0-10\n", "1-2\n3-4\n"):
+            with self.subTest(bad=bad):
+                self.write("cases/DOSSIER_WORDS", bad)
+                res = self.world.rig("check", "C01", "--json")
+                self.assertEqual(res.returncode, EXIT_FAILURE)
+                self.assertIn("DOSSIER_WORDS", res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+
     def test_task_md_differs_from_a_fresh_render(self):
         task = "cases/C01/TASK.md"
         self.write(task, self.read(task).replace("Treat ", "Please treat ", 1))

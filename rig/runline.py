@@ -71,7 +71,13 @@ EFFORT = "medium"
 SETTING_SOURCES = "project"
 TOOLS = ("Read", "Bash", "Edit", "Write", "Skill", "Task", "ToolSearch")
 PERMISSION_MODE = "dontAsk"
-MAX_TURNS = 60
+# Sized for reading a whole large dossier (#106). The scale pilot's
+# read-before-stop runs reported up to 138 turns (num_turns) under
+# --max-turns 60 without an error_max_turns result: Claude Code 2.1.341 did
+# not count them as one stretch (no stretch between a Stop-hook block and a
+# compaction exceeded 60). 300 keeps full-dossier reading clear of the limit
+# however it is counted.
+MAX_TURNS = 300
 OUTPUT_FORMAT = "stream-json"
 # The Claude Code version every run must report in system/init (#29): the one
 # the rig, its fixtures and the probe self-test (#34) were checked against.

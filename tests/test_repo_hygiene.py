@@ -16,6 +16,19 @@ def tracked_files():
     return [p for p in out.decode("utf-8").split("\0") if p]
 
 
+def current_branch():
+    res = subprocess.run(["git", "symbolic-ref", "-q", "--short", "HEAD"],
+                         cwd=str(support.REPO_ROOT), capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def experiment_arm(branch):
+    """An experiment's treatment branch (``coverage-*``, as #16 and the read-plan
+    arm are named, or ``exp/NNN-<slug>``, rig init's rule): it carries a
+    harness by design and is never merged unless it wins (#106)."""
+    return bool(branch) and (branch.startswith("coverage-") or branch.startswith("exp/"))
+
+
 def case_or_key_files(files):
     """Tracked paths that look like real case content or answer keys.
 
@@ -39,9 +52,18 @@ class Hygiene(unittest.TestCase):
             self.skipTest("not a git checkout")
 
     def test_no_harness_files(self):
+        if experiment_arm(current_branch()):
+            self.skipTest("an experiment arm carries its harness")
         bad = [f for f in self.files
                if f.startswith(".claude/") or f.split("/")[-1] in ("CLAUDE.md", "AGENTS.md")]
         self.assertEqual(bad, [])
+
+    def test_only_experiment_arms_may_carry_a_harness(self):
+        for branch in ("coverage-read-before-stop", "coverage-read-plan", "exp/002-read-plan"):
+            self.assertTrue(experiment_arm(branch), branch)
+        for branch in ("main", "rig/106-scale", "hook/35-read-before-stop", None, "",
+                       "experiments", "my-coverage-fix"):
+            self.assertFalse(experiment_arm(branch), branch)
 
     def test_no_case_repo_or_key_files_are_committed(self):
         # Cases and keys live only in private repos; tests build synthetic ones at run time.

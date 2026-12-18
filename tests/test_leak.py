@@ -407,8 +407,17 @@ class JsonRules(LeakBase):
         doc = json.loads(json.dumps(CLEAN_JSON))
         doc["skips"][0]["position"] = "third"
         self.refused_json(doc, "report_position", location="$.skips[0].position")
-        doc["skips"][0]["position"] = 11
+        doc["skips"][0]["position"] = 0
         self.refused_json(doc, "report_position", location="$.skips[0].position")
+        doc["skips"][0]["position"] = leak.MAX_POSITION + 1
+        self.refused_json(doc, "report_position", location="$.skips[0].position")
+
+    def test_a_large_dossiers_positions_are_allowed(self):
+        # Spec v3 (#106): cases of about 100 reports, so positions run past 10.
+        doc = json.loads(json.dumps(CLEAN_JSON))
+        doc["skips"][0]["position"] = 120
+        doc["by_position"] = {"120": {"count": 5}}
+        self.assert_clean(json.dumps(doc, indent=2, sort_keys=True) + "\n", ".json")
 
     def test_a_length_bucket_must_be_one_of_the_buckets(self):
         doc = json.loads(json.dumps(CLEAN_JSON))

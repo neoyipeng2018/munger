@@ -18,6 +18,16 @@ Confirmation runs are left out.
   ``null`` when no run has a valid verdict. Verdicts are read again from
   each run's ``answer.md`` (``final`` does not keep them).
 
+**Secondary metric** (public; #106, pre-registered in PREREG.md, no vote):
+the defensible-verdict hit rate, paired by case as the primary metric is. A
+run scores 1 if its verdict is in the case's defensible set, else 0 (a
+``missing`` or ``invalid`` verdict is not a defensible one); a case's score
+is the mean over its runs; ``baseline_mean`` and ``treatment_mean`` are the
+means over cases; ``mean_lift`` is the mean per-case difference (treatment
+minus baseline); ``p`` is ``stats.sign_flip_p`` on those differences (exact,
+one-sided, treatment > baseline); ``improved``/``worse``/``flat`` count the
+cases. Exact fractions until published.
+
 **Skips** (public): a report is skipped in a run when the scorer finds its
 sensor in no tool result (``reports_unread``, the outcome's own measure).
 Counted over report-runs, per arm: ``count`` (runs x cases with a report
@@ -37,8 +47,9 @@ refuses and writes nothing. Not a RUNNER_FILES module.
 """
 
 import collections
+from fractions import Fraction
 
-from rig import leak, paths, report, score, verdict
+from rig import leak, paths, report, rule, score, stats, verdict
 
 ARMS = ("baseline", "treatment")
 LENGTH_BUCKETS = leak.LENGTH_BUCKETS  # <2k, 2-5k, 5-10k words
@@ -132,6 +143,28 @@ def _arm_summary(runs, cases):
     ])
 
 
+def _secondary(runs, cases):
+    """The pre-registered secondary metric (see the module docstring)."""
+    means = {}
+    for a in ARMS:
+        per_case = []
+        for c in cases:
+            hits = [Fraction(int(r["verdict_hit"] is True)) for r in runs
+                    if r["arm"] == a and r["case_id"] == c]
+            per_case.append(sum(hits) / len(hits))
+        means[a] = per_case
+    diffs = [t - b for b, t in zip(means["baseline"], means["treatment"])]
+    return collections.OrderedDict([
+        ("metric", rule.SECONDARY_METRIC), ("n_cases", len(cases)),
+        ("baseline_mean", float(sum(means["baseline"]) / len(cases))),
+        ("treatment_mean", float(sum(means["treatment"]) / len(cases))),
+        ("mean_lift", float(sum(diffs) / len(diffs))),
+        ("p", stats.sign_flip_p([float(d) for d in diffs])),
+        ("improved", sum(d > 0 for d in diffs)), ("worse", sum(d < 0 for d in diffs)),
+        ("flat", sum(d == 0 for d in diffs)),
+    ])
+
+
 def _skips(runs, field, values):
     rows = []
     for value in values:
@@ -161,6 +194,7 @@ def compute(result, env=None):
     out = collections.OrderedDict()
     for a in ARMS:
         out[a] = _arm_summary([r for r in runs if r["arm"] == a], cases)
+    out["secondary"] = _secondary(runs, cases)
     out["skips"] = collections.OrderedDict([
         ("by_position", _skips(runs, "position", positions)),
         ("by_length_bucket", _skips(runs, "length_bucket", LENGTH_BUCKETS))])
@@ -170,7 +204,7 @@ def compute(result, env=None):
 
 def public(diagnostics):
     """The ``reading`` entry of ``results.public.json``: aggregates only."""
-    return collections.OrderedDict((k, diagnostics[k]) for k in ARMS + ("skips",))
+    return collections.OrderedDict((k, diagnostics[k]) for k in ARMS + ("secondary", "skips"))
 
 
 def private(diagnostics):
@@ -208,6 +242,18 @@ def render(result):
                         _pct(s["mean_line_share"]), _pct(s["verdict_hit_rate"]),
                         s["verdict_hits"], s["verdict_misses"], s["verdict_missing"],
                         s["verdict_invalid"]))
+    sec = d["secondary"]
+    lines += ["", "### Secondary metric: defensible-verdict hit rate", "",
+              "Pre-registered in PREREG.md; no vote in the outcome. A run scores 1 if its "
+              "verdict is in the case's defensible set, else 0 (a missing or invalid verdict "
+              "included); a case's score is the mean over its runs, paired by case as the "
+              "primary metric is.", "",
+              "- Baseline %s, treatment %s over %d cases: mean lift %s points."
+              % (_pct(sec["baseline_mean"]), _pct(sec["treatment_mean"]), sec["n_cases"],
+                 report.points(sec["mean_lift"], sign=True)),
+              "- Exact one-sided sign-flip test (treatment > baseline): p = %s; improved %d, "
+              "worse %d, flat %d." % (report.p_text(sec["p"]), sec["improved"], sec["worse"],
+                                      sec["flat"])]
     lines += ["", "### Skips", "",
               "A report is skipped in a run when its sensor is in no tool result (as read "
               "coverage counts). Report-runs skipped, by position in the dossier and by "

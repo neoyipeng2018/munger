@@ -192,6 +192,11 @@ The design below in machine-readable form (YAML subset, read by `rig.experiment.
 - Direction: {direction} (the treatment is expected to raise it)
 - Lift floor: {floor} points. A significant lift below {floor} points is **Not shown**.
 
+## Secondary metric
+
+- Metric: `{secondary}` ({secondary_text}).
+- It is pre-registered so that it cannot be chosen after the runs, and has no vote: the outcome is decided on the target metric above alone.
+
 ## Pre-registered diagnostics
 
 Reported for both arms; none has a vote in the outcome.
@@ -249,6 +254,7 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
         parameters_title=PARAMETERS, parameters=parameters,
         hypothesis=hypothesis.strip(), metric=metric, direction=direction,
         floor=floor, diagnostics=diagnostics, cases=cases, runs=runs,
+        secondary=rule.SECONDARY_METRIC, secondary_text=rule.SECONDARY_METRIC_TEXT,
         outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES),
         ceiling=_pct(rule.CEILING), power="%g" % rule.POWER, lift=lift,
         alpha="%g" % rule.ALPHA, stable=_pct(rule.STABLE_READ), stable_runs=stable_runs,

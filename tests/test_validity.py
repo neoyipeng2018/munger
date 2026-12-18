@@ -165,6 +165,29 @@ class Valid(ValidityBase):
         rec, _ = self.run_rule(fixture=self.fixture(events))
         self.assert_disposition(rec, "valid")
 
+    def test_compactions_and_several_result_events_are_valid(self):
+        # #106: the scale pilot's full-dossier runs compacted 2-3 times, and a
+        # run whose agent fanned out to background subagents ended with three
+        # result events (the main turn, then one per resumption as they
+        # reported). Such a run is valid, its turns are summed, and none of it
+        # is a max-turns flag.
+        def compact(n):
+            return {"type": "system", "subtype": "compact_boundary",
+                    "session_id": support.FIXTURE_SESSION, "uuid": "c%d" % n,
+                    "compact_metadata": {"trigger": "auto", "pre_tokens": 350000}}
+
+        def edit(events):
+            result = events[-1]
+            self.assertEqual(result["type"], "result")
+            events.insert(2, compact(1))
+            events.insert(-2, compact(2))
+            events[-1:] = [dict(result, num_turns=46), dict(result, num_turns=1),
+                           dict(result, num_turns=13)]
+        rec, _ = self.run_rule(fixture=self.edited(edit))
+        self.assert_disposition(rec, "valid")
+        self.assertEqual(rec["telemetry"]["results"], 3)
+        self.assertEqual(rec["telemetry"]["turns"], 60)
+
     def test_agent_changes_to_out_are_not_integrity_failures(self):
         # out/ is the agent's: an immutable, world-writable answer is collected as is.
         fake = {"chmod": {"out/answer.md": 0o666, "out": 0o777}}

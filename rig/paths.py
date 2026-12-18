@@ -341,6 +341,11 @@ def case_set_file(env=None):
     return cases_dir(env) / "SET"
 
 
+def dossier_words_file(env=None):
+    """``cases/DOSSIER_WORDS``: the dossier-size range ``rig check`` applies (#106)."""
+    return cases_dir(env) / "DOSSIER_WORDS"
+
+
 def cases_repo_path(path, env=None):
     """``path`` (inside the case repo) as the POSIX path git uses for it at a ref."""
     return Path(path).relative_to(cases_repo(env)).as_posix()
