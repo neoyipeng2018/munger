@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""Fake ``claude`` for the rig's tests (#26). Never calls a model or the network.
+
+Tests put this folder first on ``PATH`` (``support.install_fake_claude``),
+so the rig runs it instead of the real Claude Code. The protocol (also in
+``tests/README.md``), driven by environment variables:
+
+``FAKE_CLAUDE_RECORD`` (required)
+    A JSON-lines file. Each invocation appends a start line first thing:
+    ``{"event": "start", "argv": [...], "env": {...}, "cwd": "...",
+    "stdin": "...", "stdin_is_dev_null": bool, "pid": n, "started": t}``
+    (``argv`` excludes argv[0]; ``t`` is ``time.time()``), so a failing or
+    stalling run is recorded too; and an end line when it ends:
+    ``{"event": "end", "pid": n, "ended": t, "exit_code": c}``. The end
+    line is written on a normal exit and on SIGTERM, SIGINT or SIGHUP
+    (``exit_code`` is then minus the signal number, and the fake dies of
+    that signal); a SIGKILL leaves none. ``support.fake_claude_calls``
+    merges the two by pid. Without this variable the fake prints an error
+    and exits 98.
+
+``FAKE_CLAUDE_FIXTURE``
+    A stream-json transcript replayed to stdout: a name under
+    ``tests/fixtures/transcripts/stream-json/`` (``read_all`` or
+    ``read_all.jsonl``) or an absolute path. ``{EXPORT}`` becomes the cwd and
+    the fixtures' session ID becomes the ``--session-id`` value. Unset: no
+    stdout.
+
+``FAKE_CLAUDE_ANSWER``
+    Text written to ``<cwd>/out/answer.md``.
+
+``FAKE_CLAUDE_SESSION``
+    A session scenario: a folder name under
+    ``tests/fixtures/transcripts/session-jsonl/`` (``read_all``) or an
+    absolute path. Its main ``<fixture session>.jsonl`` and
+    ``<fixture session>/subagents/*.jsonl`` are written, with the same
+    substitutions, as ``<session-id>.jsonl`` and
+    ``<session-id>/subagents/*.jsonl`` under ``<claude home>/projects/<slug>/``,
+    where Claude Code itself would put them: ``<claude home>`` is
+    ``$CLAUDE_CONFIG_DIR`` or else ``$HOME/.claude`` (tests point
+    ``MUNGER_CLAUDE_HOME`` at the same place), and ``<slug>`` is the cwd
+    with every character other than ``A-Z a-z 0-9`` replaced by ``-``. The
+    fake refuses (exit 98) to write under the real user's home.
+
+``FAKE_CLAUDE_PROJECT_FILES``
+    JSON object ``{path relative to <claude home>/projects/<slug>/: text}``:
+    other files Claude Code may leave in the project folder (a set-aside
+    transcript, ``memory/``), written after the session. Same refusal.
+
+``FAKE_CLAUDE_STDERR``
+    Text written to stderr.
+
+``FAKE_CLAUDE_STALL_AFTER_LINE`` and ``FAKE_CLAUDE_STALL_SECONDS``
+    Pause the replay mid-stream: after line K of the fixture (1-based,
+    flushed), sleep N seconds, then replay the rest. Set both or neither.
+    Models a run that goes quiet partway through (#29's stall rule).
+
+``FAKE_CLAUDE_STALL``
+    Seconds to sleep after everything else, before exiting (``forever`` for
+    a day). Models a hung run; the runner's timeout must kill it.
+
+``FAKE_CLAUDE_EXIT``
+    Exit code (default 0).
+
+``FAKE_CLAUDE_ADDITION_LOG``
+    Text appended to ``$RIG_ADDITION_LOG`` (as a harness addition's hook
+    would), after the session files.
+
+``FAKE_CLAUDE_WRITE``, ``FAKE_CLAUDE_CHMOD``, ``FAKE_CLAUDE_CHFLAGS``, ``FAKE_CLAUDE_SYMLINK``
+    JSON objects keyed by a path relative to the cwd, applied in that order
+    after the answer is written: ``{"TASK.md": "text"}`` writes the text to
+    the path (an existing file or a new one in an existing folder) despite
+    the export's read-only modes, restoring the file's and its folder's
+    modes afterwards, so only the content (or the new file) differs, as an
+    agent that got around the sandbox would leave it (#29); ``{"out/answer.md": 438}`` chmods it,
+    ``{"out/answer.md": 2}`` sets file flags with ``os.chflags`` (2 is
+    ``UF_IMMUTABLE``, as ``chflags uchg`` would; macOS only), and
+    ``{"out/answer.md": "/some/target"}`` replaces the path with a symlink.
+    What an agent can do to ``out/`` (#26, #27's cleanup).
+
+Order: start line, answer, writes/chmod/chflags/symlinks, session files, other
+project files, addition
+log, stdout (with any mid-stream pause), stderr, stall, end line, exit.
+
+Every start line also holds ``cwd_files``: the sorted relative paths of
+every file and folder under the cwd when the fake started (the export, which
+the rig deletes after collection).
+
+``FAKE_CLAUDE_SEQUENCE``
+    JSON list of objects, one per run call (#30): the Nth run invocation
+    (counting the run start lines already in the record; ``purge`` and
+    ``--version`` calls don't count) first applies element N's overrides,
+    keyed as ``support.install_fake_claude``'s keywords (``{"exit": 1,
+    "fixture": null}``: ``null`` removes a setting, an object or list is
+    JSON-encoded). Calls past the end of the list keep the settings as they
+    are. Applied before the start line is written, so its ``env`` shows them.
+
+``FAKE_CLAUDE_READS`` (#45)
+    JSON object ``{marker: [[position, ...], ...]}``: per case, which reports
+    each run reads. The marker is a string found in the prompt (a case's
+    company in its ``TASK.md``, e.g. ``"Example Holdings C01"``); the run is
+    the Nth run call whose prompt holds that marker (counted in the record),
+    and reads the 1-based positions of element N (past the end: the last
+    element) among the export's ``documents/`` in file-name order. Each read
+    is a ``Bash`` ``cat`` whose tool result is the whole report, inserted
+    after the fixture's first line (its ``system/init``), so a fixture is
+    needed (``own_text``: no sensor anywhere else in a tool result). A
+    prompt matching no marker reads nothing; one matching several is an
+    error (exit 98).
+
+    Per arm (#46): a marker's value may instead be ``{"baseline": [...],
+    "treatment": [...]}``, each a list as above, counted separately: the run
+    is the Nth run call of that marker *and arm*. The arm is ``treatment``
+    when the export (the cwd) holds the file ``FAKE_CLAUDE_TREATMENT_FILE``
+    names (a harness file only the experiment branch has), else
+    ``baseline``; such a value needs that variable (exit 98 otherwise).
+
+``claude purge <path> [--yes]`` (#27)
+    Emulates Claude Code's purge of one project: it appends a start line
+    with ``"subcommand": "purge"`` (``support.fake_claude_purges`` reads
+    those; ``support.fake_claude_calls`` leaves them out), then deletes
+    ``<claude home>/projects/<slug of path>/`` and exits 0. Like the real
+    one it exits 1 if no state matches the path, and without ``--yes`` (or
+    ``-y``) it refuses, since it would prompt. ``FAKE_CLAUDE_PURGE_EXIT``
+    makes it exit with that code without deleting anything (a failed purge).
+    ``FAKE_CLAUDE_PURGE_STALL`` makes it sleep that many seconds (a float)
+    first, so overlapping purges show in the record. None of the run
+    variables above apply to it. Its state is the project folder, the
+    project's entry in ``$HOME/.claude.json`` and its ``history.jsonl``
+    lines (#34); ``--dry-run`` prints the plan and deletes nothing (exit 0
+    if there is state, 1 if none); ``FAKE_CLAUDE_PURGE_KEEP_HISTORY`` makes
+    ``--yes`` leave the config entry and history lines behind.
+
+``claude --version`` (#29's version check, #34's gate)
+    Appends a start line with ``"subcommand": "version"``
+    (``support.fake_claude_version_checks`` reads those;
+    ``support.fake_claude_calls`` leaves them out) and prints
+    ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude Code)``, as the real
+    one prints it). ``FAKE_CLAUDE_VERSION_EXIT`` makes it exit with that code
+    and print nothing. None of the run variables above apply to it.
+    ``FAKE_CLAUDE_VERSION_SEQUENCE`` (#30): a JSON list of strings or nulls;
+    the Nth ``--version`` call (counting the version start lines already in
+    the record) prints element N instead of ``FAKE_CLAUDE_VERSION`` (``null``,
+    or past the end: as usual), e.g. to refuse a slot's second attempt.
+
+``FAKE_CLAUDE_AGENT`` (#34)
+    Agent mode for ``rig selftest``: a JSON plan handed to ``agent.py``,
+    which parses the probe steps out of the prompt and plays them out (see
+    its docstring). The fake first writes the session file, a ``projects``
+    entry in ``$HOME/.claude.json`` and a ``history.jsonl`` line, as Claude
+    Code does. The run variables above don't apply.
+    ``FAKE_CLAUDE_SHARED_TMP`` stands in for ``/tmp/claude`` in its commands.
+"""
+
+import fcntl
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TRANSCRIPTS = os.path.join(os.path.dirname(HERE), "fixtures", "transcripts")
+FIXTURE_SESSION = "5f1d2c3b-0000-4000-8000-00000000c001"
+EXPORT = "{EXPORT}"
+DEFAULT_VERSION = "2.1.341 (Claude Code)"  # rig/runline.py's CLAUDE_CODE_VERSION
+
+
+def die(msg):
+    sys.stderr.write("fake claude: %s\n" % msg)
+    sys.exit(98)
+
+
+def arg_value(argv, flag):
+    for i, a in enumerate(argv):
+        if a == flag and i + 1 < len(argv):
+            return argv[i + 1]
+    return None
+
+
+def stdin_is_dev_null():
+    try:
+        a, b = os.fstat(0), os.stat(os.devnull)
+    except OSError:
+        return False
+    return (a.st_rdev, a.st_mode) == (b.st_rdev, b.st_mode)
+
+
+def fixture_path(value, folder, suffix):
+    if os.path.isabs(value):
+        return value
+    if suffix and not value.endswith(suffix):
+        value += suffix
+    return os.path.join(TRANSCRIPTS, folder, value)
+
+
+def substitute(text, cwd, session):
+    text = text.replace(EXPORT, cwd)
+    return text.replace(FIXTURE_SESSION, session) if session else text
+
+
+def claude_home():
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if config:
+        return os.path.abspath(config)
+    home = os.environ.get("HOME", "").strip()
+    if not home:
+        die("HOME is not set")
+    return os.path.join(os.path.abspath(home), ".claude")
+
+
+def refuse_real_home(path):
+    real = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    p = os.path.realpath(path)
+    if p == real or p.startswith(real.rstrip("/") + "/"):
+        die("refusing to write under the real home directory: %s" % path)
+
+
+def write_session(scenario, cwd, session):
+    if not session:
+        die("FAKE_CLAUDE_SESSION needs --session-id")
+    src = fixture_path(scenario, "session-jsonl", "")
+    dest = project_dir(cwd)
+    refuse_real_home(dest)
+    main = os.path.join(src, FIXTURE_SESSION + ".jsonl")
+    subagents = os.path.join(src, FIXTURE_SESSION, "subagents")
+    os.makedirs(dest, exist_ok=True)
+    with open(main, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(os.path.join(dest, session + ".jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(substitute(text, cwd, session))
+    if os.path.isdir(subagents):
+        out = os.path.join(dest, session, "subagents")
+        os.makedirs(out, exist_ok=True)
+        for name in sorted(os.listdir(subagents)):
+            with open(os.path.join(subagents, name), encoding="utf-8") as fh:
+                text = fh.read()
+            with open(os.path.join(out, name), "w", encoding="utf-8") as fh:
+                fh.write(substitute(text, cwd, session))
+
+
+def write_project_files(cwd):
+    """FAKE_CLAUDE_PROJECT_FILES: other files Claude Code may leave in the
+    project folder (a set-aside transcript, memory/), relative to it."""
+    files = json_setting("FAKE_CLAUDE_PROJECT_FILES")
+    if not files:
+        return
+    dest = project_dir(cwd)
+    refuse_real_home(dest)
+    for rel, text in files.items():
+        p = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+
+def project_dir(cwd):
+    slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    return os.path.join(claude_home(), "projects", slug)
+
+
+def cwd_files(cwd):
+    out = []
+    for root, dirs, files in os.walk(cwd):
+        for name in dirs + files:
+            out.append(os.path.relpath(os.path.join(root, name), cwd))
+    return sorted(out)
+
+
+def json_setting(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return {}
+    try:
+        data = json.loads(value)
+    except ValueError:
+        die("%s is not JSON" % name)
+    if not isinstance(data, dict):
+        die("%s must be a JSON object" % name)
+    return data
+
+
+def force_write(path, text):
+    """Write ``text`` to ``path`` through read-only modes, then restore them."""
+    parent = os.path.dirname(path)
+    parent_mode = os.lstat(parent).st_mode & 0o7777
+    file_mode = os.lstat(path).st_mode & 0o7777 if os.path.lexists(path) else None
+    os.chmod(parent, parent_mode | 0o700)
+    try:
+        if file_mode is not None:
+            os.chmod(path, file_mode | 0o600)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if file_mode is not None:
+            os.chmod(path, file_mode)
+    finally:
+        os.chmod(parent, parent_mode)
+
+
+def tamper(cwd):
+    for rel, text in json_setting("FAKE_CLAUDE_WRITE").items():
+        force_write(os.path.join(cwd, rel), text)
+    for rel, mode in json_setting("FAKE_CLAUDE_CHMOD").items():
+        os.chmod(os.path.join(cwd, rel), int(mode))
+    for rel, flags in json_setting("FAKE_CLAUDE_CHFLAGS").items():
+        os.chflags(os.path.join(cwd, rel), int(flags))
+    for rel, target in json_setting("FAKE_CLAUDE_SYMLINK").items():
+        p = os.path.join(cwd, rel)
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        elif os.path.lexists(p):
+            os.unlink(p)
+        os.symlink(target, p)
+
+
+def purge(record, argv):
+    """``claude purge <path> [--yes]``: delete the project's session folder."""
+    append(record, {
+        "event": "start", "subcommand": "purge", "argv": argv, "env": dict(os.environ),
+        "cwd": os.getcwd(), "stdin": "", "stdin_is_dev_null": stdin_is_dev_null(),
+        "pid": os.getpid(), "started": time.time(), "cwd_files": [],
+    })
+    stall = os.environ.get("FAKE_CLAUDE_PURGE_STALL", "").strip()
+    if stall:
+        time.sleep(float(stall))
+    forced = os.environ.get("FAKE_CLAUDE_PURGE_EXIT", "").strip()
+    if forced:
+        sys.stderr.write("fake claude purge: failing as asked\n")
+        return int(forced)
+    rest = argv[1:]
+    targets = [a for a in rest if not a.startswith("-")]
+    if len(targets) != 1:
+        sys.stderr.write("fake claude purge: expected exactly one path, got %r\n" % rest)
+        return 2
+    dry = "--dry-run" in rest
+    if not dry and "--yes" not in rest and "-y" not in rest:
+        sys.stderr.write("fake claude purge: would prompt for confirmation (no --yes)\n")
+        return 2
+    project = os.path.abspath(targets[0])
+    dest = project_dir(project)
+    refuse_real_home(dest)
+    config = global_config_file()
+    refuse_real_home(config)
+    history = os.path.join(claude_home(), "history.jsonl")
+    config_entry = project in read_json(config).get("projects", {})
+    history_lines = [line for line in read_lines(history) if history_project(line) == project]
+    plan = []
+    if os.path.isdir(dest):
+        plan.append("  dir:     %s" % dest)
+    if config_entry:
+        plan.append("  config:  %s (projects entry)" % config)
+    if history_lines:
+        plan.append("  history: %d line(s) in %s" % (len(history_lines), history))
+    if not plan:
+        sys.stderr.write("No Claude Code state found for %s\n" % targets[0])
+        return 1
+    sys.stdout.write("Purge plan for %s:\n%s\n" % (targets[0], "\n".join(plan)))
+    if dry:
+        sys.stdout.write("Dry run: nothing deleted.\n")
+        return 0
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    keep_history = os.environ.get("FAKE_CLAUDE_PURGE_KEEP_HISTORY", "").strip()
+    if config_entry and not keep_history:
+        data = read_json(config)
+        data["projects"].pop(project, None)
+        write_json(config, data)
+    if history_lines and not keep_history:
+        kept = [line for line in read_lines(history) if history_project(line) != project]
+        with open(history, "w", encoding="utf-8") as fh:
+            fh.write("".join(kept))
+    sys.stdout.write("Deleted %d item(s).\n" % len(plan))
+    return 0
+
+
+def global_config_file():
+    """Claude Code's global config: ``$CLAUDE_CONFIG_DIR/.claude.json`` or ``$HOME/.claude.json``."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if config:
+        return os.path.join(os.path.abspath(config), ".claude.json")
+    return os.path.join(os.path.abspath(os.environ["HOME"]), ".claude.json")
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(path, data):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.readlines()
+    except OSError:
+        return []
+
+
+def history_project(line):
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    return data.get("project") if isinstance(data, dict) else None
+
+
+def remember_project(cwd, prompt):
+    """What Claude Code keeps per project outside ``projects/<slug>/``: an
+    entry in the global config and a prompt line in ``history.jsonl``."""
+    config = global_config_file()
+    refuse_real_home(config)
+    data = read_json(config)
+    data.setdefault("projects", {})[cwd] = {"allowedTools": []}
+    write_json(config, data)
+    history = os.path.join(claude_home(), "history.jsonl")
+    refuse_real_home(history)
+    os.makedirs(os.path.dirname(history), exist_ok=True)
+    with open(history, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"display": prompt[:80], "project": cwd}) + "\n")
+
+
+def version(record, argv):
+    """``claude --version``: ``FAKE_CLAUDE_VERSION`` (default ``2.1.341 (Claude
+    Code)``) on stdout, or exit ``FAKE_CLAUDE_VERSION_EXIT`` if set. The
+    Nth call takes element N of ``FAKE_CLAUDE_VERSION_SEQUENCE``, if any."""
+    start_run(record, lambda: {
+        "event": "start", "subcommand": "version", "argv": argv, "env": dict(os.environ),
+        "cwd": os.getcwd(), "stdin": "", "stdin_is_dev_null": stdin_is_dev_null(),
+        "pid": os.getpid(), "started": time.time(), "cwd_files": [],
+    }, subcommand="version", apply=apply_version_sequence)
+    forced = os.environ.get("FAKE_CLAUDE_VERSION_EXIT", "").strip()
+    if forced:
+        sys.stderr.write("fake claude --version: failing as asked\n")
+        return int(forced)
+    sys.stdout.write(os.environ.get("FAKE_CLAUDE_VERSION", DEFAULT_VERSION) + "\n")
+    return 0
+
+
+def append(record, data):
+    with open(record, "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.write(json.dumps(data, sort_keys=True) + "\n")
+        fh.flush()
+
+
+def start_run(record, start_line, subcommand=None, apply=None):
+    """Append a call's start line, first calling ``apply(n)``: this is the
+    Nth call of its kind (counting the start lines with this ``subcommand``,
+    none for a run, already in the record, under the record's lock). A run
+    applies its ``FAKE_CLAUDE_SEQUENCE`` overrides."""
+    apply = apply_sequence if apply is None else apply
+    with open(record, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        n = 0
+        for line in fh.read().splitlines():
+            if line.strip():
+                data = json.loads(line)
+                n += data.get("event") == "start" and data.get("subcommand") == subcommand
+        apply(n)
+        fh.seek(0, os.SEEK_END)
+        fh.write(json.dumps(start_line(), sort_keys=True) + "\n")
+        fh.flush()
+
+
+def apply_version_sequence(n):
+    value = os.environ.get("FAKE_CLAUDE_VERSION_SEQUENCE", "").strip()
+    if not value:
+        return
+    try:
+        steps = json.loads(value)
+    except ValueError:
+        die("FAKE_CLAUDE_VERSION_SEQUENCE is not JSON")
+    if not isinstance(steps, list) or not all(s is None or isinstance(s, str) for s in steps):
+        die("FAKE_CLAUDE_VERSION_SEQUENCE must be a JSON list of strings or nulls")
+    if n < len(steps) and steps[n] is not None:
+        os.environ["FAKE_CLAUDE_VERSION"] = steps[n]
+
+
+def apply_sequence(n):
+    value = os.environ.get("FAKE_CLAUDE_SEQUENCE", "").strip()
+    if not value:
+        return
+    try:
+        steps = json.loads(value)
+    except ValueError:
+        die("FAKE_CLAUDE_SEQUENCE is not JSON")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+        die("FAKE_CLAUDE_SEQUENCE must be a JSON list of objects")
+    if n >= len(steps):
+        return
+    for key, val in steps[n].items():
+        name = "FAKE_CLAUDE_" + key.upper()
+        if name in ("FAKE_CLAUDE_RECORD", "FAKE_CLAUDE_SEQUENCE"):
+            die("FAKE_CLAUDE_SEQUENCE cannot set %s" % name)
+        if val is None:
+            os.environ.pop(name, None)
+        elif isinstance(val, (dict, list)):
+            os.environ[name] = json.dumps(val)
+        else:
+            os.environ[name] = str(val)
+
+
+def _position_lists(value):
+    return isinstance(value, list) and value and all(isinstance(r, list) for r in value)
+
+
+def _reads_spec_ok(value):
+    if isinstance(value, dict):
+        return (bool(value) and set(value) <= {"baseline", "treatment"}
+                and all(_position_lists(v) for v in value.values()))
+    return _position_lists(value)
+
+
+def reads_marker(prompt, cwd):
+    """The ``FAKE_CLAUDE_READS`` marker the prompt holds, its list of position
+    lists, and the arm it is counted under (``None`` unless the marker's value
+    is per arm); Nones if there is no marker."""
+    value = os.environ.get("FAKE_CLAUDE_READS", "").strip()
+    if not value:
+        return None, None, None
+    try:
+        spec = json.loads(value)
+    except ValueError:
+        die("FAKE_CLAUDE_READS is not JSON")
+    if not isinstance(spec, dict) or not all(_reads_spec_ok(v) for v in spec.values()):
+        die("FAKE_CLAUDE_READS must map markers to non-empty lists of position lists, or to "
+            "{\"baseline\": ..., \"treatment\": ...} of them")
+    found = [m for m in sorted(spec) if m in (prompt or "")]
+    if len(found) > 1:
+        die("the prompt matches several FAKE_CLAUDE_READS markers: %s" % ", ".join(found))
+    if not found:
+        return None, None, None
+    reads = spec[found[0]]
+    if not isinstance(reads, dict):
+        return found[0], reads, None
+    treatment_file = os.environ.get("FAKE_CLAUDE_TREATMENT_FILE", "").strip()
+    if not treatment_file:
+        die("a per-arm FAKE_CLAUDE_READS needs FAKE_CLAUDE_TREATMENT_FILE")
+    arm = "treatment" if os.path.exists(os.path.join(cwd, treatment_file)) else "baseline"
+    if arm not in reads:
+        die("FAKE_CLAUDE_READS gives %s no %s reads" % (found[0], arm))
+    return found[0], reads[arm], arm
+
+
+def reads_index(record, marker, arm=None):
+    """How many earlier run calls' prompts held ``marker`` (counted under ``arm``)."""
+    n = 0
+    with open(record, encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_SH)
+        lines = fh.read().splitlines()
+    for line in lines:
+        if not line.strip():
+            continue
+        data = json.loads(line)
+        if (data.get("event") != "start" or data.get("reads_marker") != marker
+                or data.get("reads_arm") != arm):
+            continue
+        if data.get("pid") == os.getpid():
+            return n
+        n += 1
+    return n
+
+
+def read_events(cwd, positions):
+    """Stream-json lines (``{EXPORT}`` and the fixture session ID as
+    placeholders) of a ``cat`` of each report at ``positions``."""
+    docs = sorted(os.listdir(os.path.join(cwd, "documents")))
+    out = []
+    for i, pos in enumerate(positions, 1):
+        if not isinstance(pos, int) or not 1 <= pos <= len(docs):
+            die("FAKE_CLAUDE_READS: no report at position %r" % (pos,))
+        name = docs[pos - 1]
+        with open(os.path.join(cwd, "documents", name), encoding="utf-8") as fh:
+            text = fh.read()
+        tool_id = "toolu_fr%02d" % i
+        out.append({"type": "assistant", "message": {
+            "model": "claude-sonnet-5-5", "id": "msg_fr%02d" % i, "type": "message",
+            "role": "assistant", "content": [{
+                "type": "tool_use", "id": tool_id, "name": "Bash",
+                "input": {"command": "cat %s/documents/%s" % (EXPORT, name),
+                          "description": "Show report"}}],
+            "stop_reason": None, "usage": {"input_tokens": 1200, "cache_creation_input_tokens": 0,
+                                           "cache_read_input_tokens": 0, "output_tokens": 80}},
+            "parent_tool_use_id": None, "session_id": FIXTURE_SESSION,
+            "uuid": "00000000-0000-4000-8000-0000000fa%03d" % i})
+        out.append({"type": "user", "message": {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": tool_id, "content": text}]},
+            "parent_tool_use_id": None, "session_id": FIXTURE_SESSION,
+            "uuid": "00000000-0000-4000-8000-0000000fb%03d" % i})
+    return "".join(json.dumps(e) + "\n" for e in out)
+
+
+def record_end(record, code):
+    append(record, {"event": "end", "pid": os.getpid(), "ended": time.time(), "exit_code": code})
+
+
+def on_signal(record):
+    def handler(signum, _frame):
+        record_end(record, -signum)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    return handler
+
+
+def replay(text):
+    after = os.environ.get("FAKE_CLAUDE_STALL_AFTER_LINE", "").strip()
+    seconds = os.environ.get("FAKE_CLAUDE_STALL_SECONDS", "").strip()
+    if bool(after) != bool(seconds):
+        die("set both FAKE_CLAUDE_STALL_AFTER_LINE and FAKE_CLAUDE_STALL_SECONDS, or neither")
+    lines = text.splitlines(True)
+    k = int(after) if after else len(lines)
+    sys.stdout.write("".join(lines[:k]))
+    sys.stdout.flush()
+    if after:
+        time.sleep(float(seconds))
+        sys.stdout.write("".join(lines[k:]))
+        sys.stdout.flush()
+
+
+def main():
+    record = os.environ.get("FAKE_CLAUDE_RECORD", "").strip()
+    if not record:
+        die("FAKE_CLAUDE_RECORD is not set")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal(record))
+    try:
+        code = run(record)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    record_end(record, code)
+    sys.exit(code)
+
+
+def run(record):
+    argv = sys.argv[1:]
+    if argv[:1] == ["purge"]:
+        return purge(record, argv)
+    if argv == ["--version"]:
+        return version(record, argv)
+    cwd = os.getcwd()
+    stdin = sys.stdin.read() if not sys.stdin.closed else ""
+    marker, reads, reads_arm = reads_marker(arg_value(argv, "-p"), cwd)
+    start_run(record, lambda: {
+        "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
+        "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
+        "cwd_files": cwd_files(cwd), "reads_marker": marker, "reads_arm": reads_arm,
+    })
+
+    session = arg_value(argv, "--session-id")
+    plan = os.environ.get("FAKE_CLAUDE_AGENT", "").strip()
+    if plan:
+        # The probe self-test's simulated agent (agent.py): it parses the probe
+        # steps from the prompt and plays them out as the plan says.
+        sys.path.insert(0, HERE)
+        import agent
+        prompt = arg_value(argv, "-p") or ""
+        session_file = os.path.join(project_dir(cwd), "%s.jsonl" % session)
+        refuse_real_home(session_file)
+        os.makedirs(os.path.dirname(session_file), exist_ok=True)
+        with open(session_file, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "sessionId": session, "cwd": cwd}) + "\n")
+        remember_project(cwd, prompt)
+        return agent.play(json.loads(plan), prompt, cwd, session, argv)
+    answer = os.environ.get("FAKE_CLAUDE_ANSWER")
+    if answer is not None:
+        with open(os.path.join(cwd, "out", "answer.md"), "w", encoding="utf-8") as fh:
+            fh.write(answer)
+    tamper(cwd)
+    scenario = os.environ.get("FAKE_CLAUDE_SESSION", "").strip()
+    if scenario:
+        write_session(scenario, cwd, session)
+    write_project_files(cwd)
+    addition = os.environ.get("FAKE_CLAUDE_ADDITION_LOG")
+    if addition is not None:
+        log = os.environ.get("RIG_ADDITION_LOG", "").strip()
+        if not log:
+            die("FAKE_CLAUDE_ADDITION_LOG needs RIG_ADDITION_LOG")
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(addition)
+    fixture = os.environ.get("FAKE_CLAUDE_FIXTURE", "").strip()
+    if fixture:
+        with open(fixture_path(fixture, "stream-json", ".jsonl"), encoding="utf-8") as fh:
+            text = fh.read()
+        if marker is not None:
+            n = reads_index(record, marker, reads_arm)
+            first, rest = text.split("\n", 1)
+            text = first + "\n" + read_events(cwd, reads[min(n, len(reads) - 1)]) + rest
+        replay(substitute(text, cwd, session))
+    elif marker is not None:
+        die("FAKE_CLAUDE_READS needs FAKE_CLAUDE_FIXTURE")
+    err = os.environ.get("FAKE_CLAUDE_STDERR")
+    if err:
+        sys.stderr.write(err)
+        sys.stderr.flush()
+    stall = os.environ.get("FAKE_CLAUDE_STALL", "").strip()
+    if stall:
+        time.sleep(86400 if stall == "forever" else float(stall))
+    return int(os.environ.get("FAKE_CLAUDE_EXIT", "0") or "0")
+
+
+if __name__ == "__main__":
+    main()
