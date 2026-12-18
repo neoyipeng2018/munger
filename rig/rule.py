@@ -15,6 +15,19 @@ scale (one point of read coverage is 0.01).
 METRICS = ("read_coverage",)
 DIRECTIONS = ("up",)
 
+# The pre-registered secondary metric (#106): reported with the outcome, paired
+# by case and tested like the primary, with no vote. Not a primary metric:
+# the power re-check and lift floor are sized for read coverage (a 10-point
+# lift, assumed omega 10 points); a run-level 0/1 metric that varies within a
+# case (e.g. 2 of 5 runs right: variance 0.3) would need about 60 cases.
+SECONDARY_METRIC = "verdict_hit_rate"
+SECONDARY_METRIC_TEXT = (
+    "defensible-verdict hit rate: a run scores 1 if the verdict in its answer is in the "
+    "case's defensible set, else 0 (a missing or invalid verdict included); a case's score "
+    "is the mean over its runs; per-case paired differences (treatment − baseline), mean "
+    "lift and an exact one-sided sign-flip p, reported in RESULT.md with no vote in the "
+    "outcome")
+
 # Design: cases x runs per case per arm.
 N_CASES = 10
 RUNS_PER_CASE = 5

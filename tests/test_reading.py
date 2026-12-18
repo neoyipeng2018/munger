@@ -159,6 +159,31 @@ class ReadingDiagnostics(ReadingWorld):
         self.ok_final()
         self.assertEqual(self.public()["reading"], r)
 
+    def test_the_pre_registered_secondary_metric(self):
+        # #106: the defensible-verdict hit rate, paired by case like the
+        # primary metric but with no vote. A run scores 1 if its verdict is in
+        # the case's defensible set, else 0 (missing and invalid included).
+        # Baseline: every run hits, 1 per case. Treatment: 8 of 12 runs hit;
+        # each case has 2 runs, so the mean over cases is 8/12. No case
+        # improves, so the one-sided p (treatment > baseline) is 1.
+        self.through_final()
+        sec = self.public()["reading"]["secondary"]
+        self.assertEqual(sec["metric"], "verdict_hit_rate")
+        self.assertEqual(sec["n_cases"], 6)
+        self.assertAlmostEqual(sec["baseline_mean"], 1.0)
+        self.assertAlmostEqual(sec["treatment_mean"], 2 / 3)
+        self.assertAlmostEqual(sec["mean_lift"], -1 / 3)
+        self.assertEqual(sec["improved"], 0)
+        self.assertEqual(sec["worse"] + sec["flat"], 6)
+        self.assertGreaterEqual(sec["worse"], 2)
+        self.assertEqual(sec["p"], 1.0)
+        private = self.final_results()["reading"]["secondary"]
+        self.assertEqual(private, sec)
+        text = self.result_md()
+        self.assertIn("### Secondary metric: defensible-verdict hit rate", text)
+        self.assertIn("-33.3 points", text)
+        self.assertIn("no vote", text)
+
 
 class LengthBuckets(unittest.TestCase):
     def test_buckets_by_word_count(self):

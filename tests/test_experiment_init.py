@@ -280,6 +280,15 @@ class PreregContents(Base):
         self.assertIn("Lift floor: %s points" % points(rule.LIFT_FLOOR), s)
         self.assertIn("5 points", s)
 
+    def test_secondary_metric(self):
+        # #106: the defensible-verdict hit rate is the pre-registered secondary.
+        s = self.section("Secondary metric")
+        self.assertIn("Metric: `%s`" % rule.SECONDARY_METRIC, s)
+        self.assertIn("verdict_hit_rate", s)
+        self.assertIn(rule.SECONDARY_METRIC_TEXT, s)
+        self.assertIn("no vote", s)
+        self.assertIn("missing or invalid verdict", s)
+
     def test_diagnostics(self):
         s = self.section("Pre-registered diagnostics")
         for d in rule.DIAGNOSTICS:
@@ -305,7 +314,7 @@ class PreregContents(Base):
         self.assertNotIn(rule.PENDING_MARK, s)
         self.assertIn("- Model: `claude-sonnet-5-5`", s)
         self.assertIn("- Effort: `medium`", s)
-        self.assertIn("- Max turns: 60", s)
+        self.assertIn("- Max turns: 300", s)
         self.assertIn("- Tools: `Read,Bash,Edit,Write,Skill,Task,ToolSearch`", s)
         command = re.search(r"```sh\n(.*?)\n```", s, re.S).group(1)
         expected = (
@@ -329,7 +338,7 @@ class PreregContents(Base):
             "'Edit(/{EXPORT}/.claude/**)' 'Write(/{EXPORT}/.claude/**)' 'Edit(/{EXPORT}/CLAUDE.md)' "
             "'Write(/{EXPORT}/CLAUDE.md)' 'Edit(/{EXPORT}/AGENTS.md)' 'Write(/{EXPORT}/AGENTS.md)' "
             "'Bash(chmod *)' 'Bash(chflags *)' \\\n"
-            "  --max-turns 60 \\\n"
+            "  --max-turns 300 \\\n"
             "  --include-hook-events \\\n"
             "  --session-id {SESSION_ID} \\\n"
             "  --output-format stream-json \\\n"
