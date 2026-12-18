@@ -216,10 +216,6 @@ def _pct(x):
     return "n/a" if x is None else "%.1f%%" % (100 * x)
 
 
-def _signed_points(x):
-    return "%+.1f" % (100 * x)
-
-
 def _cell(c):
     return "%d of %d (%s)" % (c["skipped"], c["count"], _pct(c["skip_rate"]))
 
@@ -254,7 +250,7 @@ def render(result):
               "primary metric is.", "",
               "- Baseline %s, treatment %s over %d cases: mean lift %s points."
               % (_pct(sec["baseline_mean"]), _pct(sec["treatment_mean"]), sec["n_cases"],
-                 _signed_points(sec["mean_lift"])),
+                 report.points(sec["mean_lift"], sign=True)),
               "- Exact one-sided sign-flip test (treatment > baseline): p = %s; improved %d, "
               "worse %d, flat %d." % (report.p_text(sec["p"]), sec["improved"], sec["worse"],
                                       sec["flat"])]

@@ -125,8 +125,7 @@ def _pct(x):
     return "%.1f%%" % (100 * x)
 
 
-def _points(x, sign=False):
-    return ("%+.1f" if sign and x != 0 else "%.1f") % (100 * x)
+_points = report.points
 
 
 def _floor():

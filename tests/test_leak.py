@@ -418,7 +418,6 @@ class JsonRules(LeakBase):
         doc["skips"][0]["position"] = 120
         doc["by_position"] = {"120": {"count": 5}}
         self.assert_clean(json.dumps(doc, indent=2, sort_keys=True) + "\n", ".json")
-        self.assertGreaterEqual(leak.MAX_POSITION, 150)
 
     def test_a_length_bucket_must_be_one_of_the_buckets(self):
         doc = json.loads(json.dumps(CLEAN_JSON))

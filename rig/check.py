@@ -554,13 +554,14 @@ class _Checker:
         if text is None:
             return DOSSIER_WORDS
         where = "%s (%s)" % (paths.cases_repo_path(path, self.env), self.src.label)
-        lines = [l.strip() for l in text.splitlines()
-                 if l.strip() and not l.strip().startswith("#")]
-        m = _RANGE_RE.match(lines[0]) if len(lines) == 1 else None
-        lo, hi = (int(g.replace(",", "")) for g in m.groups()) if m else (0, 0)
-        if not 1 <= lo < hi:
-            raise CaseError("%s must hold one line <min>-<max> (words, 1 <= min < max)" % where)
-        return lo, hi
+        lines = [line.strip() for line in text.splitlines()
+                 if line.strip() and not line.strip().startswith("#")]
+        match = _RANGE_RE.match(lines[0]) if len(lines) == 1 else None
+        if match:
+            lo, hi = (int(g.replace(",", "")) for g in match.groups())
+            if 1 <= lo < hi:
+                return lo, hi
+        raise CaseError("%s must hold one line <min>-<max> (words, 1 <= min < max)" % where)
 
     def check_dossier(self):
         total = sum(w for w, _ in self.sizes.values())

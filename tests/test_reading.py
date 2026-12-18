@@ -46,7 +46,7 @@ from test_final import FinalWorld
 from test_freeze import FILES, RESULT
 from test_lock import EXP
 
-from rig import reading
+from rig import reading, rule
 
 TREAT = {"C01": [READ_123], "C02": [READ_123], "C03": [READ_123], "C04": [READ_123],
          "C05": [READ_123, READ_12], "C06": [READ_12]}
@@ -168,7 +168,7 @@ class ReadingDiagnostics(ReadingWorld):
         # improves, so the one-sided p (treatment > baseline) is 1.
         self.through_final()
         sec = self.public()["reading"]["secondary"]
-        self.assertEqual(sec["metric"], "verdict_hit_rate")
+        self.assertEqual(sec["metric"], rule.SECONDARY_METRIC)
         self.assertEqual(sec["n_cases"], 6)
         self.assertAlmostEqual(sec["baseline_mean"], 1.0)
         self.assertAlmostEqual(sec["treatment_mean"], 2 / 3)

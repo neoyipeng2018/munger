@@ -17,8 +17,8 @@ DIRECTIONS = ("up",)
 
 # The pre-registered secondary metric (#106): reported with the outcome, paired
 # by case and tested like the primary, with no vote. Not a primary metric:
-# the power re-check and lift floor are sized for read coverage (a 10-point
-# lift, assumed omega 10 points); a run-level 0/1 metric that varies within a
+# the power re-check (stats.TARGET_LIFT, stats.ASSUMED_OMEGA) and LIFT_FLOOR
+# are sized for read coverage; a run-level 0/1 metric that varies within a
 # case (e.g. 2 of 5 runs right: variance 0.3) would need about 60 cases.
 SECONDARY_METRIC = "verdict_hit_rate"
 SECONDARY_METRIC_TEXT = (
@@ -74,6 +74,8 @@ DIAGNOSTICS = (
     "Addition activity: firings, what they named, and whether and how the named "
     "reports were read afterwards (the baseline arm must show no firings)",
     "Observed run-to-run and between-case variance, for sizing the next experiment",
+    "Compactions per run per arm, and decisive facts found per run (a check of each case's "
+    "unique identifiers in the answer); computed after the runs by private scripts (#106)",
 )
 
 # Marks a PREREG.md field that a later ticket fills in. `rig lock` (#40)

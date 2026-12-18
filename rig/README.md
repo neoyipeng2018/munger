@@ -131,7 +131,7 @@ stable-read, flag, confirmation runs, Fisher α, metrics, the secondary
 metric, diagnostics). The target metric is read coverage. The
 defensible-verdict hit rate (#106) is the pre-registered **secondary**
 metric, reported with no vote: as a primary, a run-level 0/1 score under the
-power re-check's sizing (a 10-point lift, ω = 10 points) can need several
+power re-check's sizing (`stats.TARGET_LIFT`, `stats.ASSUMED_OMEGA`) can need several
 times the cases a set holds, so making it primary means re-deriving the
 rule's sizing, not a metric switch.
 `rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them, and its

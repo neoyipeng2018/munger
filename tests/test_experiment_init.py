@@ -284,7 +284,6 @@ class PreregContents(Base):
         # #106: the defensible-verdict hit rate is the pre-registered secondary.
         s = self.section("Secondary metric")
         self.assertIn("Metric: `%s`" % rule.SECONDARY_METRIC, s)
-        self.assertIn("verdict_hit_rate", s)
         self.assertIn(rule.SECONDARY_METRIC_TEXT, s)
         self.assertIn("no vote", s)
         self.assertIn("missing or invalid verdict", s)
