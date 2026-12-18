@@ -19,7 +19,9 @@ Scripts that run fictional **cases** under the **baseline** (`main`) and under a
   #19). Exit codes: 0 ok, 1 failure, 2 usage error, 3 not implemented.
 - **Never add `.claude/`, `CLAUDE.md` or `AGENTS.md` to `main`.** They are the
   harness: adding one changes the baseline every experiment compares against.
-  Harness additions live only on experiment branches. A test enforces this.
+  Harness additions live only on experiment branches. A test enforces this
+  (`tests/test_repo_hygiene.py`; it skips itself on an experiment arm,
+  `coverage-*` or `exp/*`, which carries its harness by design).
 - **No real case content and no real answer key in this repo**, ever. Cases
   live in the private case repo; keys in `~/munger-private/keys/`. Tests build
   synthetic ones at run time, or keep small synthetic fixtures under
@@ -125,7 +127,13 @@ and the rendered `TASK.md` is covered by the case tree hash. **Any rig module th
 The rule's values live in two modules and nowhere else: `rig/stats.py`
 (`TARGET_LIFT`, `ASSUMED_OMEGA`, `Z_ALPHA`, `Z_BETA`, `MIN_CASES`) and
 `rig/rule.py` (n cases × runs, minimum runs per case, parallel runs, ceiling, power, α, lift floor, interval level,
-stable-read, flag, confirmation runs, Fisher α, metrics, diagnostics).
+stable-read, flag, confirmation runs, Fisher α, metrics, the secondary
+metric, diagnostics). The target metric is read coverage. The
+defensible-verdict hit rate (#106) is the pre-registered **secondary**
+metric, reported with no vote: as a primary, a run-level 0/1 score under the
+power re-check's sizing (`stats.TARGET_LIFT`, `stats.ASSUMED_OMEGA`) can need several
+times the cases a set holds, so making it primary means re-deriving the
+rule's sizing, not a metric switch.
 `rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them, and its
 `## Run line` section from `rig/runline.py` (#26), with placeholders
 (`{EXPORT}`, `{PROMPT}`, ...) for the per-run values so the text doesn't
@@ -240,7 +248,7 @@ repo of the current folder.
   claude-sonnet-5-5 --effort medium --setting-sources project
   --strict-mcp-config --tools Read,Bash,Edit,Write,Skill,Task,ToolSearch
   --allowedTools <same> --permission-mode dontAsk --settings <string>
-  --disallowedTools <rules...> --max-turns 60 --include-hook-events
+  --disallowedTools <rules...> --max-turns 300 --include-hook-events
   --session-id <fresh uuid4> --output-format stream-json --verbose`. No
   `--no-session-persistence`. `rig init` prints it in `PREREG.md`.
 - **Sandbox and deny rules.** #18's `--settings` string and
@@ -1139,6 +1147,12 @@ if there is any violation.
   `Shares in issue: 4,000,000`) and from table rows labelled shares in issue
   or outstanding. A row is checked in its latest-year column (by the header),
   or its last numeric cell if the header has no years; earlier years may differ.
+- **Dossier size** (#106). The reports together must fall in the case
+  set's range: `cases/DOSSIER_WORDS` (`paths.dossier_words_file`), one line
+  `<min>-<max>` in words (commas allowed, `#` comments ignored), read from
+  the same source as the case. Without the file the range is 25,000-35,000
+  words (#20's small cases). Spec v3's large cases use `300000-450000`. A
+  malformed file is an error (exit 1).
 - **Line endings.** Reports must be LF (`line_endings`); one trailing CR per
   line is otherwise ignored, as `keys.sensor_line` does.
 - **Allowlist.** Reviewed exceptions live in the case folder at
@@ -1283,11 +1297,11 @@ Full rules in the module docstring.
   header has a case/ID column and a verdict-like column. Verdict words on
   lines naming no case are fine. JSON strings are checked the same way.
 - **Public JSON** (`.json`): keys only from `leak.PUBLIC_JSON_KEYS` or data
-  keys (opaque case IDs, positions `"1"`..`"10"`, `leak.LENGTH_BUCKETS`
+  keys (opaque case IDs, positions `"1"`..`"200"` (`leak.MAX_POSITION`), `leak.LENGTH_BUCKETS`
   `<2k`, `2-5k`, `5-10k`); no `VERDICT_SET_KEYS` field; no verdict key or
   value inside a per-case entry (per-arm aggregates such as
   `verdict_hit_rate` are fine); cases only as `C01`-style IDs; reports only
-  as `position` (1-10) and `length_bucket`; no duplicate keys, no `NaN`.
+  as `position` (1-200) and `length_bucket`; no duplicate keys, no `NaN`.
   Reporter tickets add the keys they publish to `PUBLIC_JSON_KEYS`.
 - **Gaps**: a hook message longer than 4096 characters is checked only as
   far as the record kept it; `TASK.md` (mostly the public template) is not
@@ -1509,10 +1523,16 @@ written, public or private); 2 usage. Details in the module docstring.
   Skips (sensor in no tool result) over report-runs, per arm (`count`,
   `skipped`, `skip_rate`), by position and by length bucket (`<2k`,
   `2-5k`, `5-10k` words, `len(text.split())` at the key's `case_tree`; a
-  report over 10,000 words, or a case over 10 reports, makes `final`
-  refuse). Public: RESULT.md section `reading`, `results.public.json`
-  `reading` {`baseline`, `treatment`, `skips` {`by_position`,
-  `by_length_bucket`}}. Private: `results.json`'s `final.reading` adds per
+  report over 10,000 words, or a case over `leak.MAX_POSITION` = 200
+  reports, makes `final` refuse). The **secondary metric** (#106,
+  `rule.SECONDARY_METRIC`, pre-registered in PREREG.md's `## Secondary
+  metric`, no vote): the defensible-verdict hit rate paired by case (a run
+  scores 1 if its verdict is in the defensible set, else 0, missing and
+  invalid included; case score = mean over its runs), with `baseline_mean`,
+  `treatment_mean`, `mean_lift`, the exact one-sided sign-flip `p` and
+  `improved`/`worse`/`flat`. Public: RESULT.md section `reading`,
+  `results.public.json` `reading` {`baseline`, `treatment`, `secondary`,
+  `skips` {`by_position`, `by_length_bucket`}}. Private: `results.json`'s `final.reading` adds per
   run its verdict and hit and per report its file, words, bucket, read,
   line share and full read.
 - **Hooks for #48-#50.** `final.compute` returns everything read

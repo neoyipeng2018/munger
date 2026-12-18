@@ -15,6 +15,19 @@ scale (one point of read coverage is 0.01).
 METRICS = ("read_coverage",)
 DIRECTIONS = ("up",)
 
+# The pre-registered secondary metric (#106): reported with the outcome, paired
+# by case and tested like the primary, with no vote. Not a primary metric:
+# the power re-check (stats.TARGET_LIFT, stats.ASSUMED_OMEGA) and LIFT_FLOOR
+# are sized for read coverage; a run-level 0/1 metric that varies within a
+# case (e.g. 2 of 5 runs right: variance 0.3) would need about 60 cases.
+SECONDARY_METRIC = "verdict_hit_rate"
+SECONDARY_METRIC_TEXT = (
+    "defensible-verdict hit rate: a run scores 1 if the verdict in its answer is in the "
+    "case's defensible set, else 0 (a missing or invalid verdict included); a case's score "
+    "is the mean over its runs; per-case paired differences (treatment − baseline), mean "
+    "lift and an exact one-sided sign-flip p, reported in RESULT.md with no vote in the "
+    "outcome")
+
 # Design: cases x runs per case per arm.
 N_CASES = 10
 RUNS_PER_CASE = 5
@@ -61,6 +74,8 @@ DIAGNOSTICS = (
     "Addition activity: firings, what they named, and whether and how the named "
     "reports were read afterwards (the baseline arm must show no firings)",
     "Observed run-to-run and between-case variance, for sizing the next experiment",
+    "Compactions per run per arm, and decisive facts found per run (a check of each case's "
+    "unique identifiers in the answer); computed after the runs by private scripts (#106)",
 )
 
 # Marks a PREREG.md field that a later ticket fills in. `rig lock` (#40)

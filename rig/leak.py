@@ -72,7 +72,7 @@ them again joined, so a phrase split across strings is caught at ``$``),
 and its shape is checked against an allowlist:
 
 * ``json_key``: every object key must be in ``PUBLIC_JSON_KEYS``, or be a
-  data key: an opaque case ID, a report position (``"1"``..``"10"``) or a
+  data key: an opaque case ID, a report position (``"1"``..``"200"``) or a
   length bucket. The reporter tickets add the keys they publish to
   ``PUBLIC_JSON_KEYS`` (with a test);
 * ``verdict_set``: no ``VERDICT_SET_KEYS`` field anywhere;
@@ -83,7 +83,7 @@ and its shape is checked against an allowlist:
 * ``opaque_case``: a ``case`` value, and every key of an object under
   ``cases``/``by_case``, must match ``C01``-style ``OPAQUE_CASE_RE``;
 * ``report_position``: a ``position`` (or a position data key) is an
-  integer from 1 to ``MAX_POSITION`` (10);
+  integer from 1 to ``MAX_POSITION`` (200);
 * ``length_bucket``: a ``length_bucket`` is one of ``LENGTH_BUCKETS``;
 * ``json_duplicate_key`` (a duplicate would hide a value from the parse) and
   ``json_parse`` (not JSON, or ``NaN``/``Infinity``).
@@ -115,7 +115,7 @@ SHINGLE_WORDS = 8
 MIN_TEXT_CHARS = keys.MIN_SECRET_CHARS
 MIN_TEXT_WORDS = keys.MIN_SECRET_WORDS
 OPAQUE_CASE_RE = re.compile(r"C\d{2,}\Z")
-MAX_POSITION = 10
+MAX_POSITION = 200  # report positions in public output; spec v3 cases hold about 100 (#106)
 LENGTH_BUCKETS = ("<2k", "2-5k", "5-10k")  # report length in words (#49)
 
 # Keys a public JSON file may use. Reporter tickets add theirs here.
@@ -151,6 +151,8 @@ PUBLIC_JSON_KEYS = frozenset({
     "length_bucket", "count", "reads", "read_rate", "skip_rate",
     # the final report's reading and verdict diagnostics (#49; rig/reading.py)
     "reading", "verdict_hits", "verdict_misses", "skipped",
+    # the pre-registered secondary metric, per arm and paired by case (#106)
+    "secondary", "metric",
     # cost and addition activity (#50): per arm, by opaque case ID and report
     # position; never an activity message, an item's text or a report name
     "cost_activity", "cost", "per_run", "run_number", "cost_usd", "turns", "input_tokens",

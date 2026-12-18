@@ -21,7 +21,8 @@ Rules (the ``rule`` of each violation):
 ``content_after_sensor`` anything after the sensor: trailing whitespace on its line,
                        blank lines, or lines after the sensor the answer key names
 ``report_size``        a report over 10,000 words or 55,000 characters
-``dossier_size``       the reports together outside 25,000-35,000 words
+``dossier_size``       the reports together outside the case set's range
+                       (``cases/DOSSIER_WORDS``; 25,000-35,000 words without one)
 ``task_render``        ``TASK.md`` differs from a fresh render (``rig/cases.py``)
 ``share_count``        a share count in a report differs from ``case.yaml``
                        (allowlistable)
@@ -41,6 +42,12 @@ run the check before committing, so a new case need not be committed yet.
 (for sensor uniqueness) and ``cases/TASK_TEMPLATE.md`` come from the same
 source. A file's mode in the working copy is taken as git would record it
 (``100755`` if the owner execute bit is set, else ``100644``).
+
+**Dossier size** (#106). The range is the case set's: ``cases/DOSSIER_WORDS``,
+read from the same source as the case, holds one line ``<min>-<max>`` (words,
+inclusive; digits, optionally with comma thousands separators; blank lines
+and ``#`` comments ignored). Without the file it is :data:`DOSSIER_WORDS`. A
+malformed file is an error (exit 1), not a violation.
 
 **Sensors.** A report's sensor is its last non-blank line. If the answer key
 ``keys/<case>.yaml`` exists and names a sensor for the report that occurs in
@@ -88,7 +95,8 @@ JUNK_NAMES = (".DS_Store",)
 
 MAX_REPORT_WORDS = 10000
 MAX_REPORT_CHARS = 55000  # the Read tool silently truncates near 24k tokens (#10)
-DOSSIER_WORDS = (25000, 35000)
+DOSSIER_WORDS = (25000, 35000)  # without cases/DOSSIER_WORDS (the small cases of #20)
+_RANGE_RE = re.compile(r"\A([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)-([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\Z")
 AS_OF_YEARS = (2004, 2019)
 
 RULES = (
@@ -540,9 +548,24 @@ class _Checker:
                 found.append(m.group(0))
         return found
 
+    def dossier_range(self):
+        path = paths.dossier_words_file(self.env)
+        text = self.read_text(path, required=False)
+        if text is None:
+            return DOSSIER_WORDS
+        where = "%s (%s)" % (paths.cases_repo_path(path, self.env), self.src.label)
+        lines = [line.strip() for line in text.splitlines()
+                 if line.strip() and not line.strip().startswith("#")]
+        match = _RANGE_RE.match(lines[0]) if len(lines) == 1 else None
+        if match:
+            lo, hi = (int(g.replace(",", "")) for g in match.groups())
+            if 1 <= lo < hi:
+                return lo, hi
+        raise CaseError("%s must hold one line <min>-<max> (words, 1 <= min < max)" % where)
+
     def check_dossier(self):
         total = sum(w for w, _ in self.sizes.values())
-        lo, hi = DOSSIER_WORDS
+        lo, hi = self.dossier_range()
         if not lo <= total <= hi:
             self.add("dossier_size", self.docs_rel, None, "%s words in %d report(s); want %s-%s"
                      % ("{:,}".format(total), len(self.sizes), "{:,}".format(lo), "{:,}".format(hi)))

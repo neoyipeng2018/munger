@@ -57,6 +57,11 @@ def public_file(repo, name, filename):
 
 # -- numbers -----------------------------------------------------------------------------
 
+def points(x, sign=False):
+    """A 0-1 fraction as points (one decimal); with ``sign``, a ``+`` on a positive one."""
+    return ("%+.1f" if sign and x != 0 else "%.1f") % (100 * x)
+
+
 def p_text(p, alpha=None, fixed=False):
     """A p-value as text: 4 significant digits (``fixed``: 4 decimals), with
     more digits if that would put it on the other side of ``alpha``
