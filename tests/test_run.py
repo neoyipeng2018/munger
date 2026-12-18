@@ -74,7 +74,7 @@ def expected_argv(prompt, settings, disallowed, session_id):
              "--permission-mode", "dontAsk",
              "--settings", settings,
              "--disallowedTools"] + disallowed +
-            ["--max-turns", "60",
+            ["--max-turns", "300",
              "--include-hook-events",
              "--session-id", session_id,
              "--output-format", "stream-json",
