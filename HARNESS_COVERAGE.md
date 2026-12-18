@@ -58,6 +58,7 @@ The Result column holds the measured effect once an experiment has run (completi
 | Hook: block a tool call | Baseline | Deny reads of the answer key and deny web access | |
 | Hook: lint after edit | Test | Run the verdict lint on every write to the answer file | |
 | Hook: test before stop | Test | Stop hook that refuses to end until the required sections and the fact-check pass | |
+| Hook: read plan before stop | Test | Stop hook that blocks once, listing the reports whose last line has not appeared in a tool result, grouped by year and document type, and asks whether any could change the verdict. Full reading is not required. The cheap variant of read-before-stop | Experiment arm for 002 ([Spec v3](https://github.com/neoyipeng2018/munger/issues/106)); merges only on a Win |
 | Permission allow/deny lists | Baseline | Same integrity rules as above, enforced through settings | |
 | Sandboxing | Baseline | No network, writes allowed only under `out/` | |
 | Pre-commit | Infra | Guards the harness repo, not the agent | |
