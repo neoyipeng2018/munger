@@ -1,4 +1,4 @@
-"""Repo-wide rules: no harness files on main, no case content or keys, README."""
+"""Repo-wide rules: no harness files on main except kept additions, no case content or keys, README."""
 
 import re
 import subprocess
@@ -45,6 +45,13 @@ def case_or_key_files(files):
     return bad
 
 
+# Harness files merged into main as kept additions (HARNESS_COVERAGE.md, rule 3).
+KEPT_HARNESS_FILES = {
+    ".claude/settings.json",                  # experiment 001, read-before-stop (#106)
+    ".claude/hooks/read_before_stop.py",
+}
+
+
 class Hygiene(unittest.TestCase):
     def setUp(self):
         self.files = tracked_files()
@@ -55,8 +62,16 @@ class Hygiene(unittest.TestCase):
         if experiment_arm(current_branch()):
             self.skipTest("an experiment arm carries its harness")
         bad = [f for f in self.files
-               if f.startswith(".claude/") or f.split("/")[-1] in ("CLAUDE.md", "AGENTS.md")]
+               if (f.startswith(".claude/") and f not in KEPT_HARNESS_FILES)
+               or f.split("/")[-1] in ("CLAUDE.md", "AGENTS.md")]
         self.assertEqual(bad, [])
+
+    def test_kept_additions_are_the_only_harness_files_allowed(self):
+        files = sorted(KEPT_HARNESS_FILES) + [".claude/hooks/other.py", "CLAUDE.md"]
+        bad = [f for f in files
+               if (f.startswith(".claude/") and f not in KEPT_HARNESS_FILES)
+               or f.split("/")[-1] in ("CLAUDE.md", "AGENTS.md")]
+        self.assertEqual(bad, [".claude/hooks/other.py", "CLAUDE.md"])
 
     def test_only_experiment_arms_may_carry_a_harness(self):
         for branch in ("coverage-read-before-stop", "coverage-read-plan", "exp/002-read-plan"):
