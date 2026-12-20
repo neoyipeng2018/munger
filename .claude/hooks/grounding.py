@@ -233,6 +233,8 @@ def parse_ledger(text):
         if not any(f in FIGURES for f in figs):
             continue  # a header row or a note
         got = first_number(cells[2])
+        if got is None and re.fullmatch(r"[-–—]|nil", cells[2].strip().strip("\"'"), re.I):
+            got = (0.0, 1)  # a dash, as printed in a table, is zero (#123)
         if got is None:
             continue
         value, dec = got

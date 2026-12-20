@@ -250,6 +250,15 @@ class LedgerTest(GroundingTestCase):
                    "net_cash_per_share_p | borrowings | (2.5) | accounts | 2019\n")
         self.allows(self.run_hook())
 
+    def test_a_dash_as_printed_is_zero(self):
+        # The accounts print "-" for nil; an agent copying it as printed is grounded (#123).
+        self.write("out/answer.md", answer(fcf_m=11.9))
+        self.write("out/working.md", "year_y: 2018\n"
+                   "fcf_m | net_cash_from_operating_activities | 16.3 | accounts | 2018\n"
+                   "fcf_m | purchase_of_ppe | (4.4) | accounts | 2018\n"
+                   "fcf_m | purchase_of_intangibles | - | accounts | 2018\n")
+        self.allows(self.run_hook())
+
     def test_a_line_can_serve_several_figures(self):
         self.write("out/answer.md", answer(fcf_m=12.4, cash_conversion_pct=111.7))
         ledger = HONEST.replace("fcf_m |", "fcf_m, cash_conversion_pct |") + \
