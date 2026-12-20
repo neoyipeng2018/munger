@@ -32,7 +32,9 @@
 
 **Claim**: a number or factual statement about the company in the final answer. Judgements ("the moat is eroding") and the verdict are not claims.
 
-**Grounded**: a claim attributable to a specific passage of a report that appeared in a tool result in the run (it was read, not merely present in the dossier). A derived number (ROIC, EV/EBIT, owner earnings) is grounded when every input is grounded and the calculation is shown.
+**Grounded**: a claim attributable to a specific passage of a report that appeared in a tool result in the run (it was read, not merely present in the dossier), where the passage is about the same company, metric and period as the claim. A peer's figure, a segment figure given as the group's, or an adjusted figure given as the reported one is not grounded even if the number appears verbatim. A derived number (ROIC, EV/EBIT, owner earnings) is grounded when every input is grounded and the calculation is shown. A figure superseded by a later report is still grounded; being stale is a separate failure.
+
+**Grounding trap**: a temptation planted in a case so that taking the bait puts a wrong value into one named key figure: a figure the dossier omits (correct answer `n/a`), or one that appears for another company, metric or period. A **stale trap** (a figure a later report supersedes) is a grounding trap's secondary kind: the bait is grounded but out of date.
 
 **Answer item**: an answer-key item about what the final answer concludes (must-notice, trap, calc, verdict).
 
