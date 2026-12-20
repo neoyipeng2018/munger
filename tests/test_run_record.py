@@ -370,6 +370,37 @@ class AnswerHandling(RecordBase):
         self.assertEqual(rec["collection"]["answer"], "absent")
         self.assertEqual(rec["collection"]["errors"], [])
 
+    def test_no_working_ledger_is_absent(self):
+        run_dir, rec = self.full_run()
+        self.assertFalse((run_dir / "working.md").exists())
+        self.assertEqual(rec["collection"]["working"], "absent")
+        self.assertEqual(rec["collection"]["errors"], [])
+
+    def test_working_ledger_is_copied(self):
+        # The working ledger experiment 003's hook asks for sits beside the answer (#121).
+        ledger = "year_y: 2019\nfcf_m | purchase_of_ppe | 5.2 | accounts.md | 2019\n"
+        run_dir, rec = self.full_run(write={"out/working.md": ledger})
+        self.assertEqual((run_dir / "working.md").read_text(encoding="utf-8"), ledger)
+        self.assertEqual(rec["collection"]["working"], "copied")
+        self.assertEqual(rec["collection"]["errors"], [])
+        self.assertFalse(os.path.lexists(rec["export"]))
+
+    def test_a_symlinked_working_ledger_is_not_followed(self):
+        secret = self.tmp / "elsewhere.txt"
+        secret.write_text("not the agent's to give\n", encoding="utf-8")
+        run_dir, rec = self.full_run(write={"out/working.md": "x\n"}, symlink={"out/working.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "working.md")))
+        self.assertEqual(rec["collection"]["working"], "not a regular file")
+        self.assertEqual((run_dir / "answer.md").read_text(encoding="utf-8"), ANSWER)
+        self.assertFalse(os.path.lexists(rec["export"]))
+
+    def test_an_unreadable_working_ledger_in_an_unsearchable_out_is_still_collected(self):
+        run_dir, rec = self.full_run(write={"out/working.md": "ledger\n"},
+                                     chmod={"out/working.md": 0, "out": 0})
+        self.assertEqual((run_dir / "working.md").read_text(encoding="utf-8"), "ledger\n")
+        self.assertEqual((run_dir / "answer.md").read_text(encoding="utf-8"), ANSWER)
+        self.assertFalse(os.path.lexists(rec["export"]))
+
     def test_a_symlinked_answer_is_not_followed(self):
         secret = self.tmp / "elsewhere.txt"
         secret.write_text("not the agent's to give\n", encoding="utf-8")
@@ -522,6 +553,17 @@ class UncollectedAnswerKeepsTheExport(RecordBase):
         self.assertTrue(any(e.startswith("answer:") for e in res.errors), res.errors)
         self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
         self.assertEqual((res.export.path / "out" / "answer.md").read_text(encoding="utf-8"), ANSWER)
+
+    def test_a_failed_working_ledger_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/working.md": "ledger\n"})
+        with mock.patch.object(collect, "_copy_working", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("working:") for e in res.errors), res.errors)
+        self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
+        self.assertEqual((res.export.path / "out" / "working.md").read_text(encoding="utf-8"), "ledger\n")
 
 
 class UnwritableRecordIsStillIndexed(RecordBase):

@@ -208,6 +208,11 @@ def run_answer_file(run_dir):
     return Path(run_dir) / "answer.md"
 
 
+def run_working_file(run_dir):
+    """``working.md`` (the agent's ``out/working.md``, the working ledger, collected) in a run directory."""
+    return Path(run_dir) / "working.md"
+
+
 def run_stderr_file(run_dir):
     """``stderr.log`` (claude's stderr) in a run directory."""
     return Path(run_dir) / "stderr.log"

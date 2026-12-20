@@ -595,7 +595,9 @@ silently):
 
 1. `out/answer.md` -> `answer.md`, only if it is a regular file in a real
    `out/` folder (a symlink, for `out/` or `answer.md`, is not followed; a
-   mode the agent set to `000` on either is made readable first);
+   mode the agent set to `000` on either is made readable first); then
+   `out/working.md` -> `working.md` the same way (the working ledger
+   experiment 003's grounding hook asks for, #121; `absent` otherwise);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
    `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
@@ -623,8 +625,8 @@ silently):
 6. `export.remove_export`: clears **user file flags** first (`chflags uchg`
    or `uappnd` on `out/`, `out/answer.md`, anything in the export; no
    symlink followed), then modes, then deletes, and raises if anything is
-   left. Skipped (an error) if the answer or the addition log could not be
-   copied: the export holds the only copy;
+   left. Skipped (an error) if the answer, the working ledger or the
+   addition log could not be copied: the export holds the only copy;
 7. `record.json` is completed from the transcript (telemetry and activity:
    *Telemetry and activity* below), and one line is appended
    to `runs/index.jsonl` (locked append). The line is appended even if
@@ -637,7 +639,7 @@ Before step 1 the runner reads the export's state (`export.export_state`)
 for the integrity checks, since collection deletes the export.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
-written), `export-manifest.json`, `addition-log.jsonl` (if written),
+written), `working.md` (if written), `export-manifest.json`, `addition-log.jsonl` (if written),
 `session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
 project folder held anything else).
 
@@ -670,7 +672,7 @@ and the index line, and is recorded in `error`.
 | `export`, `session_id`, `session_dir`, `addition_log` | where the run lived (all deleted by now) |
 | `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
-| `collection`, `collected_at` | what each step did (`answer`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
+| `collection`, `collected_at` | what each step did (`answer`, `working`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `stall_seconds`, `stalled` | the stall threshold in force (`runner.STALL_MINUTES` × 60 unless `--stall-seconds`) and whether the run was killed for a stall (#29) |
 | `validity`, `disposition` | #29 (*Validity* below): `{schema, checks, flags, classified_at}` and `valid` / `unclean` / `infra_failed` (`null` only if the classifier itself failed, a `validity:` collection error) |
 | `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
