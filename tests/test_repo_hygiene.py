@@ -29,6 +29,14 @@ def experiment_arm(branch):
     return bool(branch) and (branch.startswith("coverage-") or branch.startswith("exp/"))
 
 
+def harness_branch(branch):
+    """A branch that may carry harness files: an experiment arm, or a
+    ``hook/*`` branch where a harness addition is built and piloted before an
+    experiment arm is made from it (#122). Neither is merged to main unless
+    the addition is kept."""
+    return experiment_arm(branch) or (bool(branch) and branch.startswith("hook/"))
+
+
 def case_or_key_files(files):
     """Tracked paths that look like real case content or answer keys.
 
@@ -59,8 +67,8 @@ class Hygiene(unittest.TestCase):
             self.skipTest("not a git checkout")
 
     def test_no_harness_files(self):
-        if experiment_arm(current_branch()):
-            self.skipTest("an experiment arm carries its harness")
+        if harness_branch(current_branch()):
+            self.skipTest("an experiment arm or hook branch carries its harness")
         bad = [f for f in self.files
                if (f.startswith(".claude/") and f not in KEPT_HARNESS_FILES)
                or f.split("/")[-1] in ("CLAUDE.md", "AGENTS.md")]
@@ -79,6 +87,12 @@ class Hygiene(unittest.TestCase):
         for branch in ("main", "rig/106-scale", "hook/35-read-before-stop", None, "",
                        "experiments", "my-coverage-fix"):
             self.assertFalse(experiment_arm(branch), branch)
+
+    def test_hook_branches_may_carry_a_harness_too(self):
+        for branch in ("hook/35-read-before-stop", "hook/122-grounding", "exp/002-read-plan"):
+            self.assertTrue(harness_branch(branch), branch)
+        for branch in ("main", "rig/106-scale", "my-hook/x", None, ""):
+            self.assertFalse(harness_branch(branch), branch)
 
     def test_no_case_repo_or_key_files_are_committed(self):
         # Cases and keys live only in private repos; tests build synthetic ones at run time.

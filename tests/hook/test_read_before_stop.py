@@ -153,8 +153,8 @@ class HookTestCase(unittest.TestCase):
     def command(self):
         with open(SETTINGS) as f:
             settings = json.load(f)
-        [group] = settings["hooks"]["Stop"]
-        [hook] = group["hooks"]
+        [hook] = [h for group in settings["hooks"]["Stop"] for h in group["hooks"]
+                  if "read_before_stop.py" in h["command"]]
         self.assertEqual(hook["type"], "command")
         return hook["command"]
 
@@ -425,7 +425,8 @@ class HarnessFilesTest(unittest.TestCase):
 
     def test_only_the_hook_files(self):
         self.assertEqual(self.harness_files(),
-                         [".claude/hooks/read_before_stop.py", ".claude/settings.json"])
+                         [".claude/hooks/grounding.py", ".claude/hooks/read_before_stop.py",
+                          ".claude/settings.json"])
         for name in ("CLAUDE.md", "AGENTS.md"):
             self.assertFalse(os.path.exists(os.path.join(REPO, name)), name)
 
@@ -434,9 +435,11 @@ class HarnessFilesTest(unittest.TestCase):
             settings = json.load(f)
         self.assertEqual(list(settings), ["hooks"])
         self.assertEqual(list(settings["hooks"]), ["Stop"])
-        command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
-        self.assertTrue(command.startswith("/usr/bin/python3 "), command)
-        self.assertIn("$CLAUDE_PROJECT_DIR/.claude/hooks/read_before_stop.py", command)
+        commands = [h["command"] for group in settings["hooks"]["Stop"] for h in group["hooks"]]
+        self.assertEqual(len(commands), 2)
+        for command, name in zip(commands, ("read_before_stop.py", "grounding.py")):
+            self.assertTrue(command.startswith("/usr/bin/python3 -I "), command)
+            self.assertIn("$CLAUDE_PROJECT_DIR/.claude/hooks/" + name, command)
 
     def test_no_home_or_private_paths(self):
         for rel in self.harness_files():

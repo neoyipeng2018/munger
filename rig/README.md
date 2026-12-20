@@ -19,9 +19,11 @@ Scripts that run fictional **cases** under the **baseline** (`main`) and under a
   #19). Exit codes: 0 ok, 1 failure, 2 usage error, 3 not implemented.
 - **Never add `.claude/`, `CLAUDE.md` or `AGENTS.md` to `main`.** They are the
   harness: adding one changes the baseline every experiment compares against.
-  Harness additions live only on experiment branches. A test enforces this
+  Harness additions live only on experiment branches and on the `hook/*`
+  branches where an addition is built and piloted. A test enforces this
   (`tests/test_repo_hygiene.py`; it skips itself on an experiment arm,
-  `coverage-*` or `exp/*`, which carries its harness by design).
+  `coverage-*` or `exp/*`, or a `hook/*` branch, which carry their harness
+  by design).
 - **No real case content and no real answer key in this repo**, ever. Cases
   live in the private case repo; keys in `~/munger-private/keys/`. Tests build
   synthetic ones at run time, or keep small synthetic fixtures under
