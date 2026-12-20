@@ -36,5 +36,5 @@ Cases are ~375–400k words in 106 reports each. In each case, one decisive fact
 
 ## Not done
 
-- Experiment 002 (read-plan, PR #107): its PREREG was locked and its baseline reused 001's, but no treatment runs were made. The PR is closed unmerged.
+- Experiment 002 (read-plan, PR #107): its PREREG was locked and its baseline reused 001's, but no treatment runs were made. The PR is closed unmerged. Abandoned once read-before-stop merged: see [002's RESULT](../002-read-plan/RESULT.md).
 - Key-figure errors were 0 in all scored runs in the pilots. They were not re-scored for this result.

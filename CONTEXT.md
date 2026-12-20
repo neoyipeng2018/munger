@@ -30,6 +30,10 @@
 
 **Transcript item**: an answer-key item checked in code against the transcript (e.g. a sensor).
 
+**Claim**: a number or factual statement about the company in the final answer. Judgements ("the moat is eroding") and the verdict are not claims.
+
+**Grounded**: a claim attributable to a specific passage of a report that appeared in a tool result in the run (it was read, not merely present in the dossier). A derived number (ROIC, EV/EBIT, owner earnings) is grounded when every input is grounded and the calculation is shown.
+
 **Answer item**: an answer-key item about what the final answer concludes (must-notice, trap, calc, verdict).
 
 **Judge**: the task of reaching a deep qualitative verdict on a single company at a given price. The task this effort covers.
