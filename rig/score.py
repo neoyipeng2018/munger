@@ -280,12 +280,22 @@ def configure(parser):
 
 
 def run(args):
-    """``rig score <run_dir> [--case ID] [--full-read]``: print the run's score as JSON on stdout."""
+    """``rig score <run_dir> [--case ID] [--full-read]``: print the run's score as JSON on stdout.
+
+    A key with traps adds ``key_figures`` (``metrics.score_figures``:
+    trap outcomes, trap-correct rate, G1 errors; #126).
+    """
     try:
         result = score_run(args.run_dir, args.case)
         if args.full_read:
             from rig import fullread  # it imports this module
             result["full_read"] = fullread.full_read_run(args.run_dir, args.case)
+        key = keys.load_key(run_case_id(Path(args.run_dir), args.case))
+        if key["traps"]:
+            from rig import metrics  # it imports this module
+            figs = metrics.score_figures(args.run_dir, key)
+            figs["trap_correct"] = float(figs["trap_correct"])
+            result["key_figures"] = figs
     except ScoreError as exc:
         print("rig score: %s" % exc, file=sys.stderr)
         return 1
