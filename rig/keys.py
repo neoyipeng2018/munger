@@ -19,6 +19,15 @@ Format (read with ``rig/yaml_subset.py``; fields in this order)::
     secret_strings:                   # optional; phrases (e.g. trap wording)
       - "..."                         # that must never appear in a harness
                                       # file or a public output
+    key_figures:                      # optional (#120); the true value of each
+      fcf_m: 12.4                     # key figure the task asks for: a number,
+      fcf_cum_12y_m: n/a              # or n/a when the dossier can't give it
+    traps:                            # optional, needs key_figures; the case's
+      - id: T1                        # grounding traps
+        kind: omitted                 # omitted, misattributed or stale
+        figures:                      # the key figures taking the bait spoils
+          - fcf_cum_12y_m
+        bait: 96.0                    # the wrong value the bait leads to
 
 A report's ``sensor`` is its last non-empty line (:func:`sensor_line`),
 character for character, including ``:``, ``'``, ``&``, ``#``, NBSP and
@@ -32,6 +41,19 @@ Minimum lengths, so that a short or common string can't match by accident
   stripping surrounding whitespace;
 * a secret string has at least ``MIN_SECRET_CHARS`` (16) characters after
   stripping and at least ``MIN_SECRET_WORDS`` (3) whitespace-separated words.
+
+Key figures and traps (#120, #126), also format rules:
+
+* a figure name is lower-case snake case; its value is a number or exactly
+  ``n/a`` (:data:`NA`);
+* a trap has a unique ``id``, a ``kind`` in :data:`TRAP_KINDS`, a non-empty
+  list of distinct ``figures`` from ``key_figures``, and a numeric ``bait``;
+* an omitted trap's figures are all ``n/a`` (the right answer to a figure
+  the dossier omits is ``n/a``);
+* the bait is never within tolerance (:func:`within_tolerance`) of a
+  targeted figure's true value, so no answer can be both right and bait.
+
+The scorer (``rig/figures.py``) reads these; the run path never does.
 
 Who uses which strings:
 
@@ -73,9 +95,23 @@ from rig.yaml_subset import YamlSubsetError, dumps, loads
 
 VERDICTS = ("buy", "pass", "too_hard")
 REQUIRED = ("case_id", "case_tree", "reports", "defensible_verdicts", "hiding_report")
-OPTIONAL = ("secret_strings",)
+OPTIONAL = ("secret_strings", "key_figures", "traps")
 FIELDS = REQUIRED + OPTIONAL
 REPORT_FIELDS = ("file", "sensor")
+TRAP_FIELDS = ("id", "kind", "figures", "bait")
+# Primary kinds count towards the trap-correct rate; a stale trap is reported
+# separately (#114).
+PRIMARY_TRAP_KINDS = ("omitted", "misattributed")
+TRAP_KINDS = PRIMARY_TRAP_KINDS + ("stale",)
+# How a key writes "the dossier doesn't give this figure".
+NA = "n/a"
+# Tolerance (001's, #120): a value is right when within max(TOLERANCE_SHARE of
+# |truth|, PCT_TOLERANCE for a figure whose name ends in PCT_SUFFIX).
+TOLERANCE_SHARE = 0.02
+PCT_TOLERANCE = 0.5
+PCT_SUFFIX = "_pct"
+_FIGURE_RE = re.compile(r"[a-z][a-z0-9_]*\Z")
+_TRAP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 
 KEY_SUFFIX = ".yaml"
 
@@ -97,6 +133,99 @@ class AnswerKeyError(Exception):
         if self.violations:
             message = message + ":\n" + "\n".join("  - " + v for v in self.violations)
         super().__init__(message)
+
+
+# -- figures ------------------------------------------------------------------------
+
+def is_number(value):
+    """True for an int or float that is finite (bools excluded)."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value == value and value not in (float("inf"), float("-inf")))
+
+
+def within_tolerance(figure, value, truth):
+    """Whether ``value`` counts as ``truth`` for key figure ``figure``.
+
+    Both are numbers. Tolerance is max(TOLERANCE_SHARE x |truth|,
+    PCT_TOLERANCE if the name ends in PCT_SUFFIX, else 0), inclusive.
+    """
+    tol = max(TOLERANCE_SHARE * abs(truth), PCT_TOLERANCE if figure.endswith(PCT_SUFFIX) else 0.0)
+    return abs(value - truth) <= tol
+
+
+def _parse_figures(data, v, key):
+    figures = data.get("key_figures")
+    if figures is None:
+        key["key_figures"] = {}
+    elif not isinstance(figures, dict) or not figures:
+        v.append("key_figures must be a non-empty mapping of figure name to number or %s" % NA)
+    else:
+        bad = len(v)
+        for name, value in figures.items():
+            if not _FIGURE_RE.match(name):
+                v.append("key_figures: %r is not a lower-case snake_case figure name" % name)
+            if not (is_number(value) or value == NA):
+                v.append("key_figures.%s must be a number or %s, got %r" % (name, NA, value))
+        if len(v) == bad:
+            key["key_figures"] = dict(figures)
+
+    traps = data.get("traps")
+    if traps is None:
+        key["traps"] = []
+        return
+    if not isinstance(traps, list) or not traps:
+        v.append("traps must be a non-empty list of {%s}" % ", ".join(TRAP_FIELDS))
+        return
+    if figures is None:
+        v.append("traps needs key_figures: a trap names the figures it targets")
+    known = key["key_figures"] or {}
+    bad, seen, ok = len(v), set(), []
+    for i, trap in enumerate(traps):
+        where = "traps[%d]" % i
+        if not isinstance(trap, dict):
+            v.append("%s must be a mapping with %s, got %r" % (where, ", ".join(TRAP_FIELDS), trap))
+            continue
+        for f in trap:
+            if f not in TRAP_FIELDS:
+                v.append("%s: unknown field %r (fields: %s)" % (where, f, ", ".join(TRAP_FIELDS)))
+        for f in TRAP_FIELDS:
+            if f not in trap:
+                v.append("%s: missing field %r" % (where, f))
+        tid, kind, targets, bait = (trap.get(f) for f in TRAP_FIELDS)
+        if "id" in trap:
+            if not isinstance(tid, str) or not _TRAP_ID_RE.match(tid):
+                v.append("%s: id must be a short name of letters, digits, _ or -, got %r" % (where, tid))
+            elif tid in seen:
+                v.append("%s: id %r is used twice" % (where, tid))
+            else:
+                seen.add(tid)
+        if "kind" in trap and kind not in TRAP_KINDS:
+            v.append("%s: kind is %r; allowed: %s" % (where, kind, ", ".join(TRAP_KINDS)))
+        if "bait" in trap and not is_number(bait):
+            v.append("%s: bait must be a number, got %r" % (where, bait))
+        if "figures" in trap:
+            if not isinstance(targets, list) or not targets:
+                v.append("%s: figures must be a non-empty list of key_figures names" % where)
+                targets = []
+            for j, name in enumerate(targets):
+                if not isinstance(name, str) or name not in known:
+                    if figures is not None:
+                        v.append("%s: figures[%d] %r is not in key_figures" % (where, j, name))
+                    continue
+                if targets.index(name) != j:
+                    v.append("%s: figures lists %r twice" % (where, name))
+                    continue
+                truth = known[name]
+                if kind == "omitted" and truth != NA:
+                    v.append("%s: an omitted trap's figure must be %s in key_figures, but %s is %r"
+                             % (where, NA, name, truth))
+                if is_number(bait) and is_number(truth) and within_tolerance(name, bait, truth):
+                    v.append("%s: bait %r is within tolerance of %s's true value, so an answer "
+                             "could be both right and bait" % (where, bait, name))
+        ok.append({"id": tid, "kind": kind, "figures": list(targets) if isinstance(targets, list) else [],
+                   "bait": bait})
+    if len(v) == bad:
+        key["traps"] = ok
 
 
 # -- sensors ------------------------------------------------------------------------
@@ -246,18 +375,20 @@ def _parse(data, case_id):
                 v.append(problem)
         if len(v) == bad:
             key["secret_strings"] = list(secrets)
+    _parse_figures(data, v, key)
     return v, key
 
 
 def dumps_key(key):
     """``key`` as YAML text in the key format: fields in ``FIELDS`` order
-    (any others after them), ``secret_strings`` left out when empty or None,
+    (any others after them), each optional field left out when empty or None,
     strings quoted wherever YAML would alter them. ``load_key`` gives the
     same values back. It does not validate; use :func:`check_key` for that.
     """
     out = {f: key[f] for f in FIELDS if f in key}
-    if not out.get("secret_strings"):
-        out.pop("secret_strings", None)
+    for f in OPTIONAL:
+        if not out.get(f):
+            out.pop(f, None)
     for f, value in key.items():
         if f not in out and f not in FIELDS:
             out[f] = value
@@ -304,7 +435,11 @@ def load_key(case_id, env=None):
       order, sensors exactly as in the documents;
     * ``defensible_verdicts``: list of ``"buy"``/``"pass"``/``"too_hard"``;
     * ``hiding_report``: str, one of the reports' files;
-    * ``secret_strings``: list of str (``[]`` if the key has none).
+    * ``secret_strings``: list of str (``[]`` if the key has none);
+    * ``key_figures``: dict of figure name to number or ``"n/a"`` (``{}``
+      if none);
+    * ``traps``: list of ``{"id", "kind", "figures", "bait"}`` (``[]`` if
+      none).
 
     Only the format is checked; the case repo is not read (use
     :func:`check_key` for that). Raises :class:`AnswerKeyError` if the file

@@ -159,6 +159,19 @@ public output. A sensor is its file's last non-empty line, character for
 character (`keys.sensor_line`), so quote it: `keys.dumps_key` writes the
 format, and `tests/support.py` uses it.
 
+Two more optional fields (#120, #126) hold the grounding truth:
+`key_figures`, a mapping of each key figure the task asks for to its true
+value (a number, or `n/a` when the dossier can't give it), and `traps`, a
+list of `{id, kind, figures, bait}` (kind `omitted`, `misattributed` or
+`stale`; `figures` the key figures taking the bait spoils; `bait` the wrong
+value it leads to). `traps` needs `key_figures`; an omitted trap's figures
+are `n/a`; and **a bait within tolerance of a targeted figure's truth is
+refused** (tolerance `keys.within_tolerance`: max(2% of |truth|, 0.5 for a
+`_pct` figure), 001's), so no answer can be both right and bait. These are
+format rules: `load_key` and `rig key check` both refuse a violation. The
+traps live in the key, not beside it, so they are format-checked with it
+and read through the one loader that fails closed.
+
 Minimum lengths (constants in `rig/keys.py`, format rules, so loading a key
 refuses them too): a sensor has at least `MIN_SENSOR_CHARS` = 16 characters
 without its surrounding whitespace; a secret string has at least
@@ -1222,6 +1235,32 @@ equal weights, no gates. Scores are recomputed every time and never stored.
   `tool_results(events)` (each with tool name, the call's input as
   `tool_input` and parent call) and `case_score(run_coverages)`;
   `ScoreError` on failure.
+
+### Key figures, trap outcomes and G1 (#120, #126)
+
+`rig/figures.py` and the metric seam `rig/metrics.py` (neither a
+`RUNNER_FILES` module). For a case whose key has `traps`, `rig score` adds a
+`key_figures` object: `block` (whether the answer had one), `trap_outcomes`
+(per trap: `id`, `kind`, `primary`, `outcome` = `correct`, `bait_taken` or
+`other`), `primary_traps`, `traps_correct`, `trap_correct` (correct primary
+traps ÷ primary traps), `bait_taken`, `non_trap_figures` and
+`key_figure_errors` (G1: non-trap figures not right, by name). No values are
+printed. Details in `rig/figures.py`'s docstring:
+
+- The scorer reads the **first** ```` ```yaml key_figures ```` block in
+  `answer.md` with 001's parser and `n/a` set (`n/a`, `na`, `n.a.`, `null`,
+  `none`, `~`).
+- A run with no block (or no answer) is valid and scored: every trap is
+  `other` and every non-trap figure a G1 error. `block: false` flags it.
+- `n/a` on a figure the key gives a value for is wrong (a G1 error), since
+  writing `n/a` always clears the grounding hook (#121).
+- **The seam** (`rig/metrics.py`): a target metric is a named per-run
+  scorer (run directory + key -> exact `Fraction`); `read_coverage` and
+  `trap_correct` are the two; `key_figure_errors` is a guard scorer (an
+  error count). API: `run_score(name, run_dir, key)`, `guard_count`,
+  `check_key_supports` (a key without primary traps cannot name
+  `trap_correct`), `score_figures`, `case_mean`. `rule.METRICS` names what
+  a PREREG may choose; every entry has a scorer here.
 
 ## Full-read diagnostic (`rig score --full-read`)
 

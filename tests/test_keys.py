@@ -112,7 +112,7 @@ class Format(WorldTest):
             "hiding_report": case.hiding_report,
             "secret_strings": ["placeholder trap phrase for C01"],
         })
-        self.assertEqual(list(self.key()), list(keys.FIELDS))
+        self.assertEqual(list(self.key()), list(keys.REQUIRED) + ["secret_strings"])
 
     def test_dumps_key_orders_fields_and_omits_empty_secret_strings(self):
         key = self.key()
@@ -540,3 +540,71 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FIGURES = {"fcf_m": 12.4, "roic_pct": 8.0, "fcf_cum_12y_m": "n/a"}
+
+
+def trap(tid="T1", kind="misattributed", figures=("fcf_m",), bait=20.0):
+    return {"id": tid, "kind": kind, "figures": list(figures), "bait": bait}
+
+
+class Traps(WorldTest):
+    """Key figures and grounding traps (#120, #126): optional, format-checked, bait never right."""
+
+    def with_traps(self, *traps, figures=None):
+        self.edit_key(key_figures=dict(FIGURES if figures is None else figures), traps=list(traps))
+
+    def test_a_key_without_figures_or_traps_loads_them_empty(self):
+        key = keys.load_key("C01", self.env)
+        self.assertEqual((key["key_figures"], key["traps"]), ({}, []))
+        self.assertEqual(list(key), list(keys.FIELDS))
+
+    def test_valid_figures_and_traps_pass_and_load(self):
+        self.with_traps(trap(), trap("T2", "omitted", ["fcf_cum_12y_m"], 96.0),
+                        trap("T3", "stale", ["fcf_m", "roic_pct"], 30.0))
+        self.assert_ok()
+        key = keys.load_key("C01", self.env)
+        self.assertEqual(key["key_figures"], FIGURES)
+        self.assertEqual([t["id"] for t in key["traps"]], ["T1", "T2", "T3"])
+        self.assertEqual(key["traps"][2]["figures"], ["fcf_m", "roic_pct"])
+
+    def test_dumps_key_round_trips_figures_and_omits_them_when_empty(self):
+        self.with_traps(trap())
+        key = keys.load_key("C01", self.env)
+        self.assertEqual(loads(keys.dumps_key(key))["traps"], key["traps"])
+        key["traps"], key["key_figures"] = [], {}
+        self.assertNotIn("traps", keys.dumps_key(key))
+        self.assertNotIn("key_figures", keys.dumps_key(key))
+
+    def test_bait_within_tolerance_of_the_truth_is_refused(self):
+        # 2% of 12.4 is 0.248: 12.6 is within it, so an answer could be right and bait at once.
+        self.with_traps(trap(bait=12.6))
+        self.assert_violation("traps[0]", "within tolerance", "fcf_m")
+        with self.assertRaises(keys.AnswerKeyError):
+            keys.load_key("C01", self.env)
+
+    def test_pct_figures_get_half_a_point_of_tolerance(self):
+        self.with_traps(trap(figures=["roic_pct"], bait=8.5))
+        self.assert_violation("within tolerance", "roic_pct")
+        self.with_traps(trap(figures=["roic_pct"], bait=8.51))
+        self.assert_ok()
+
+    def test_omitted_trap_needs_na_truth(self):
+        self.with_traps(trap(kind="omitted", figures=["fcf_m"]))
+        self.assert_violation("omitted trap", "fcf_m")
+
+    def test_traps_without_key_figures_are_refused(self):
+        self.edit_key(traps=[trap()])
+        self.assert_violation("traps needs key_figures")
+
+    def test_malformed_figures_and_traps_are_each_reported(self):
+        self.with_traps(
+            {"id": "T1", "kind": "wrong", "figures": ["nope"], "bait": "x", "note": "?"},
+            trap("T1"),
+            figures={"fcf_m": 12.4, "Bad": 1, "roic_pct": "unknown"})
+        err = self.assert_violation(
+            "kind is 'wrong'", "figures[0] 'nope' is not in key_figures", "bait must be a number",
+            "unknown field 'note'", "id 'T1' is used twice", "'Bad' is not a lower-case",
+            "key_figures.roic_pct must be a number or n/a")
+        self.assertNotIn("Traceback", err)
