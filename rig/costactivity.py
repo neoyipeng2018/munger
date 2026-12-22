@@ -27,17 +27,41 @@ apart because a hook's firing and the line it logged describe one firing).
 Skill and subagent calls are the agent's own tool calls, in both arms.
 
 **The treatment's mechanism** (story 73) is what the treatment arm shows of
-harness code running: the ``(mechanism, event)`` of every activity entry that
-is a hook (``mechanism: hook``) or comes from the addition log, over the
-treatment's scored runs. Skill and subagent calls are left out: the agent can
-make them in either arm (``Skill`` and ``Task`` are in the fixed tool list),
-so a baseline call is not a sign the addition ran there. **Check:** the
+harness code running: the signature of every activity entry that is a hook
+(``mechanism: hook``) or comes from the addition log, over the treatment's
+scored runs. Skill and subagent calls are left out: the agent can make them
+in either arm (``Skill`` and ``Task`` are in the fixed tool list), so a
+baseline call is not a sign the addition ran there. **Check:** the
 baseline arm's scored runs have no entry with one of those signatures, or
 :func:`compute` raises :class:`CostActivityError` and the stage writes
 nothing: a baseline firing means the arms were not what was pre-registered.
 A treatment that shows no such entry has nothing to check; the section says
 so (an addition that is only text, a skill or a subagent can't be checked
 this way).
+
+**Named hooks** (#149). A signature is ``(mechanism, event)``, or
+``(mechanism, event, hook)`` for an addition-log line whose raw line names
+its hook (003's grounding hook writes ``"hook": "grounding"``;
+read-before-stop, kept on main since 001, writes no ``hook``).
+``telemetry.parse`` drops ``hook``, so :func:`with_hook_names` reads it back
+from the run's ``addition-log.jsonl``: the activity's addition-log entries
+are that file's JSON-object lines in order (telemetry's own reader), matched
+by position only if every line's ``mechanism`` and ``event`` agree; else the
+names are unknown. The stream never names a hook. **Shared kinds**: a
+``(mechanism, event)`` for which the treatment's logs show both named lines
+and read, unnamed ones. Then the treatment's own hook of that kind names
+itself, and the unnamed lines are another hook of the kind, taken as one
+both harnesses carry: the unnamed signature of a shared kind (stream
+firings included) is left out of the mechanism, so main's kept hook firing
+in the baseline is no refusal. The named signature stays in, so a baseline
+line naming the treatment's hook still refuses, and so does a baseline
+addition-log line of a kind the treatment names whose name could not be
+read. Without a shared kind nothing changes: a treatment that logs only
+unnamed lines (001) or only named ones keeps today's ``(mechanism, event)``
+signatures, so a baseline Stop hook still refuses. Limits: a hook main keeps
+that logs nothing is not recognised as shared (the check refuses); a hook
+the treatment adds that logs unnamed lines beside a named hook of the same
+kind is not checked.
 
 **What the firings named** (story 27). An entry's ``items`` are matched to
 the run's reports by file name (the item's last path component equal to a
@@ -64,12 +88,16 @@ look like identifiers (else ``other``); mechanisms, actions and sources
 outside the telemetry's own values are ``other``. An event name is
 published only if Claude Code itself reported it (a stream entry's event in
 some scored run): an addition-log line's event is whatever the hook wrote.
+A hook name is published (``hook``, only on a named signature) only if it
+looks like an identifier, else ``other``; ``shared_unnamed`` (the shared
+kinds) appears only when there is one, so 001's output is unchanged.
 ``baseline_firings`` is ``null`` when there was no mechanism to check.
 
 Not a RUNNER_FILES module: the run path never imports it.
 """
 
 import collections
+import json
 import re
 import statistics
 
@@ -152,19 +180,64 @@ def _cost_summary(rows):
 # -- the treatment's mechanism -------------------------------------------------------------
 
 def signature(entry):
-    """``(mechanism, event)`` of an activity entry that is harness code
-    running (a hook, or an addition-log line); None for the agent's own skill
-    and subagent calls."""
+    """The signature of an activity entry that is harness code running (a hook,
+    or an addition-log line); None for the agent's own skill and subagent
+    calls. ``(mechanism, event)``, or ``(mechanism, event, hook)`` for an
+    addition-log line whose raw line named its hook (``hook`` set by
+    :func:`with_hook_names`)."""
     if not isinstance(entry, dict):
         return None
     mech, event = entry.get("mechanism"), entry.get("event")
     if mech != "hook" and entry.get("source") != "addition_log":
         return None
-    return (mech if isinstance(mech, str) else None, event if isinstance(event, str) else None)
+    sig = (mech if isinstance(mech, str) else None, event if isinstance(event, str) else None)
+    hook = entry.get("hook")
+    if entry.get("source") == "addition_log" and isinstance(hook, str):
+        return sig + (hook,)
+    return sig
 
 
 def _sig_text(sig):
-    return "%s %s" % (sig[0] or "(no mechanism)", sig[1] or "(no event)")
+    text = "%s %s" % (sig[0] or "(no mechanism)", sig[1] or "(no event)")
+    return text + (" (hook %s)" % sig[2] if len(sig) > 2 else "")
+
+
+def _hook_name(value):
+    """A raw line's ``hook``: None if absent or null, else a string (a
+    non-string value as its JSON text, so it still names something)."""
+    if value is None or isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, sort_keys=True)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def with_hook_names(activity, log_path):
+    """``activity`` with each addition-log entry given the ``hook`` its raw
+    line in ``log_path`` (the run's ``addition-log.jsonl``) carries (None if
+    the line has none). ``telemetry.parse`` drops that key; the entries are
+    the file's JSON-object lines in order (telemetry's own reader), so they
+    are matched by position, and only if every line's ``mechanism`` and
+    ``event`` agree with its entry's. Otherwise (the file is missing or
+    differs from the record) the entries are left without ``hook``: the
+    name is unknown, which :func:`check_baseline` treats as possibly the
+    treatment's."""
+    # Only the raw log names a hook: a ``hook`` in the record itself is ignored.
+    out = [{k: v for k, v in e.items() if k != "hook"} if "hook" in e else e
+           for e in activity]
+    logged = [i for i, e in enumerate(out) if e.get("source") == "addition_log"]
+    if not logged:
+        return out
+    lines = [line for _n, line in telemetry._read_jsonl(log_path)[0]]
+    if len(lines) != len(logged) or any(
+            line.get("mechanism", "hook") != out[i].get("mechanism")
+            or line.get("event") != out[i].get("event")
+            for i, line in zip(logged, lines)):
+        return out
+    for i, line in zip(logged, lines):
+        out[i] = dict(out[i], hook=_hook_name(line.get("hook")))
+    return out
 
 
 # -- what a run's firings named, and what was read after ----------------------------------
@@ -308,15 +381,41 @@ def _record_parts(rid, record, env):
 
 
 def check_baseline(treatment, baseline):
-    """``(mechanism, firings)``: the treatment's mechanism (sorted
-    signatures) from ``treatment`` (``[(run_id, activity)]``), and the
-    baseline's firings of it (``[(run_id, signature)]``) from ``baseline``."""
-    mechanism = set()
+    """``(mechanism, firings, shared)`` for ``treatment`` and ``baseline``
+    (each ``[(run_id, activity)]``, addition-log entries named by
+    :func:`with_hook_names`).
+
+    ``shared``: the kinds ``(mechanism, event)`` for which the treatment's
+    addition logs show both named lines (a ``hook``) and unnamed ones (read,
+    with no ``hook``): the treatment's own hook of that kind names itself,
+    and the unnamed lines are another hook of the same kind, taken as one
+    both harnesses carry (sorted). ``mechanism``: every signature the
+    treatment's harness entries show, except the unnamed signature of a
+    ``shared`` kind (sorted). ``firings``: the baseline's entries (``[(run_id,
+    signature)]``) whose signature is in ``mechanism``, and its addition-log
+    entries whose hook name could not be read (no ``hook`` key) of a kind the
+    treatment names, which may be the treatment's hook."""
+    shown, unnamed = set(), set()
     for _rid, act in treatment:
-        mechanism.update(s for s in map(signature, act) if s is not None)
-    firings = [(rid, signature(e)) for rid, act in baseline for e in act
-               if signature(e) in mechanism]
-    return sorted(mechanism, key=lambda s: (str(s[0]), str(s[1]))), firings
+        for e in act:
+            s = signature(e)
+            if s is None:
+                continue
+            shown.add(s)
+            if e.get("source") == "addition_log" and "hook" in e and e["hook"] is None:
+                unnamed.add(s)
+    named = {s[:2] for s in shown if len(s) > 2}
+    shared = named & unnamed
+    mechanism = {s for s in shown if s not in shared}
+    firings = []
+    for rid, act in baseline:
+        for e in act:
+            s = signature(e)
+            if s in mechanism or (s in named and e.get("source") == "addition_log"
+                                  and "hook" not in e):
+                firings.append((rid, s))
+    key = lambda s: tuple(str(x) for x in s)
+    return sorted(mechanism, key=key), firings, sorted(shared, key=key)
 
 
 def compute(result, env=None):
@@ -327,22 +426,30 @@ def compute(result, env=None):
 
     def get(rid):
         if rid not in parts:
-            parts[rid] = _record_parts(rid, records[rid], env)
+            tel, act = _record_parts(rid, records[rid], env)
+            log = paths.run_addition_log_file(paths.run_dir(rid, env))
+            parts[rid] = tel, with_hook_names(act, log)
         return parts[rid]
 
     by_arm = {a: [(r["run_id"], get(r["run_id"])[1]) for r in result["scored"] if r["arm"] == a]
               for a in ARMS}
-    mechanism, firings = check_baseline(by_arm["treatment"], by_arm["baseline"])
+    mechanism, firings, shared = check_baseline(by_arm["treatment"], by_arm["baseline"])
     claude_events = _claude_events(act for a in ARMS for _rid, act in by_arm[a])
     if firings:
         runs = sorted({rid for rid, _ in firings})
         kinds = sorted({_sig_text(s) for _, s in firings})
+        unread = sorted({_sig_text(s) for _, s in firings if s not in mechanism})
         raise CostActivityError(
             "the baseline arm fired the treatment's mechanism (%s) %d time%s, in run%s %s: the "
             "arms are not what was pre-registered, so final writes no outcome. Find out how the "
             "baseline came to run it (its harness, or settings outside the run line) before "
-            "anything else" % (", ".join(kinds), len(firings), "" if len(firings) == 1 else "s",
-                               "" if len(runs) == 1 else "s", ", ".join(runs)))
+            "anything else%s" % (
+                ", ".join(kinds), len(firings), "" if len(firings) == 1 else "s",
+                "" if len(runs) == 1 else "s", ", ".join(runs),
+                "" if not unread else
+                " (%s: addition-log lines whose hook name could not be read from the run's "
+                "addition-log.jsonl, which the treatment's named hook of that kind may have "
+                "written)" % ", ".join(unread)))
 
     dossiers = {}
     runs = []
@@ -384,7 +491,8 @@ def compute(result, env=None):
                         for e in act)),
                     ("named", named_reports(act, key, events, dossier)),
                 ]))
-    return {"mechanism": mechanism, "runs": runs, "claude_events": sorted(claude_events),
+    return {"mechanism": mechanism, "shared": shared, "runs": runs,
+            "claude_events": sorted(claude_events),
             "runs_checked": {a: len(by_arm[a]) for a in ARMS}}
 
 
@@ -450,6 +558,24 @@ def public(result):
     """``results.public.json``'s ``cost_activity``: aggregates, opaque case
     IDs and report positions only."""
     ca = result["cost_activity"]
+    events = set(ca["claude_events"])
+
+    def kind(sig):
+        out = collections.OrderedDict([("mechanism", _known(sig[0], telemetry.MECHANISMS)),
+                                       ("event", _event(sig[1], events))])
+        if len(sig) > 2:
+            out["hook"] = _name(sig[2])
+        return out
+
+    check = collections.OrderedDict([
+        ("checked", bool(ca["mechanism"])),
+        ("treatment_mechanism", [kind(s) for s in ca["mechanism"]])])
+    if ca.get("shared"):
+        # Only when the treatment names its hook beside an unnamed one (#149).
+        check["shared_unnamed"] = [kind(s) for s in ca["shared"]]
+    # None when there was nothing to check: no count is claimed.
+    check["baseline_firings"] = 0 if ca["mechanism"] else None
+    check["runs_checked"] = collections.OrderedDict((a, ca["runs_checked"][a]) for a in ARMS)
     return collections.OrderedDict([
         ("cost", collections.OrderedDict((a, _cost_summary([r["cost"] for r in _arm(ca, a)]))
                                          for a in ARMS)),
@@ -464,16 +590,7 @@ def public(result):
                 ("runs_with_firings", sum(bool(r["firings"]) for r in _arm(ca, a))),
                 ("firings", _firings(_arm(ca, a)))])) for a in ARMS)),
         ("named", collections.OrderedDict((a, _named(_arm(ca, a))) for a in ARMS)),
-        ("baseline_check", collections.OrderedDict([
-            ("checked", bool(ca["mechanism"])),
-            ("treatment_mechanism", [collections.OrderedDict([
-                ("mechanism", _known(m, telemetry.MECHANISMS)),
-                ("event", _event(e, set(ca["claude_events"])))])
-                for m, e in ca["mechanism"]]),
-            # None when there was nothing to check: no count is claimed.
-            ("baseline_firings", 0 if ca["mechanism"] else None),
-            ("runs_checked", collections.OrderedDict((a, ca["runs_checked"][a])
-                                                     for a in ARMS))])),
+        ("baseline_check", check),
     ])
 
 
@@ -483,6 +600,7 @@ def private(result):
     ca = result["cost_activity"]
     return {
         "treatment_mechanism": [list(s) for s in ca["mechanism"]],
+        "shared_unnamed": [list(s) for s in ca.get("shared", [])],
         "runs_checked": ca["runs_checked"],
         "runs": [{"run_id": r["run_id"], "arm": r["arm"], "case_id": r["case_id"],
                   "run_number": r["run_number"], "cost": r["cost"],
@@ -499,6 +617,11 @@ def _usd(x):
 
 def _num(x, digits=1):
     return "n/a" if x is None else ("%.*f" % (digits, x))
+
+
+def _kind_text(m):
+    text = "%s %s" % (m["mechanism"], m["event"])
+    return text + (" (hook %s)" % m["hook"] if "hook" in m else "")
 
 
 def render(result):
@@ -555,9 +678,14 @@ def render(result):
     if check["checked"]:
         lines.append("Baseline check: the treatment's mechanism (%s) fired 0 times in the "
                      "baseline's %d scored runs." % (", ".join(
-                         "%s %s" % (m["mechanism"], m["event"])
-                         for m in check["treatment_mechanism"]),
+                         _kind_text(m) for m in check["treatment_mechanism"]),
                          check["runs_checked"]["baseline"]))
+        if check.get("shared_unnamed"):
+            lines.append("")
+            lines.append("Not counted as the treatment's: unnamed %s firings, in either arm. "
+                         "The treatment's own hook of that kind names itself in the addition "
+                         "log, so they are taken as another hook both harnesses carry." % (
+                             " and ".join(_kind_text(m) for m in check["shared_unnamed"])))
     else:
         lines.append("Baseline check: the treatment showed no hook or addition-log firing, so "
                      "there is no mechanism to check the baseline for.")
