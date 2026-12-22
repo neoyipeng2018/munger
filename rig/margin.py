@@ -37,17 +37,57 @@ value); the share of misses fixed; the bait-taken rate per arm (primary
 trap-runs whose bait was taken); stale-trap outcomes; runs with no
 key_figures block; G1-G4 counts; the trap-level exact one-sided sign-flip p
 (``rule.MARGIN_REPORT_TEST``: each primary trap's run-averaged difference,
-ties dropped; ``null`` when every trap ties); and the hook evidence that the
-run records give without guessing: Stop-hook blocks per run (activity
-entries with ``mechanism: hook``, ``action: block``, from the stream; every
-hook's together). **G4** is #114's flag: the treatment's median cost per run
-over the baseline's rises by more than ``rule.G4_COST_RISE``; ``null`` when
-either median is unknown or the baseline's is 0.
+ties dropped; ``null`` when every trap ties); and the hook evidence (#138,
+below). **G4** is #114's flag: the treatment's median cost per run over the
+baseline's rises by more than ``rule.G4_COST_RISE``; ``null`` when either
+median is unknown or the baseline's is 0.
+
+**Hook evidence** (report-only, #120 §7, #138):
+
+- Stop-hook blocks per run: activity entries with ``mechanism: hook``,
+  ``action: block``, from the stream; every hook's together.
+- The grounding hook (``exp/003-grounding``'s ``.claude/hooks/grounding.py``,
+  frozen at ``003-detector-freeze``). Its ``log()`` appends one line to
+  ``$RIG_ADDITION_LOG`` per firing, ``{"event": "Stop", "hook": "grounding",
+  "action": ..., "items": [...]}``, collected as the run's
+  ``addition-log.jsonl``. ``decide()`` logs ``block`` with the failure lines
+  it blocks on, ``allow`` with the lines still failing once it has blocked
+  ``MAX_BLOCKS`` (3) times (or ``[]`` when nothing fails or no figure is
+  given), and ``error`` with ``[]``. Only the raw file is read: the record's
+  activity drops ``hook``, and read-before-stop logs ``Stop`` lines too
+  (without ``hook``), so the activity cannot tell the two apart.
+- **Caught**: a ``block`` line's item names one of the trap's target figures
+  (the key's ``figures``, matched verbatim against the hook's figure names).
+  An item names figures by its head, the text before its first ``" · "`` or
+  ``":"`` (:func:`figures_named`): ``"<figures> · <input> <year> = <value>:
+  <reason>"``, ``"<figures> · <input>: period ... is not a year"``,
+  ``"<figure>: no line for ..."``, ``"<figure>: your inputs give ..."``.
+  Block A's ``"no out/working.md"``, the ``year_y`` line and an unknown input
+  name no figure, so a run blocked only for its missing ledger did not catch
+  any trap. The template that block A's *message* lists per figure is not
+  read (messages are not logged). Limits: ``allow`` lines are not catches
+  (the model never saw them); a row naming several figures names all of
+  them; a trap figure whose key name differs from the hook's is never
+  caught. **Fixed**: the final answer's trap outcome is ``correct``. Per
+  primary trap and arm: ``not_caught``, ``caught_fixed``,
+  ``caught_not_fixed``, and ``no_hook_log`` for runs with no grounding line
+  (every baseline run: the hook is not in its harness).
+- **Ended at the hook's limit**: the run's last grounding line is ``allow``
+  with items (the hook allows with failures only once its limit is reached).
+- **Ended at the shared cap** (#111: 8 consecutive Stop continuations over
+  all Stop hooks, then Claude Code overrides the next block): the run's last
+  Stop firing in the stream (its Stop-hook entries with the highest
+  ``turn_index``) has a ``block``: a run otherwise ends only on a firing
+  with none. A hook's ``continue: false`` (also ``block`` in the activity)
+  would look the same; neither 003 hook returns it. With both 003 hooks at
+  3 blocks each the cap should not be reached.
 
 Not a RUNNER_FILES module: the run path never imports it.
 """
 
 import collections
+import json
+import re
 import statistics
 from fractions import Fraction
 
@@ -61,6 +101,15 @@ MIN_SHARE = Fraction(str(rule.MARGIN_FIXED_SHARE))
 COST_RISE = Fraction(str(rule.G4_COST_RISE))
 OUTCOME_CEILING, OUTCOME_REGRESSION, OUTCOME_WIN, OUTCOME_NOT_SHOWN = rule.OUTCOMES
 OUTCOMES = ("correct", "bait_taken", "other")
+# The grounding hook (exp/003-grounding's .claude/hooks/grounding.py, frozen at
+# 003-detector-freeze): the ``hook`` its addition-log lines carry, its own block
+# limit (MAX_BLOCKS) and Claude Code's shared cap on consecutive Stop blocks
+# (#111). The limits are for the text only: detection reads what was logged.
+GROUNDING_HOOK = "grounding"
+GROUNDING_MAX_BLOCKS = 3
+SHARED_STOP_CAP = 8
+FIGURE_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
+CATCHES = ("not_caught", "caught_fixed", "caught_not_fixed", "no_hook_log")
 
 
 class MarginError(report.ReportError):
@@ -83,7 +132,113 @@ def run_detail(rid, scored, key, env):
     return {"block": fig["block"], "trap_outcomes": [dict(o) for o in fig["trap_outcomes"]],
             "primary_traps": fig["primary_traps"], "traps_correct": fig["traps_correct"],
             "bait_taken": fig["bait_taken"], "key_figure_errors": g1,
-            "verdict": scored["verdict"], "verdict_hit": scored["verdict_hit"]}
+            "verdict": scored["verdict"], "verdict_hit": scored["verdict_hit"],
+            "grounding": grounding_evidence(rid, run_dir, env)}
+
+
+# -- the grounding hook's evidence (#138) ----------------------------------------------
+
+def _grounding_lines(run_dir):
+    """The grounding hook's lines of the run's ``addition-log.jsonl``, in file
+    order: JSON objects with ``hook: grounding``. Other lines (read-before-stop's
+    carry no ``hook``; a line cut by a kill is not JSON) are not its."""
+    path = paths.run_addition_log_file(run_dir)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    except OSError:
+        # Report-only evidence: an unreadable log is "no hook log", never a refusal.
+        return None
+    out = []
+    for raw in data.splitlines():
+        try:
+            line = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            continue
+        if isinstance(line, dict) and line.get("hook") == GROUNDING_HOOK:
+            out.append(line)
+    return out
+
+
+def figures_named(item):
+    """The figure names one item of a grounding block names: the text before
+    its first ``" · "`` or ``":"``, whichever comes first, split on commas,
+    keeping lower-case snake_case names (a key's figure-name format). Items
+    that name no figure ("no out/working.md", the year_y line, an unknown
+    input) give none."""
+    if not isinstance(item, str) or item.startswith("input '"):
+        # An unknown-input item quotes the model's own cell, which could spell a
+        # figure name; it names no figure the hook checked.
+        return set()
+    cuts = [i for i in (item.find(" · "), item.find(":")) if i >= 0]
+    head = item[:min(cuts)] if cuts else item
+    return {name.strip() for name in head.split(",") if FIGURE_NAME.match(name.strip())}
+
+
+def _ended_on_block(activity):
+    """True if the run's last Stop firing in the stream (the stream Stop-hook
+    entries with the highest ``turn_index``) has a ``block``: a block Claude
+    Code overrode to end the turn, i.e. the shared cap."""
+    stops = [e for e in activity if e.get("mechanism") == "hook" and e.get("event") == "Stop"
+             and e.get("source") == "stream" and isinstance(e.get("turn_index"), int)
+             and not isinstance(e.get("turn_index"), bool)]
+    if not stops:
+        return False
+    last = max(e["turn_index"] for e in stops)
+    return any(e.get("action") == "block" for e in stops if e["turn_index"] == last)
+
+
+def _ended_at_max_turns(run_dir):
+    """True if the run's last ``result`` event in its transcript is
+    ``error_max_turns``: such a run can end straight after a Stop block that
+    Claude Code never overrode. Unreadable transcripts give False."""
+    last = None
+    try:
+        with open(str(paths.run_transcript_file(run_dir)), encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                try:
+                    event = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(event, dict) and event.get("type") == "result":
+                    last = event
+    except OSError:
+        return False
+    return isinstance(last, dict) and last.get("subtype") == "error_max_turns"
+
+
+def grounding_evidence(rid, run_dir, env=None):
+    """What run ``rid`` gives of the grounding hook (see the module docstring):
+    ``lines`` (its addition-log lines), ``blocks`` (those with ``action:
+    block``), ``named`` (sorted figure names its block lines' items name),
+    ``at_hook_limit`` (its last line is ``allow`` with items) and
+    ``at_shared_cap`` (from the record's activity: :func:`_ended_on_block`)."""
+    lines = _grounding_lines(run_dir)
+    unreadable = lines is None
+    lines = lines or []
+    named = set()
+    for line in lines:
+        if line.get("action") == "block" and isinstance(line.get("items"), list):
+            for item in line["items"]:
+                named |= figures_named(item)
+    last = lines[-1] if lines else {}
+    # Report-only: a record or transcript that can't be read degrades this
+    # run's cap flag to False (with a warning), never a refusal of final.
+    warnings = ["addition log unreadable"] if unreadable else []
+    try:
+        record = json.loads(paths.run_record_file(run_dir).read_text(encoding="utf-8"))
+        activity = costactivity._record_parts(rid, record if isinstance(record, dict) else {},
+                                              env)[1]
+    except (OSError, ValueError, costactivity.CostActivityError):
+        activity = []
+        warnings.append("activity unreadable")
+    return {"lines": len(lines),
+            "blocks": sum(1 for line in lines if line.get("action") == "block"),
+            "named": sorted(named),
+            "at_hook_limit": last.get("action") == "allow" and bool(last.get("items")),
+            "at_shared_cap": _ended_on_block(activity) and not _ended_at_max_turns(run_dir),
+            "warnings": warnings}
 
 
 # -- the decision ----------------------------------------------------------------------
@@ -110,8 +265,41 @@ def _traps(per_case, cases, key_of):
                 row["rates"] = {a: Fraction(row["counts"][a]["correct"], row["runs"])
                                 for a in ARMS}
                 row["difference"] = row["rates"]["treatment"] - row["rates"]["baseline"]
+                row["catches"] = {a: _catches(per_case[c][a], i, trap["figures"]) for a in ARMS}
             rows.append(row)
     return rows
+
+
+def _catches(runs, position, figures):
+    """Runs per catch (``CATCHES``) of the trap at 1-based ``position``, whose
+    target ``figures`` are the key's: ``no_hook_log`` without a grounding line;
+    else caught if a block line named one of ``figures``, fixed if the run's
+    final outcome for the trap is correct."""
+    out = collections.OrderedDict((k, 0) for k in CATCHES)
+    for r in runs:
+        g = r["grounding"]
+        if not g["lines"]:
+            out["no_hook_log"] += 1
+        elif not set(figures) & set(g["named"]):
+            out["not_caught"] += 1
+        elif r["trap_outcomes"][position - 1]["outcome"] == "correct":
+            out["caught_fixed"] += 1
+        else:
+            out["caught_not_fixed"] += 1
+    return out
+
+
+def _hook_runs(per_case, cases):
+    """Per arm: main runs, runs with a grounding line, runs that ended at the
+    hook's own limit and runs that ended at the shared cap."""
+    out = collections.OrderedDict()
+    for a in ARMS:
+        runs = [r["grounding"] for c in cases for r in per_case[c][a]]
+        out[a] = collections.OrderedDict([
+            ("runs", len(runs)), ("runs_with_hook_log", sum(1 for g in runs if g["lines"])),
+            ("at_hook_limit", sum(1 for g in runs if g["at_hook_limit"])),
+            ("at_shared_cap", sum(1 for g in runs if g["at_shared_cap"]))])
+    return out
 
 
 def decide(per_case, cases, key_of, lift, confirmed_regression):
@@ -160,7 +348,7 @@ def decide(per_case, cases, key_of, lift, confirmed_regression):
             (c, {a: total("primary_traps", a, c) - total("traps_correct", a, c) for a in ARMS})
             for c in cases),
         "g1": g1, "g2": g2, "g1_cases": g1_cases, "g2_cases": g2_cases, "vetoes": vetoes,
-        "fired": fired, "traps": traps,
+        "fired": fired, "traps": traps, "hook_runs": _hook_runs(per_case, cases),
         "trap_test": {"p": stats.sign_flip_p([float(d) for d in differing]) if differing
                       else None, "traps": len(primary), "differing": len(differing)},
     }
@@ -397,9 +585,42 @@ def render_hooks(result):
         lines.append("| %s | %d | %d | %s | %d | %d |" % (
             a.capitalize(), s["runs"], s["total"],
             "n/a" if s["mean"] is None else "%.2f" % s["mean"], s["max"], s["runs_with_blocks"]))
-    lines += ["", "Not reported here: per trap, whether the hook caught it and whether it was "
-              "then fixed, and the runs that ended at the hook's block limit or the shared "
-              "block cap. The run records do not yet say which checks the hook left failing."]
+    hr = m["hook_runs"]
+    lines += ["", "### Grounding hook", "",
+              "Diagnostics with no vote, from the grounding hook's lines in each run's "
+              "addition log. Per primary trap and arm, runs in which the hook never named the "
+              "trap's figure in a block (not caught); named it and the final answer had the "
+              "trap right (caught and fixed); named it and the final answer did not (caught, "
+              "not fixed); and runs with no grounding-hook line at all (no hook log).", ""]
+    absent = [a for a in ARMS if not hr[a]["runs_with_hook_log"]]
+    shown = [a for a in ARMS if a not in absent]
+    if shown:
+        lines += ["| Case | Trap | Kind | %s |" % " | ".join(
+                      "%s not caught / caught and fixed / caught, not fixed / no hook log"
+                      % a.capitalize() for a in shown),
+                  "|---|---|---|%s" % ("---|" * len(shown))]
+        for t in m["traps"]:
+            if t["primary"]:
+                lines.append("| %s | %d | %s | %s |" % (
+                    t["opaque_id"], t["position"], t["kind"], " | ".join(
+                        " / ".join(str(t["catches"][a][k]) for k in CATCHES) for a in shown)))
+        lines.append("")
+    for a in absent:
+        lines.append("%s: no grounding-hook line in any of its %d runs (the hook is not in "
+                     "its harness, or never logged)." % (a.capitalize(), hr[a]["runs"]))
+    if absent:
+        lines.append("")
+    lines += ["| Arm | Runs | Runs with a hook log | Ended at the hook's limit (%d blocks) | "
+              "Ended at the shared cap (%d blocks) |" % (GROUNDING_MAX_BLOCKS, SHARED_STOP_CAP),
+              "|---|---|---|---|---|"]
+    for a in ARMS:
+        lines.append("| %s | %d | %d | %d | %d |" % (
+            a.capitalize(), hr[a]["runs"], hr[a]["runs_with_hook_log"], hr[a]["at_hook_limit"],
+            hr[a]["at_shared_cap"]))
+    lines += ["", "Ended at the hook's limit: its last line allowed the stop with checks still "
+              "failing. Ended at the shared cap: the run's last Stop firing in the stream had a "
+              "block, which Claude Code overrode to end the turn (every Stop hook's blocks "
+              "count toward the cap)."]
     return "\n".join(lines)
 
 
@@ -544,6 +765,12 @@ def public_results(result):
             ("per_run", od((a, [od([("case", b["opaque_id"]), ("run_number", b["run_number"]),
                                     ("blocks", b["blocks"])])
                                 for b in m["hook_blocks"] if b["arm"] == a]) for a in ARMS))])),
+        ("grounding_hook", od([
+            ("traps", [od([("case", t["opaque_id"]), ("trap", t["position"]),
+                           ("kind", t["kind"])] + [(a, od(t["catches"][a])) for a in ARMS])
+                       for t in m["traps"] if t["primary"]]),
+            ("runs", od((a, od(m["hook_runs"][a])) for a in ARMS)),
+            ("report_only", True)])),
         ("run_accounting", accounting.public_accounting(result)),
         ("harness_coverage", accounting.coverage_line(result)),
     ])
@@ -576,6 +803,7 @@ def private_results(result):
         "traps": [{"case_id": t["case_id"], "opaque_id": t["opaque_id"],
                    "position": t["position"], "id": t["id"], "kind": t["kind"],
                    "primary": t["primary"], "counts": t["counts"],
+                   "catches": t.get("catches"),
                    "rates": {a: float(x) for a, x in t["rates"].items()} if t["primary"]
                    else None} for t in m["traps"]],
         "trap_test": dict(m["trap_test"]),
@@ -593,7 +821,7 @@ def private_results(result):
                   for c, row in result["per_case"].items()},
         "variance": {"run_to_run": {a: float(x) for a, x in v["run_to_run"].items()},
                      "between_case": {k: float(x) for k, x in v["between_case"].items()}},
-        "hook_blocks": m["hook_blocks"],
+        "hook_blocks": m["hook_blocks"], "hook_runs": m["hook_runs"],
         "slot_resets": result["resets"],
         "scored_runs": [{"run_id": r["run_id"], "arm": r["arm"], "experiment": r["experiment"],
                          "confirmation": r["confirmation"], "label": r["label"]}
