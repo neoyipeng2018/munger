@@ -114,6 +114,16 @@ the rig deletes after collection).
     names (a harness file only the experiment branch has), else
     ``baseline``; such a value needs that variable (exit 98 otherwise).
 
+``FAKE_CLAUDE_ANSWERS`` (#133)
+    JSON object ``{marker: [text, ...]}``: per case, the answer each run
+    writes to ``out/answer.md`` in place of ``FAKE_CLAUDE_ANSWER``. Markers
+    and counting are ``FAKE_CLAUDE_READS``'s (start lines carry
+    ``answers_marker`` and ``answers_arm``): the Nth run call whose prompt
+    holds the marker writes element N (past the end: the last). A value may
+    be ``{"baseline": [...], "treatment": [...]}``, counted per arm, with
+    ``FAKE_CLAUDE_TREATMENT_FILE`` as for reads. A prompt matching no marker
+    writes ``FAKE_CLAUDE_ANSWER`` (if set).
+
 ``claude purge <path> [--yes]`` (#27)
     Emulates Claude Code's purge of one project: it appends a start line
     with ``"subcommand": "purge"`` (``support.fake_claude_purges`` reads
@@ -521,23 +531,34 @@ def _reads_spec_ok(value):
     return _position_lists(value)
 
 
-def reads_marker(prompt, cwd):
-    """The ``FAKE_CLAUDE_READS`` marker the prompt holds, its list of position
-    lists, and the arm it is counted under (``None`` unless the marker's value
-    is per arm); Nones if there is no marker."""
-    value = os.environ.get("FAKE_CLAUDE_READS", "").strip()
+def _answers_ok(value):
+    def texts(v):
+        return isinstance(v, list) and v and all(isinstance(t, str) for t in v)
+    if isinstance(value, dict):
+        return bool(value) and set(value) <= {"baseline", "treatment"} and all(
+            texts(v) for v in value.values())
+    return texts(value)
+
+
+def reads_marker(prompt, cwd, var="FAKE_CLAUDE_READS", ok=None, what="reads"):
+    """The ``FAKE_CLAUDE_READS`` (or ``var``'s) marker the prompt holds, its
+    list of per-run values, and the arm it is counted under (``None`` unless
+    the marker's value is per arm); Nones if there is no marker."""
+    ok = _reads_spec_ok if ok is None else ok
+    value = os.environ.get(var, "").strip()
     if not value:
         return None, None, None
     try:
         spec = json.loads(value)
     except ValueError:
-        die("FAKE_CLAUDE_READS is not JSON")
-    if not isinstance(spec, dict) or not all(_reads_spec_ok(v) for v in spec.values()):
-        die("FAKE_CLAUDE_READS must map markers to non-empty lists of position lists, or to "
-            "{\"baseline\": ..., \"treatment\": ...} of them")
+        die("%s is not JSON" % var)
+    if not isinstance(spec, dict) or not all(ok(v) for v in spec.values()):
+        die("%s must map markers to non-empty lists of %s, or to "
+            "{\"baseline\": ..., \"treatment\": ...} of them"
+            % (var, "position lists" if what == "reads" else "texts"))
     found = [m for m in sorted(spec) if m in (prompt or "")]
     if len(found) > 1:
-        die("the prompt matches several FAKE_CLAUDE_READS markers: %s" % ", ".join(found))
+        die("the prompt matches several %s markers: %s" % (var, ", ".join(found)))
     if not found:
         return None, None, None
     reads = spec[found[0]]
@@ -545,15 +566,16 @@ def reads_marker(prompt, cwd):
         return found[0], reads, None
     treatment_file = os.environ.get("FAKE_CLAUDE_TREATMENT_FILE", "").strip()
     if not treatment_file:
-        die("a per-arm FAKE_CLAUDE_READS needs FAKE_CLAUDE_TREATMENT_FILE")
+        die("a per-arm %s needs FAKE_CLAUDE_TREATMENT_FILE" % var)
     arm = "treatment" if os.path.exists(os.path.join(cwd, treatment_file)) else "baseline"
     if arm not in reads:
-        die("FAKE_CLAUDE_READS gives %s no %s reads" % (found[0], arm))
+        die("%s gives %s no %s %s" % (var, found[0], arm, what))
     return found[0], reads[arm], arm
 
 
-def reads_index(record, marker, arm=None):
-    """How many earlier run calls' prompts held ``marker`` (counted under ``arm``)."""
+def reads_index(record, marker, arm=None, field="reads"):
+    """How many earlier run calls' prompts held ``marker`` (counted under
+    ``arm``; ``field``: ``reads`` or ``answers``)."""
     n = 0
     with open(record, encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_SH)
@@ -562,8 +584,8 @@ def reads_index(record, marker, arm=None):
         if not line.strip():
             continue
         data = json.loads(line)
-        if (data.get("event") != "start" or data.get("reads_marker") != marker
-                or data.get("reads_arm") != arm):
+        if (data.get("event") != "start" or data.get(field + "_marker") != marker
+                or data.get(field + "_arm") != arm):
             continue
         if data.get("pid") == os.getpid():
             return n
@@ -650,10 +672,13 @@ def run(record):
     cwd = os.getcwd()
     stdin = sys.stdin.read() if not sys.stdin.closed else ""
     marker, reads, reads_arm = reads_marker(arg_value(argv, "-p"), cwd)
+    a_marker, answers, a_arm = reads_marker(arg_value(argv, "-p"), cwd, "FAKE_CLAUDE_ANSWERS",
+                                            _answers_ok, "answers")
     start_run(record, lambda: {
         "event": "start", "argv": argv, "env": dict(os.environ), "cwd": cwd, "stdin": stdin,
         "stdin_is_dev_null": stdin_is_dev_null(), "pid": os.getpid(), "started": time.time(),
         "cwd_files": cwd_files(cwd), "reads_marker": marker, "reads_arm": reads_arm,
+        "answers_marker": a_marker, "answers_arm": a_arm,
     })
 
     session = arg_value(argv, "--session-id")
@@ -672,6 +697,8 @@ def run(record):
         remember_project(cwd, prompt)
         return agent.play(json.loads(plan), prompt, cwd, session, argv)
     answer = os.environ.get("FAKE_CLAUDE_ANSWER")
+    if a_marker is not None:
+        answer = answers[min(reads_index(record, a_marker, a_arm, "answers"), len(answers) - 1)]
     if answer is not None:
         with open(os.path.join(cwd, "out", "answer.md"), "w", encoding="utf-8") as fh:
             fh.write(answer)

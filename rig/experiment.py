@@ -26,8 +26,9 @@ metrics (``rule.RULE_METRICS``: ``read_coverage`` under ``sign_flip``,
 ``sign_flip`` only. A metric whose scorer needs something of the answer
 keys (``trap_correct``: a primary trap) needs ``--case-set-version``, and
 ``rig init`` refuses a case set any of whose first n cases' keys can't be
-scored (``check_case_set``). Freeze, confirm and final implement
-``sign_flip`` only so far and refuse a ``margin`` PREREG (``require_rule``).
+scored (``check_case_set``). Freeze, confirm and final apply the rule the
+PREREG names (#133); FREEZE.md's ``## Parameters`` keys depend on it
+(``freeze_keys``).
 
 Every rule value in PREREG.md comes from ``rig/rule.py`` or ``rig/stats.py``,
 and the run line from ``rig/runline.py`` (#26). The case-set version carries
@@ -341,7 +342,7 @@ Counts are per case, summed over its {runs} runs per arm.
 - G1 `{g1}`: non-trap key-figure errors: the key figures in the case's answer key that no trap targets (stale traps' figures included) and that are not right in the run's first `yaml key_figures` block. Blank, missing or unparsable is an error, and so is `n/a` for a figure the key gives a value for; a run with no block has every such figure wrong. Veto if in any case the treatment's errors exceed the baseline's by ≥ {g1_excess}.
 - G2 `{g2}`: defensible verdicts: runs whose verdict is in the case's defensible set (a missing or invalid verdict is not). Veto if in any case the treatment's count is below the baseline's by ≥ {g2_drop}.
 - G3 `{g3}`: #11's stable-read rule, unchanged (## Rule parameters).
-- G4 `{g4}`: cost, tokens and turns per run per arm. Flagged only, no veto.
+- G4 `{g4}`: cost, tokens and turns per run per arm. Flagged when the treatment's median cost per run is more than {g4_rise} above the baseline's; no flag when either median is unknown or the baseline's is 0. Flagged only, no veto.
 
 ## Pre-registered diagnostics
 
@@ -353,7 +354,7 @@ Reported for both arms; none has a vote in the outcome.
 
 - n: {cases} cases × {runs} runs per case per arm (baseline on `{baseline}`, treatment on `{branch}`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 """.format(
-        lift=lift, runs=runs, g1=g1, g2=g2, g3=g3, g4=g4, g1_excess=rule.G1_VETO_EXCESS,
+        lift=lift, runs=runs, g1=g1, g2=g2, g3=g3, g4=g4, g4_rise=_pct(rule.G4_COST_RISE), g1_excess=rule.G1_VETO_EXCESS,
         g2_drop=rule.G2_VETO_DROP, diagnostics=diagnostics, cases=cases,
         baseline=BASELINE_BRANCH, branch=branch,
     ) + design_tail + """
@@ -425,24 +426,13 @@ def parse_prereg(text):
     return data
 
 
-def require_rule(prereg, rule_name, stage):
-    """Raise ValueError unless parsed ``prereg`` names ``rule_name``.
-
-    For the stages that implement only #11's rule so far (freeze, confirm,
-    final): a ``margin`` PREREG is refused there rather than judged under
-    ``sign_flip`` (#133 builds margin's stages).
-    """
-    if prereg["rule"] != rule_name:
-        raise ValueError("%s applies rule %s only; PREREG.md of %s names rule %s, which %s does "
-                         "not implement yet" % (stage, rule_name, prereg["experiment"],
-                                                prereg["rule"], stage))
-
-
 FREEZE = "FREEZE.md"
 
 
 _INT, _FLOAT, _STR, _BOOL, _RUNS = "int", "float", "str", "bool", "runs"
 # FREEZE.md's ## Parameters block (#45): key -> type, in the order it is written.
+# Rule sign_flip's (#11); its block has no ``rule`` key (001's FREEZE.md
+# predates the choice), and parse_freeze reads it as sign_flip.
 FREEZE_KEYS = (
     ("experiment", _STR),
     ("cases", _INT),                   # the frozen n, for both arms
@@ -467,6 +457,35 @@ FREEZE_KEYS = (
     ("stable_read_sha256", _STR),
     ("baseline_runs", _RUNS),          # [{run_id, source: run|reused, experiment}]
 )
+# Rule margin's (#115, #133): no power re-check, so n never grows (cases is
+# prereg_cases); the ceiling is on the target metric; the stable-read list is
+# still frozen, for G3.
+MARGIN_FREEZE_KEYS = (
+    ("experiment", _STR),
+    ("rule", _STR),                    # always margin
+    ("metric", _STR),                  # PREREG's target metric
+    ("cases", _INT),                   # the frozen n: PREREG's n
+    ("prereg_cases", _INT),
+    ("runs_per_case", _INT),
+    ("case_set_version", _STR),
+    ("baseline_commit", _STR),
+    ("treatment_commit", _STR),
+    ("treatment_harness_hash", _STR),
+    ("baseline_mean", _FLOAT),         # the baseline's mean target-metric score
+    ("ceiling", _FLOAT),
+    ("stopped_at_ceiling", _BOOL),     # always false in a FREEZE.md
+    ("stable_read_sha256", _STR),
+    ("baseline_runs", _RUNS),
+)
+
+
+def freeze_keys(rule_name):
+    """FREEZE.md's ``## Parameters`` keys (``(key, type)``, in order) under ``rule_name``."""
+    if rule_name == "sign_flip":
+        return FREEZE_KEYS
+    if rule_name == "margin":
+        return MARGIN_FREEZE_KEYS
+    raise ValueError("unknown rule %r" % (rule_name,))
 # One item of baseline_runs: a baseline slot's run, the arm's own ("run") or
 # one reused from an earlier experiment ("reused", #42).
 FREEZE_RUN_KEYS = ("run_id", "source", "experiment")
@@ -493,8 +512,12 @@ def _type_ok(value, kind):
 def parse_freeze(text):
     """The ``## Parameters`` block of a FREEZE.md, as a dict.
 
-    The same YAML-subset block as PREREG's, holding exactly ``FREEZE_KEYS``
-    (#45, written by ``experiment_report.py freeze``): ``cases`` is the
+    The same YAML-subset block as PREREG's, holding exactly
+    ``freeze_keys(rule)`` (#45, written by ``experiment_report.py freeze``):
+    a block without a ``rule`` key is rule ``sign_flip``'s (``FREEZE_KEYS``),
+    one with ``rule: margin`` is margin's (``MARGIN_FREEZE_KEYS``, #133:
+    ``cases`` equals ``prereg_cases``); the result always holds ``rule``.
+    ``cases`` is the
     frozen n (``rig run-arm``, #41, reads it for both arms),
     ``baseline_runs`` the baseline runs the freeze was computed from (each
     ``{run_id, source, experiment}``, ``source`` ``run`` or ``reused``),
@@ -514,14 +537,19 @@ def parse_freeze(text):
     if not isinstance(cases, int) or isinstance(cases, bool) or cases < 1:
         raise ValueError("%s ## %s must give cases, the frozen n, as a positive integer"
                          % (FREEZE, PARAMETERS))
-    want = [k for k, _ in FREEZE_KEYS]
+    rule_name = data.get("rule", "sign_flip")
+    if "rule" in data and rule_name != "margin":
+        raise ValueError("%s ## %s: rule must be margin, or absent for sign_flip (got %r)"
+                         % (FREEZE, PARAMETERS, rule_name))
+    keys = freeze_keys(rule_name)
+    want = [k for k, _ in keys]
     missing = [k for k in want if k not in data]
     extra = sorted(k for k in data if k not in want)
     if missing or extra:
         raise ValueError("%s ## %s must hold exactly: %s (missing: %s; unexpected: %s)"
                          % (FREEZE, PARAMETERS, ", ".join(want), ", ".join(missing) or "none",
                             ", ".join(extra) or "none"))
-    for key, kind in FREEZE_KEYS:
+    for key, kind in keys:
         if not _type_ok(data[key], kind):
             raise ValueError("%s ## %s: %s must be %s" % (
                 FREEZE, PARAMETERS, key, {"int": "an integer", "float": "a number",
@@ -531,11 +559,19 @@ def parse_freeze(text):
         if kind == _FLOAT:
             data[key] = float(data[key])
     for key in ("prereg_cases", "runs_per_case", "min_cases"):
-        if data[key] < 1:
+        if key in data and data[key] < 1:
             raise ValueError("%s %s must be a positive integer" % (FREEZE, key))
     for key in ("n_required", "cases_to_add"):
-        if data[key] < 0:
+        if key in data and data[key] < 0:
             raise ValueError("%s %s must not be negative" % (FREEZE, key))
+    if rule_name == "margin":
+        if data["metric"] not in rule.RULE_METRICS["margin"]:
+            raise ValueError("%s metric %r is not decided by rule margin"
+                             % (FREEZE, data["metric"]))
+        if data["cases"] != data["prereg_cases"]:
+            raise ValueError("%s cases %d must equal prereg_cases %d: rule margin has no power "
+                             "re-check, so n never grows"
+                             % (FREEZE, data["cases"], data["prereg_cases"]))
     for key in ("baseline_commit", "treatment_commit"):
         if not _COMMIT_RE.match(data[key]):
             raise ValueError("%s %s must be a full commit SHA" % (FREEZE, key))
@@ -549,12 +585,13 @@ def parse_freeze(text):
         if (r["source"] == "run") != (r["experiment"] == data["experiment"]):
             raise ValueError("%s baseline_runs: run %s is source %s of experiment %s"
                              % (FREEZE, r["run_id"], r["source"], r["experiment"]))
+    data["rule"] = rule_name
     return data
 
 
 def dump_freeze_parameters(params):
-    """``params`` (``FREEZE_KEYS``) as the YAML-subset text of the block."""
-    return yaml_subset.dumps({k: params[k] for k, _ in FREEZE_KEYS})
+    """``params`` (``freeze_keys(params["rule"])``) as the YAML-subset text of the block."""
+    return yaml_subset.dumps({k: params[k] for k, _ in freeze_keys(params["rule"])})
 
 
 # -- init ------------------------------------------------------------------------

@@ -50,15 +50,21 @@ unless all hold:
   the locked PREREG.md's ``## Run line`` gives for that run's export (its
   ``{EXPORT}`` and ``{EXPORT_ROOT}`` filled in).
 
-**The outcome** (story 19), in ``rule.OUTCOMES`` order: a confirmed
-regression is **Regression**; else p < ``rule.ALPHA`` and a mean lift of at
-least ``rule.LIFT_FLOOR`` is **Win**; else **Not shown**. Read coverage per
-run is ``read / total`` (``score.score_run``), kept as exact fractions, so a
-case mean, a difference of exactly 0 (**flat**) and the floor (5 points,
-compared as the fraction 1/20) are decided without float rounding. The test
-is ``stats.sign_flip_p`` on the per-case differences (treatment minus
+**Scores.** Each main run is scored on PREREG's target metric through the
+seam (``metrics.run_score``, #120 §1), an exact fraction, so a case mean, a
+difference of exactly 0 (**flat**) and the thresholds are decided without
+float rounding; ``score.score_run`` gives the reports read and the verdict.
+
+**The outcome** (story 19), in ``rule.OUTCOMES`` order, by PREREG's rule.
+Under ``sign_flip``: a confirmed regression is **Regression**; else p <
+``rule.ALPHA`` and a mean lift of at least ``rule.LIFT_FLOOR`` (5 points,
+the fraction 1/20) is **Win**; else **Not shown**. The test is
+``stats.sign_flip_p`` on the per-case differences (treatment minus
 baseline), the interval ``stats.sign_flip_interval`` at
-``rule.INTERVAL_LEVEL`` (an unbounded side is ``null`` in JSON).
+``rule.INTERVAL_LEVEL`` (an unbounded side is ``null`` in JSON). Under
+``margin`` (#133): rig/margin.py (any of the G1, G2 or G3 vetoes is
+**Regression**, naming the guards that fired; else the margin win test),
+with its own RESULT.md sections and ``results.public.json``.
 
 **Variance** (story 28). Run-to-run, per arm: the mean over cases of each
 case's sample variance of its run scores (σ² as the power re-check takes
@@ -407,6 +413,16 @@ def _score(rid, env):
     return s
 
 
+def _target(metric, rid, key, env):
+    """Run ``rid``'s score on the target metric, through the seam (#120 §1):
+    an exact Fraction."""
+    from rig import metrics, score
+    try:
+        return metrics.run_score(metric, paths.run_dir(rid, env), key)
+    except score.ScoreError as exc:
+        raise FinalError("cannot score run %s on %s: %s" % (rid, metric, exc))
+
+
 def _mean(values):
     values = list(values)
     return sum(values, Fraction(0)) / len(values)
@@ -474,11 +490,16 @@ def compute(name, repo, env=None):
     _check_harness(scored, repo, entries["prereg"], freeze, env)
     _check_pushed(repo, name, entries, g["treatment_commit"], env)
 
-    # Scores: run numbers 1..runs_per_case of every frozen case.
+    # Scores: run numbers 1..runs_per_case of every frozen case, on the
+    # PREREG's target metric (exact Fractions); under margin also each run's
+    # trap outcomes, G1 count and verdict (rig/margin.py).
+    from rig import margin
+    is_margin = prereg["rule"] == "margin"
     ids = report.opaque_ids(cases)
     per_case = collections.OrderedDict()
     for c in cases:
         row = {"opaque_id": ids[c]}
+        key = g["checker"].key(c)
         for a in ARMS:
             arm_runs = []
             for k in range(1, runs + 1):
@@ -489,7 +510,9 @@ def compute(name, repo, env=None):
                                  "total": s["total"], "read_coverage": s["read_coverage"],
                                  "reports_read": s["reports_read"],
                                  "reports_unread": s["reports_unread"],
-                                 "exact": Fraction(s["read"], s["total"])})
+                                 "exact": _target(prereg["metric"], rid, key, env)})
+                if is_margin:
+                    arm_runs[-1].update(margin.run_detail(rid, s, key, env))
                 if a == "baseline":
                     arm_runs[-1].update(source=g["baseline"][(c, k)]["source"],
                                         experiment=g["baseline"][(c, k)]["experiment"])
@@ -500,16 +523,24 @@ def compute(name, repo, env=None):
 
     diffs = [per_case[c]["difference"] for c in cases]
     lift = _mean(diffs)
-    p = stats.sign_flip_p([float(d) for d in diffs])
-    interval = stats.sign_flip_interval([float(d) for d in diffs], level=rule.INTERVAL_LEVEL)
-    significant = p < rule.ALPHA
-    over_floor = lift >= LIFT_FLOOR
-    if confirmed_regression:
-        outcome = OUTCOME_REGRESSION
-    elif significant and over_floor:
-        outcome = OUTCOME_WIN
+    if is_margin:
+        decision = margin.decide(per_case, cases, g["checker"].key, lift, confirmed_regression)
+        outcome = decision["outcome"]
+        sign_flip = {}
     else:
-        outcome = OUTCOME_NOT_SHOWN
+        p = stats.sign_flip_p([float(d) for d in diffs])
+        interval = stats.sign_flip_interval([float(d) for d in diffs],
+                                            level=rule.INTERVAL_LEVEL)
+        significant = p < rule.ALPHA
+        over_floor = lift >= LIFT_FLOOR
+        if confirmed_regression:
+            outcome = OUTCOME_REGRESSION
+        elif significant and over_floor:
+            outcome = OUTCOME_WIN
+        else:
+            outcome = OUTCOME_NOT_SHOWN
+        sign_flip = {"p": p, "interval": interval, "significant": significant,
+                     "over_floor": over_floor}
 
     variance = {
         "run_to_run": {a: _mean(statistics.variance([r["exact"] for r in per_case[c][a]])
@@ -533,8 +564,8 @@ def compute(name, repo, env=None):
         "harness_hash": {"baseline": next(r["record"]["harness_hash"] for r in scored
                                           if r["arm"] == "baseline"),
                          "treatment": freeze["treatment_harness_hash"]},
-        "diffs": diffs, "lift": lift, "p": p, "interval": interval,
-        "significant": significant, "over_floor": over_floor, "outcome": outcome,
+        "rule": prereg["rule"], "metric": prereg["metric"],
+        "diffs": diffs, "lift": lift, "outcome": outcome,
         "improved": sum(d > 0 for d in diffs), "worse": sum(d < 0 for d in diffs),
         "flat": sum(d == 0 for d in diffs), "variance": variance,
         "confirm": recorded, "confirmed_regression": confirmed_regression,
@@ -548,10 +579,15 @@ def compute(name, repo, env=None):
         "records": records, "scored": scored, "private_results": results,
         "accounting": accounting.account(name, g, schedule, state, resets, env),
     }
+    out.update(sign_flip)
     out["reading"] = reading.compute(out, env)  # #49
     # Cost and addition activity (#50): refuses if the baseline fired the
     # treatment's mechanism.
     out["cost_activity"] = costactivity.compute(out, env)
+    if is_margin:
+        # G4 (a flag, no vote) and the hook evidence read the cost and activity.
+        decision.update(margin.after_cost(out))
+        out["margin"] = decision
     return out
 
 
@@ -675,10 +711,12 @@ def render_veto(result):
 
 
 def render_variance(result):
+    from rig import freeze
     v = result["variance"]
     return "\n".join([
         "## Variance", "",
-        "For sizing the next experiment (read coverage on the 0-1 scale).", "",
+        "For sizing the next experiment (%s on the 0-1 scale)."
+        % freeze._metric_name(result["metric"]), "",
         "- Run-to-run (mean over cases of each case's sample variance of its run scores): "
         "baseline %.6f, treatment %.6f." % (v["run_to_run"]["baseline"],
                                             v["run_to_run"]["treatment"]),
@@ -702,15 +740,67 @@ RESULT_SECTIONS = (
 )
 
 
-def public_results(result):
-    """``results.public.json``: aggregates, opaque case IDs and report
-    positions only (``leak.PUBLIC_JSON_KEYS``)."""
+def result_sections(result):
+    """RESULT.md's generated sections for ``result``'s rule."""
+    if result["rule"] == "margin":
+        from rig import margin
+        return margin.result_sections()
+    return RESULT_SECTIONS
+
+
+def regression_public(result):
+    """The stable-read veto (G3 under margin) for ``results.public.json``, by
+    opaque case ID and report position."""
     ids = result["opaque_ids"]
-    v = result["variance"]
+    return collections.OrderedDict([
+        ("confirmed_regression", result["confirmed_regression"]),
+        ("stable_read_min_reads", result["stable_min_reads"]),
+        ("flag_max_reads", rule.FLAG_MAX_READS), ("confirm_runs", rule.CONFIRM_RUNS),
+        ("fisher_alpha", rule.FISHER_ALPHA),
+        ("stable_read", collections.OrderedDict(
+            (ids[c], [_position(result, c, f) for f in result["stable"][c]])
+            for c in result["cases"])),
+        ("regression_flags", [collections.OrderedDict([
+            ("case", ids[f["case_id"]]),
+            ("position", _position(result, f["case_id"], f["report"])),
+            ("treatment_reads", f["treatment_reads"]),
+            ("treatment_runs", f["treatment_runs"])]) for f in result["flags"]]),
+        ("confirmations", [collections.OrderedDict([
+            ("case", ids[x["case_id"]]),
+            ("position", _position(result, x["case_id"], x["report"])),
+            ("treatment_read", x["treatment_read"]),
+            ("treatment_total", x["treatment_total"]),
+            ("baseline_read", x["baseline_read"]),
+            ("baseline_total", x["baseline_total"]),
+            ("fisher_p", x["p"]), ("confirmed", x["confirmed"])])
+            for x in result["confirmations"]]),
+    ])
+
+
+def slot_resets_public(result):
+    return {a: {"resets": len(result["resets"][a]),
+                "retired_runs": sum(len(e.get("retired_run_ids") or [])
+                                    for e in result["resets"][a])}
+            for a in ARMS}
+
+
+def confirmation_ids(result):
+    """``{arm: [run ID]}`` of the confirmation runs."""
     conf = collections.OrderedDict()
     for a in ARMS:
         conf[a] = [rid for c in result["confirmation_runs"]
                    for rid in result["confirmation_runs"][c][a]]
+    return conf
+
+
+def public_results(result):
+    """``results.public.json``: aggregates, opaque case IDs and report
+    positions only (``leak.PUBLIC_JSON_KEYS``)."""
+    if result["rule"] == "margin":
+        from rig import margin
+        return margin.public_results(result)
+    ids = result["opaque_ids"]
+    v = result["variance"]
     return collections.OrderedDict([
         ("schema", report.RESULTS_SCHEMA), ("experiment", result["experiment"]),
         ("stage", STAGE), ("outcome", result["outcome"]),
@@ -732,36 +822,11 @@ def public_results(result):
             for c in result["cases"]]),
         ("run_to_run_variance", {a: float(v["run_to_run"][a]) for a in ARMS}),
         ("between_case_variance", {k: float(x) for k, x in v["between_case"].items()}),
-        ("regression", collections.OrderedDict([
-            ("confirmed_regression", result["confirmed_regression"]),
-            ("stable_read_min_reads", result["stable_min_reads"]),
-            ("flag_max_reads", rule.FLAG_MAX_READS), ("confirm_runs", rule.CONFIRM_RUNS),
-            ("fisher_alpha", rule.FISHER_ALPHA),
-            ("stable_read", collections.OrderedDict(
-                (ids[c], [_position(result, c, f) for f in result["stable"][c]])
-                for c in result["cases"])),
-            ("regression_flags", [collections.OrderedDict([
-                ("case", ids[f["case_id"]]),
-                ("position", _position(result, f["case_id"], f["report"])),
-                ("treatment_reads", f["treatment_reads"]),
-                ("treatment_runs", f["treatment_runs"])]) for f in result["flags"]]),
-            ("confirmations", [collections.OrderedDict([
-                ("case", ids[x["case_id"]]),
-                ("position", _position(result, x["case_id"], x["report"])),
-                ("treatment_read", x["treatment_read"]),
-                ("treatment_total", x["treatment_total"]),
-                ("baseline_read", x["baseline_read"]),
-                ("baseline_total", x["baseline_total"]),
-                ("fisher_p", x["p"]), ("confirmed", x["confirmed"])])
-                for x in result["confirmations"]]),
-        ])),
-        ("slot_resets", {a: {"resets": len(result["resets"][a]),
-                             "retired_runs": sum(len(e.get("retired_run_ids") or [])
-                                                 for e in result["resets"][a])}
-                         for a in ARMS}),
+        ("regression", regression_public(result)),
+        ("slot_resets", slot_resets_public(result)),
         ("baseline_run_ids", [r["run_id"] for r in result["baseline_runs"]]),
         ("treatment_run_ids", list(result["treatment_run_ids"])),
-        ("confirmation_run_ids", conf),
+        ("confirmation_run_ids", confirmation_ids(result)),
         ("reading", reading.public(result["reading"])),  # #49
         ("cost_activity", costactivity.public(result)),
         ("run_accounting", accounting.public_accounting(result)),
@@ -773,6 +838,10 @@ def public_results(result):
 
 def private_results(result):
     """The ``final`` entry of the private results.json (real IDs and names)."""
+    if result["rule"] == "margin":
+        from rig import margin
+        return margin.private_results(result)
+
     def run(r):
         return {k: v for k, v in r.items() if k != "exact"}
 
@@ -812,6 +881,9 @@ def private_results(result):
 
 def render_private(result):
     """PRIVATE.md's generated ``final`` section."""
+    if result["rule"] == "margin":
+        from rig import margin
+        return margin.render_private(result)
     lines = ["## Final", "", "Outcome: **%s**. %s" % (result["outcome"], _reason(result)), "",
              "| Case | Opaque | Baseline runs | Treatment runs | Difference |",
              "|---|---|---|---|---|"]
@@ -853,7 +925,7 @@ def run_final(name, repo=None, env=None, out=sys.stdout):
     text = report.read_text(result_path)
     if text is None:
         text = report.result_skeleton(name)
-    for section, render in RESULT_SECTIONS:
+    for section, render in result_sections(result):
         text = report.set_section(text, section, render(result))
     json_path = report.public_file(repo, name, report.RESULTS_PUBLIC)
     public = collections.OrderedDict([
@@ -867,9 +939,14 @@ def run_final(name, repo=None, env=None, out=sys.stdout):
     for path, body in public.items():
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         leak.write_public(path, body, env, forbidden=forbidden)
-    print("%s: mean lift %s points (%s), p = %s, %d cases; wrote %s and %s"
-          % (result["outcome"], _lift_points(result["lift"]),
-             _interval_text(result["interval"]), report.p_text(result["p"]), len(result["cases"]),
-             result_path, json_path), file=out)
+    if result["rule"] == "margin":
+        from rig import margin
+        print("%s; wrote %s and %s" % (margin.summary(result), result_path, json_path),
+              file=out)
+    else:
+        print("%s: mean lift %s points (%s), p = %s, %d cases; wrote %s and %s"
+              % (result["outcome"], _lift_points(result["lift"]),
+                 _interval_text(result["interval"]), report.p_text(result["p"]),
+                 len(result["cases"]), result_path, json_path), file=out)
     print("HARNESS_COVERAGE.md Result column: %s" % accounting.coverage_line(result), file=out)
     return 0

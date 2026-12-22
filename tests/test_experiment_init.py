@@ -634,6 +634,13 @@ class TwoRules(Base):
         self.assertIn("%d cases × %d runs" % (rule.MARGIN_N_CASES, rule.RUNS_PER_CASE),
                       self.section("Design"))
 
+    def test_margin_prereg_registers_the_g4_cost_threshold(self):
+        # Every number the analysis uses is pre-registered, the flag-only G4 included.
+        self.ok(self.margin("--cases", "3"))
+        g4 = [l for l in self.section("Guards").splitlines() if l.startswith("- G4")]
+        self.assertEqual(len(g4), 1)
+        self.assertIn("more than %g%% above the baseline's" % (rule.G4_COST_RISE * 100), g4[0])
+
     def test_margin_sections_render_its_constants(self):
         self.ok(self.margin("--cases", "3"))
         self.assertIn(rule.METRIC_TEXT["trap_correct"], self.section("Target metric and direction"))

@@ -206,6 +206,9 @@ def render_accounting(result):
 def coverage_line(result):
     """The one-line entry for ``HARNESS_COVERAGE.md``'s Result column."""
     from rig import final, report, rule
+    if result.get("rule") == "margin":
+        from rig import margin
+        return margin.coverage_line(result)
     lift = final._lift_points(result["lift"])
     if result["lift"] > 0:
         lift = "+" + lift

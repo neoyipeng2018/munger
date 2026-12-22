@@ -430,8 +430,7 @@ class LockPrereg(LockWorld):
 
 class MarginPrereg(LockWorld):
     """#132: a ``--rule margin`` PREREG locks like any other; its rule, metric
-    and guards are locked with the file. The stages that implement only #11's
-    rule refuse it rather than judge it under sign_flip."""
+    and guards are locked with the file."""
 
     def setUp(self):
         super().setUp()
@@ -464,11 +463,14 @@ class MarginPrereg(LockWorld):
         self.refused(self.lock(), "not decided by rule sign_flip")
         self.assertFalse(self.ledger.exists())
 
-    def test_freeze_report_refuses_a_margin_prereg(self):
+    def test_freeze_report_takes_a_margin_prereg(self):
+        # #133: the freeze applies rule margin (test_margin.py); with no
+        # baseline yet it refuses for that reason, not for the rule.
         self.init_margin()
         self.ok_lock()
         res = support.run_report(["freeze", EXP], self.env, cwd=self.repo)
-        self.refused(res, "applies rule sign_flip only", "margin")
+        self.refused(res, "baseline of %s is incomplete" % EXP)
+        self.assertNotIn("rule", res.stderr)
         self.assertFalse((self.repo / FREEZE).exists())
 
 

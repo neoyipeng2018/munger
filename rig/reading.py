@@ -194,7 +194,10 @@ def compute(result, env=None):
     out = collections.OrderedDict()
     for a in ARMS:
         out[a] = _arm_summary([r for r in runs if r["arm"] == a], cases)
-    out["secondary"] = _secondary(runs, cases)
+    # Rule margin pre-registers no secondary metric: defensible verdicts vote
+    # there, as guard G2 (#132).
+    if result.get("rule") != "margin":
+        out["secondary"] = _secondary(runs, cases)
     out["skips"] = collections.OrderedDict([
         ("by_position", _skips(runs, "position", positions)),
         ("by_length_bucket", _skips(runs, "length_bucket", LENGTH_BUCKETS))])
@@ -204,7 +207,8 @@ def compute(result, env=None):
 
 def public(diagnostics):
     """The ``reading`` entry of ``results.public.json``: aggregates only."""
-    return collections.OrderedDict((k, diagnostics[k]) for k in ARMS + ("secondary", "skips"))
+    return collections.OrderedDict((k, diagnostics[k]) for k in ARMS + ("secondary", "skips")
+                                   if k in diagnostics)
 
 
 def private(diagnostics):
@@ -242,18 +246,22 @@ def render(result):
                         _pct(s["mean_line_share"]), _pct(s["verdict_hit_rate"]),
                         s["verdict_hits"], s["verdict_misses"], s["verdict_missing"],
                         s["verdict_invalid"]))
-    sec = d["secondary"]
-    lines += ["", "### Secondary metric: defensible-verdict hit rate", "",
-              "Pre-registered in PREREG.md; no vote in the outcome. A run scores 1 if its "
-              "verdict is in the case's defensible set, else 0 (a missing or invalid verdict "
-              "included); a case's score is the mean over its runs, paired by case as the "
-              "primary metric is.", "",
-              "- Baseline %s, treatment %s over %d cases: mean lift %s points."
-              % (_pct(sec["baseline_mean"]), _pct(sec["treatment_mean"]), sec["n_cases"],
-                 report.points(sec["mean_lift"], sign=True)),
-              "- Exact one-sided sign-flip test (treatment > baseline): p = %s; improved %d, "
-              "worse %d, flat %d." % (report.p_text(sec["p"]), sec["improved"], sec["worse"],
-                                      sec["flat"])]
+    sec = d.get("secondary")
+    if sec is None:
+        lines += ["", "Rule margin has no secondary metric: defensible verdicts vote as guard "
+                  "G2 (see ## Guards)."]
+    else:
+        lines += ["", "### Secondary metric: defensible-verdict hit rate", "",
+                  "Pre-registered in PREREG.md; no vote in the outcome. A run scores 1 if its "
+                  "verdict is in the case's defensible set, else 0 (a missing or invalid "
+                  "verdict included); a case's score is the mean over its runs, paired by case "
+                  "as the primary metric is.", "",
+                  "- Baseline %s, treatment %s over %d cases: mean lift %s points."
+                  % (_pct(sec["baseline_mean"]), _pct(sec["treatment_mean"]), sec["n_cases"],
+                     report.points(sec["mean_lift"], sign=True)),
+                  "- Exact one-sided sign-flip test (treatment > baseline): p = %s; improved "
+                  "%d, worse %d, flat %d." % (report.p_text(sec["p"]), sec["improved"],
+                                             sec["worse"], sec["flat"])]
     lines += ["", "### Skips", "",
               "A report is skipped in a run when its sensor is in no tool result (as read "
               "coverage counts). Report-runs skipped, by position in the dossier and by "

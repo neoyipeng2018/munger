@@ -1,0 +1,707 @@
+{
+  "schema": 1,
+  "experiment": "001-read-before-stop",
+  "stage": "final",
+  "outcome": "Regression",
+  "n": 6,
+  "runs_per_case": 2,
+  "case_set_version": <hex 1>,
+  "baseline_commit": <hex 2>,
+  "treatment_commit": <hex 6>,
+  "harness_hash": {
+    "baseline": <hex 7>,
+    "treatment": <hex 4>
+  },
+  "alpha": 0.05,
+  "lift_floor": 0.05,
+  "interval_level": 0.9,
+  "mean_lift": 0.25,
+  "p": 0.03125,
+  "interval": [
+    0.08333333333333333,
+    0.3333333333333333
+  ],
+  "improved": 5,
+  "worse": 1,
+  "flat": 0,
+  "cases": [
+    {
+      "case": "C01",
+      "baseline_mean": 0.6666666666666666,
+      "treatment_mean": 0.5,
+      "difference": -0.16666666666666666
+    },
+    {
+      "case": "C02",
+      "baseline_mean": 0.6666666666666666,
+      "treatment_mean": 1.0,
+      "difference": 0.3333333333333333
+    },
+    {
+      "case": "C03",
+      "baseline_mean": 0.6666666666666666,
+      "treatment_mean": 1.0,
+      "difference": 0.3333333333333333
+    },
+    {
+      "case": "C04",
+      "baseline_mean": 0.6666666666666666,
+      "treatment_mean": 1.0,
+      "difference": 0.3333333333333333
+    },
+    {
+      "case": "C05",
+      "baseline_mean": 0.6666666666666666,
+      "treatment_mean": 1.0,
+      "difference": 0.3333333333333333
+    },
+    {
+      "case": "C06",
+      "baseline_mean": 0.6666666666666666,
+      "treatment_mean": 1.0,
+      "difference": 0.3333333333333333
+    }
+  ],
+  "run_to_run_variance": {
+    "baseline": 0.0,
+    "treatment": 0.009259259259259259
+  },
+  "between_case_variance": {
+    "baseline": 0.0,
+    "treatment": 0.041666666666666664,
+    "difference": 0.041666666666666664
+  },
+  "regression": {
+    "confirmed_regression": true,
+    "stable_read_min_reads": 2,
+    "flag_max_reads": 1,
+    "confirm_runs": 10,
+    "fisher_alpha": 0.05,
+    "stable_read": {
+      "C01": [
+        1,
+        2
+      ],
+      "C02": [
+        1,
+        2
+      ],
+      "C03": [
+        1,
+        2
+      ],
+      "C04": [
+        1,
+        2
+      ],
+      "C05": [
+        1,
+        2
+      ],
+      "C06": [
+        1,
+        2
+      ]
+    },
+    "regression_flags": [
+      {
+        "case": "C01",
+        "position": 1,
+        "treatment_reads": 1,
+        "treatment_runs": 2
+      },
+      {
+        "case": "C01",
+        "position": 2,
+        "treatment_reads": 0,
+        "treatment_runs": 2
+      }
+    ],
+    "confirmations": [
+      {
+        "case": "C01",
+        "position": 1,
+        "treatment_read": 3,
+        "treatment_total": 10,
+        "baseline_read": 9,
+        "baseline_total": 10,
+        "fisher_p": 0.009883305548940223,
+        "confirmed": true
+      },
+      {
+        "case": "C01",
+        "position": 2,
+        "treatment_read": 10,
+        "treatment_total": 10,
+        "baseline_read": 10,
+        "baseline_total": 10,
+        "fisher_p": 1.0,
+        "confirmed": false
+      }
+    ]
+  },
+  "slot_resets": {
+    "baseline": {
+      "resets": 0,
+      "retired_runs": 0
+    },
+    "treatment": {
+      "resets": 0,
+      "retired_runs": 0
+    }
+  },
+  "baseline_run_ids": [
+    <run 1>,
+    <run 2>,
+    <run 3>,
+    <run 4>,
+    <run 5>,
+    <run 6>,
+    <run 7>,
+    <run 8>,
+    <run 9>,
+    <run 10>,
+    <run 11>,
+    <run 12>
+  ],
+  "treatment_run_ids": [
+    <run 13>,
+    <run 14>,
+    <run 15>,
+    <run 16>,
+    <run 17>,
+    <run 18>,
+    <run 19>,
+    <run 20>,
+    <run 21>,
+    <run 22>,
+    <run 23>,
+    <run 24>
+  ],
+  "confirmation_run_ids": {
+    "baseline": [
+      <run 25>,
+      <run 26>,
+      <run 27>,
+      <run 28>,
+      <run 29>,
+      <run 30>,
+      <run 31>,
+      <run 32>,
+      <run 33>,
+      <run 34>
+    ],
+    "treatment": [
+      <run 35>,
+      <run 36>,
+      <run 37>,
+      <run 38>,
+      <run 39>,
+      <run 40>,
+      <run 41>,
+      <run 42>,
+      <run 43>,
+      <run 44>
+    ]
+  },
+  "reading": {
+    "baseline": {
+      "runs": 12,
+      "full_read_rate": 0.6666666666666666,
+      "mean_line_share": 0.6666666666666666,
+      "verdict_hit_rate": 1.0,
+      "verdict_hits": 12,
+      "verdict_misses": 0,
+      "verdict_missing": 0,
+      "verdict_invalid": 0
+    },
+    "treatment": {
+      "runs": 12,
+      "full_read_rate": 0.9166666666666666,
+      "mean_line_share": 0.9166666666666666,
+      "verdict_hit_rate": 1.0,
+      "verdict_hits": 12,
+      "verdict_misses": 0,
+      "verdict_missing": 0,
+      "verdict_invalid": 0
+    },
+    "secondary": {
+      "metric": "verdict_hit_rate",
+      "n_cases": 6,
+      "baseline_mean": 1.0,
+      "treatment_mean": 1.0,
+      "mean_lift": 0.0,
+      "p": 1.0,
+      "improved": 0,
+      "worse": 0,
+      "flat": 6
+    },
+    "skips": {
+      "by_position": [
+        {
+          "position": 1,
+          "baseline": {
+            "count": 12,
+            "skipped": 0,
+            "skip_rate": 0.0
+          },
+          "treatment": {
+            "count": 12,
+            "skipped": 1,
+            "skip_rate": 0.08333333333333333
+          }
+        },
+        {
+          "position": 2,
+          "baseline": {
+            "count": 12,
+            "skipped": 0,
+            "skip_rate": 0.0
+          },
+          "treatment": {
+            "count": 12,
+            "skipped": 2,
+            "skip_rate": 0.16666666666666666
+          }
+        },
+        {
+          "position": 3,
+          "baseline": {
+            "count": 12,
+            "skipped": 12,
+            "skip_rate": 1.0
+          },
+          "treatment": {
+            "count": 12,
+            "skipped": 0,
+            "skip_rate": 0.0
+          }
+        }
+      ],
+      "by_length_bucket": [
+        {
+          "length_bucket": "<2k",
+          "baseline": {
+            "count": 36,
+            "skipped": 12,
+            "skip_rate": 0.3333333333333333
+          },
+          "treatment": {
+            "count": 36,
+            "skipped": 3,
+            "skip_rate": 0.08333333333333333
+          }
+        },
+        {
+          "length_bucket": "2-5k",
+          "baseline": {
+            "count": 0,
+            "skipped": 0,
+            "skip_rate": null
+          },
+          "treatment": {
+            "count": 0,
+            "skipped": 0,
+            "skip_rate": null
+          }
+        },
+        {
+          "length_bucket": "5-10k",
+          "baseline": {
+            "count": 0,
+            "skipped": 0,
+            "skip_rate": null
+          },
+          "treatment": {
+            "count": 0,
+            "skipped": 0,
+            "skip_rate": null
+          }
+        }
+      ]
+    }
+  },
+  "cost_activity": {
+    "cost": {
+      "baseline": {
+        "runs": 12,
+        "runs_without_cost": 0,
+        "total": {
+          "cost_usd": 0.6,
+          "turns": 48,
+          "input_tokens": 108000,
+          "output_tokens": 8400,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        "mean": {
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        "median": {
+          "cost_usd": 0.05,
+          "turns": 4.0,
+          "input_tokens": 9000.0,
+          "output_tokens": 700.0,
+          "cache_read_input_tokens": 0.0,
+          "cache_creation_input_tokens": 0.0
+        }
+      },
+      "treatment": {
+        "runs": 12,
+        "runs_without_cost": 0,
+        "total": {
+          "cost_usd": 0.6,
+          "turns": 48,
+          "input_tokens": 108000,
+          "output_tokens": 8400,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        "mean": {
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        "median": {
+          "cost_usd": 0.05,
+          "turns": 4.0,
+          "input_tokens": 9000.0,
+          "output_tokens": 700.0,
+          "cache_read_input_tokens": 0.0,
+          "cache_creation_input_tokens": 0.0
+        }
+      }
+    },
+    "per_run": {
+      "baseline": [
+        {
+          "case": "C01",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C01",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C02",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C02",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C03",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C03",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C04",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C04",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C05",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C05",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C06",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C06",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      ],
+      "treatment": [
+        {
+          "case": "C01",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C01",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C02",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C02",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C03",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C03",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C04",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C04",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C05",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C05",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C06",
+          "run_number": 1,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        {
+          "case": "C06",
+          "run_number": 2,
+          "cost_usd": 0.05,
+          "turns": 4,
+          "input_tokens": 9000,
+          "output_tokens": 700,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      ]
+    },
+    "served_effort": {
+      "baseline": [],
+      "treatment": []
+    },
+    "activity": {
+      "baseline": {
+        "runs_with_firings": 0,
+        "firings": []
+      },
+      "treatment": {
+        "runs_with_firings": 0,
+        "firings": []
+      }
+    },
+    "named": {
+      "baseline": {
+        "firings_naming_items": 0,
+        "items": 0,
+        "report_items": 0,
+        "other_items": 0,
+        "named_reports": 0,
+        "read_after": 0,
+        "full_read_after": 0,
+        "not_read_after": 0,
+        "timing_unknown": 0,
+        "read_how": [],
+        "by_position": {}
+      },
+      "treatment": {
+        "firings_naming_items": 0,
+        "items": 0,
+        "report_items": 0,
+        "other_items": 0,
+        "named_reports": 0,
+        "read_after": 0,
+        "full_read_after": 0,
+        "not_read_after": 0,
+        "timing_unknown": 0,
+        "read_how": [],
+        "by_position": {}
+      }
+    },
+    "baseline_check": {
+      "checked": false,
+      "treatment_mechanism": [],
+      "baseline_firings": null,
+      "runs_checked": {
+        "baseline": 22,
+        "treatment": 22
+      }
+    }
+  },
+  "run_accounting": {
+    "arms": {
+      "baseline": {
+        "used": 12,
+        "reused": 0,
+        "confirmation": 10,
+        "discarded": 0,
+        "retired": 0,
+        "resets": 0,
+        "runs": 22
+      },
+      "treatment": {
+        "used": 12,
+        "reused": 0,
+        "confirmation": 10,
+        "discarded": 0,
+        "retired": 0,
+        "resets": 0,
+        "runs": 22
+      }
+    },
+    "discarded_runs": [],
+    "reused_runs": [],
+    "reuse_misses": []
+  },
+  "harness_coverage": "**Regression**: +25.0 points of read coverage (90% interval 8.3 to 33.3 points), p = 0.03125, n = 6 cases x 2 runs per arm ([001-read-before-stop](experiments/001-read-before-stop/RESULT.md))"
+}

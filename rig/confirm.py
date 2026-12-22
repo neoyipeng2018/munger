@@ -123,10 +123,13 @@ def _design(name, repo, env):
                                          .decode("utf-8"))
         freeze = experiment.parse_freeze(lock.read_locked(name, "freeze", repo, env)
                                          .decode("utf-8"))
-        # Confirm and final (which reads the design here) implement #11's rule only.
-        experiment.require_rule(prereg, "sign_flip", "experiment_report.py confirm/final")
     except (lock.LockError, ValueError, UnicodeDecodeError) as exc:
         raise ConfirmError(str(exc))
+    # Both rules veto on #11's stable-read regression (G3 under margin), so
+    # this stage is the same under either; the two files must agree on it.
+    if freeze["rule"] != prereg["rule"]:
+        raise ConfirmError("FREEZE.md of %s is rule %s's, but PREREG.md names rule %s"
+                           % (name, freeze["rule"], prereg["rule"]))
     if not entries["prereg"].get("baseline_commit"):
         raise ConfirmError("the ledger's prereg lock for %s has no baseline_commit" % name)
     return prereg, freeze, entries["prereg"], entries["freeze"]
