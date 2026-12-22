@@ -298,11 +298,22 @@ class CleanFiles(LeakBase):
                                                       "max": 2, "runs_with_blocks": 2}},
                             "per_run": {"treatment": [{"case": "C01", "run_number": 1,
                                                        "blocks": 2}]}},
+            "grounding_hook": {
+                "traps": [{"case": "C01", "trap": 1, "kind": "omitted",
+                           "baseline": {"not_caught": 0, "caught_fixed": 0,
+                                        "caught_not_fixed": 0, "no_hook_log": 2},
+                           "treatment": {"not_caught": 1, "caught_fixed": 1,
+                                         "caught_not_fixed": 0, "no_hook_log": 0}}],
+                "runs": {"treatment": {"runs": 6, "runs_with_hook_log": 2, "at_hook_limit": 1,
+                                       "at_shared_cap": 0}},
+                "report_only": True},
         })
         self.assert_clean(json.dumps(doc, indent=2, sort_keys=True) + "\n", ".json")
         for key in ("rule", "margin", "traps", "trap", "kind", "trap_test", "bait_taken",
                     "stale_traps", "guards", "guard", "veto", "guards_fired", "hook_blocks",
-                    "blocks", "fixed_share", "missed_trap_runs", "no_block_runs"):
+                    "blocks", "fixed_share", "missed_trap_runs", "no_block_runs",
+                    "grounding_hook", "not_caught", "caught_fixed", "caught_not_fixed",
+                    "no_hook_log", "runs_with_hook_log", "at_hook_limit", "at_shared_cap"):
             with self.subTest(key=key):
                 self.assertIn(key, leak.PUBLIC_JSON_KEYS)
         for field in ("id", "bait", "figures"):
