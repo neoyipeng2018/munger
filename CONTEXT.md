@@ -53,3 +53,11 @@
 **Lens**: a named investor's way of looking at a company, applied during judging:
 - Munger/Buffett: moat, management, inversion.
 - Greenblatt/Spitznagel: quality bought cheaply. High return on capital at a low price (Greenblatt's earnings yield; Spitznagel's "roundabout" firms whose market value is low relative to the capital they invest).
+
+**Stage**: where in judging a verdict goes wrong, in order: **Reading** (reports not read), **Grounding** (a key figure not tied to a read passage), **Calculation** (a derived figure wrong), **Reasoning** (lenses, price-implied expectation or inversion skipped), **Verdict** (not defensible). Each stage has one target metric. `HARNESS_COVERAGE.md` groups harness additions by stage, and a baseline failure is classified by the earliest stage it fails at.
+
+**Lever**: the kind of change that would have caught a failure, taken from the *Agent harness framework*: Context (the agent didn't know something), Tools (couldn't do or see something), Feedback (couldn't tell it was wrong), Gate (wasn't stopped), Orchestration, Memory, Runtime.
+
+**Integrity**: the part of the harness that keeps the answer key and the outcome out of the agent's reach (no answer-key reads, no web, sandboxed writes). Always on and never ablated. It is not the same as the **baseline**, which is everything on `main`.
+
+**Candidate**: a harness addition listed in `HARNESS_COVERAGE.md` that no experiment has tested yet.
