@@ -5,7 +5,9 @@ run left into its run directory ``$MUNGER_PRIVATE/runs/<run_id>/`` and
 cleans up, in this order:
 
 1. ``out/answer.md`` -> ``answer.md`` (only a regular file; a symlink the
-   agent left is never followed);
+   agent left is never followed), then ``out/working.md`` -> ``working.md``
+   the same way (the working ledger experiment 003's hook asks for, #121;
+   ``absent`` in most runs);
 2. ``ExportResult.manifest`` -> ``export-manifest.json`` (the same bytes the
    exporter wrote under the private root);
 3. the persisted session -> ``session/``: ``<session_id>.jsonl`` and the
@@ -23,8 +25,9 @@ cleans up, in this order:
 5. ``<export root>/<hex>.addition-log.jsonl`` -> ``addition-log.jsonl``
    (``export.remove_export`` deletes it, so this comes first);
 6. ``export.remove_export``, which clears user file flags (e.g. an immutable
-   ``out/answer.md``) before deleting. Skipped (an error) if the answer or the
-   addition log could not be copied, as the export holds the only copy.
+   ``out/answer.md``) before deleting. Skipped (an error) if the answer, the
+   working ledger or the addition log could not be copied, as the export
+   holds the only copy.
 
 Every other step is attempted even if an earlier one failed. A failure is never
 silent: it is listed in ``record.json``'s ``collection.errors`` and the
@@ -188,7 +191,9 @@ def _copy_regular(src, dst):
     return "copied"
 
 
-def _copy_answer(exp, run_dir):
+def _out_dir(exp):
+    """The export's ``out/`` folder, made searchable, or a status string if it
+    is absent or not a real folder."""
     out = exp / export.OUT
     try:
         st = os.lstat(str(out))
@@ -204,7 +209,22 @@ def _copy_answer(exp, run_dir):
         export.clear_user_flags(str(out))
         os.chmod(str(out), stat.S_IMODE(st.st_mode) | stat.S_IXUSR,
                  **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
+    return out
+
+
+def _copy_answer(exp, run_dir):
+    out = _out_dir(exp)
+    if isinstance(out, str):
+        return out
     return _copy_regular(out / "answer.md", paths.run_answer_file(run_dir))
+
+
+def _copy_working(exp, run_dir):
+    """``out/working.md``: the working ledger a harness addition may ask for (#121)."""
+    out = _out_dir(exp)
+    if isinstance(out, str):
+        return out
+    return _copy_regular(out / "working.md", paths.run_working_file(run_dir))
 
 
 def _write_manifest(result, run_dir):
@@ -289,7 +309,7 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
     ``errors``, one message per failed step (empty if all went well).
     """
     exp = result.path
-    out = {"answer": None, "export_manifest": False, "session": None, "purge": None,
+    out = {"answer": None, "working": None, "export_manifest": False, "session": None, "purge": None,
            "addition_log": None, "export_removed": False, "errors": []}
 
     def step(name, fn):
@@ -300,6 +320,7 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
             return None
 
     out["answer"] = step("answer", lambda: _copy_answer(exp, run_dir))
+    out["working"] = step("working", lambda: _copy_working(exp, run_dir))
     out["export_manifest"] = bool(step("export_manifest", lambda: _write_manifest(result, run_dir)))
     out["session"] = step("session", lambda: _copy_session(exp, session_id, run_dir, env))
     if out["session"] is not None:
@@ -315,6 +336,8 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
     if out["answer"] is None:
         # The export holds the only copy of out/answer.md.
         out["errors"].append("export_removed: skipped, the answer was not copied")
+    elif out["working"] is None:
+        out["errors"].append("export_removed: skipped, the working ledger was not copied")
     elif out["addition_log"] is None:
         out["errors"].append("export_removed: skipped, the addition log was not copied")
     else:
