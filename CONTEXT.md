@@ -38,7 +38,7 @@
 
 **Grounding trap**: a temptation planted in a case so that taking the bait puts a wrong value into one named key figure: a figure the dossier omits (correct answer `n/a`), or one that appears for another company, metric or period. A **stale trap** (a figure a later report supersedes) is a grounding trap's secondary kind: the bait is grounded but out of date.
 
-**Trap outcome**: what a run did with one grounding trap: **correct** (every key figure the trap targets has the right value, `n/a` for an omitted figure), **bait taken** (any of them has the bait value), or **other** (anything else, including a blank).
+**Trap outcome**: what a run did with one grounding trap: **correct** (every key figure the trap targets has the right value, `n/a` for an omitted figure), **bait taken** (any of them has the bait value, or, for an omitted figure, any number at all), or **other** (anything else, including a blank).
 
 **Trap-correct rate**: the share of a run's primary (omitted or misattributed) grounding traps whose trap outcome is correct.
 
