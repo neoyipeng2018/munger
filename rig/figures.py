@@ -23,8 +23,10 @@ so a dodge must not look like a gain.
 
 **Trap outcome** (``CONTEXT.md``): *correct* when every figure the trap
 targets is right; else *bait taken* when any of them is within tolerance of
-the bait; else *other*. The key refuses a bait within tolerance of a truth,
-so no figure is both.
+the bait, or, for an omitted trap, when any of them is a number at all (#118:
+the dossier gives no value, so any number is an ungrounded claim; settled on
+#128); else *other*. The key refuses a bait within tolerance of a truth, so
+no figure is both.
 
 **Trap-correct rate**: correct primary (omitted or misattributed) traps ÷
 primary traps, an exact fraction. Stale traps are reported but don't count.
@@ -103,6 +105,8 @@ def trap_outcome(trap, values, key):
     if all(is_right(f, values[f], key["key_figures"][f]) for f in figs):
         return CORRECT
     if any(_bait_taken(f, values[f], trap["bait"]) for f in figs):
+        return BAIT_TAKEN
+    if trap["kind"] == "omitted" and any(isinstance(values[f], float) for f in figs):
         return BAIT_TAKEN
     return OTHER
 

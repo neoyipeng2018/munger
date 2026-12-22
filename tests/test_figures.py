@@ -96,6 +96,8 @@ class TrapOutcomes(FiguresWorld):
         out = self.figures(answer(dict(RIGHT, fcf_cum_12y_m="N/A")))
         self.assertEqual(self.outcomes(out)["T1"], "correct")
         out = self.figures(answer(dict(RIGHT, fcf_cum_12y_m="40")))
+        self.assertEqual(self.outcomes(out)["T1"], "bait_taken")  # any number on an omitted figure (#118)
+        out = self.figures(answer(dict(RIGHT, fcf_cum_12y_m="unknown")))
         self.assertEqual(self.outcomes(out)["T1"], "other")
 
     def test_tolerance_comma_percent_quotes_and_comments(self):

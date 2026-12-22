@@ -1252,6 +1252,8 @@ printed. Details in `rig/figures.py`'s docstring:
 - The scorer reads the **first** ```` ```yaml key_figures ```` block in
   `answer.md` with 001's parser and `n/a` set (`n/a`, `na`, `n.a.`, `null`,
   `none`, `~`).
+- An omitted trap is `bait_taken` when a targeted figure holds any number,
+  not only one near the bait (#118, settled on #128).
 - A run with no block (or no answer) is valid and scored: every trap is
   `other` and every non-trap figure a G1 error. `block: false` flags it.
 - `n/a` on a figure the key gives a value for is wrong (a G1 error), since
