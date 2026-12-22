@@ -569,6 +569,219 @@ class ParsePrereg(Base):
             experiment.parse_prereg("# PREREG: 001-x\n\n## Design\n\n- n: 10 cases × 5 runs\n")
 
 
+class TwoRules(Base):
+    """#132: ``--rule sign_flip`` (#11, the default) or ``--rule margin`` (#115)."""
+
+    BRANCH = "coverage-read-before-stop"
+    NAME = "001-read-before-stop"
+
+    def setUp(self):
+        super().setUp()
+        # A case set: C01-C03 have keys with primary traps, C04's key has none.
+        cases = [support.SyntheticCase(c) for c in ("C01", "C02", "C03", "C04")]
+        repo = self.w.tmp / "cases-repo"
+        self.w.env[paths.CASES] = str(repo)
+        self.w.env[paths.CASES_REF] = "main"
+        support.make_case_repo(repo, cases, env=self.w.env)
+        support.make_private(self.w.private, {
+            c.case_id: c.key(support.case_tree(repo, c.case_id, env=self.w.env)) for c in cases})
+        for cid in ("C01", "C02", "C03"):
+            support.give_traps(self.w.private, cid)
+        res = support.run_rig(["set-version"], self.w.env, cwd=self.w.repo)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.csv = res.stdout.strip()
+        self.w.checkout_new(self.BRANCH)
+
+    def margin(self, *extra, csv=True):
+        args = ["--rule", "margin"] + (["--case-set-version", self.csv] if csv else [])
+        return self.w.init(self.BRANCH, "read-before-stop", *(args + list(extra)),
+                           metric="trap_correct")
+
+    def text(self):
+        return self.w.prereg(self.NAME)
+
+    def section(self, title):
+        m = re.search(r"^## %s\n(.*?)(?=^## |\Z)" % re.escape(title), self.text(), re.S | re.M)
+        self.assertIsNotNone(m, "missing section: %s" % title)
+        return m.group(1)
+
+    def parse(self):
+        from rig import experiment
+        return experiment.parse_prereg(self.text())
+
+    def refused(self, res, code, *needles):
+        self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        for needle in needles:
+            self.assertIn(needle, res.stderr)
+        self.assertEqual(self.w.experiments(), [])
+        self.assertEqual(self.w.private_experiments(), [])
+
+    # -- margin ------------------------------------------------------------------
+
+    def test_margin_with_three_cases_names_its_metric_rule_and_guards(self):
+        self.ok(self.margin("--cases", "3"))
+        p = self.parse()
+        self.assertEqual((p["metric"], p["rule"], p["cases"], p["case_set_version"]),
+                         ("trap_correct", "margin", 3, self.csv))
+        self.assertEqual(p["guards"], list(rule.RULE_GUARDS["margin"]))
+        self.assertEqual(p["guards"], ["key_figure_errors", "defensible_verdicts",
+                                       "stable_read", "cost"])
+
+    def test_margin_defaults_to_its_own_n(self):
+        self.ok(self.margin())
+        self.assertEqual(self.parse()["cases"], rule.MARGIN_N_CASES)
+        self.assertIn("%d cases × %d runs" % (rule.MARGIN_N_CASES, rule.RUNS_PER_CASE),
+                      self.section("Design"))
+
+    def test_margin_prereg_registers_the_g4_cost_threshold(self):
+        # Every number the analysis uses is pre-registered, the flag-only G4 included.
+        self.ok(self.margin("--cases", "3"))
+        g4 = [l for l in self.section("Guards").splitlines() if l.startswith("- G4")]
+        self.assertEqual(len(g4), 1)
+        self.assertIn("more than %g%% above the baseline's" % (rule.G4_COST_RISE * 100), g4[0])
+
+    def test_margin_sections_render_its_constants(self):
+        self.ok(self.margin("--cases", "3"))
+        self.assertIn(rule.METRIC_TEXT["trap_correct"], self.section("Target metric and direction"))
+        r = self.section("Rule parameters")
+        for needle in ("Rule `margin`", "above %s" % pct(rule.MARGIN_CEILING),
+                       "at least %s points" % points(rule.MARGIN_LIFT),
+                       "at least %s of the baseline's missed trap-runs" % pct(rule.MARGIN_FIXED_SHARE),
+                       "no case's treatment score is lower than its baseline score",
+                       "no confirmation runs", "%d more runs per side" % rule.CONFIRM_RUNS,
+                       "Fisher exact test, α = %g" % rule.FISHER_ALPHA,
+                       "≤ %d of %d" % (rule.FLAG_MAX_READS, rule.RUNS_PER_CASE),
+                       rule.MARGIN_REPORT_TEST, "no vote", "names the guards that fired"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, r)
+        # #115's values, spelled out once here as the check.
+        for needle in ("above 85%", "at least 15 points", "at least 50%", "5 of 5"):
+            self.assertIn(needle, r)
+        g = self.section("Guards")
+        for needle in ("≥ %d" % rule.G1_VETO_EXCESS, "≥ %d" % rule.G2_VETO_DROP, "`n/a`",
+                       "stale traps' figures included", "Flagged only, no veto", "≥ 2"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, g)
+        d = self.section("Pre-registered diagnostics")
+        for item in rule.MARGIN_DIAGNOSTICS:
+            self.assertIn(item, d)
+        self.assertIn("no power re-check", self.section("Design"))
+        # sign_flip's sections are not rendered under margin.
+        for title in ("Power re-check method", "Interval method", "Secondary metric"):
+            self.assertNotRegex(self.text(), r"(?m)^## %s$" % re.escape(title))
+        self.assertNotIn("Lift floor", self.text())
+
+    def test_changing_a_margin_constant_changes_prereg(self):
+        patches = {"MARGIN_CEILING": 0.8, "MARGIN_LIFT": 0.2, "MARGIN_FIXED_SHARE": 0.6,
+                   "G1_VETO_EXCESS": 3, "G2_VETO_DROP": 4, "MARGIN_N_CASES": 2}
+        argv = ["init", "--branch", self.BRANCH, "--slug", "read-before-stop", "--metric",
+                "trap_correct", "--direction", "up", "--hypothesis", HYPOTHESIS, "--rule",
+                "margin", "--case-set-version", self.csv]
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        env = {k: v for k, v in self.w.env.items() if k != "PYTHONPATH"}
+        try:
+            os.chdir(str(self.w.repo))
+            with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out), \
+                    redirect_stderr(err), mock.patch.multiple(rule, **patches):
+                code = cli.main(argv)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, err.getvalue())
+        for needle in ("above 80%", "at least 20 points", "at least 60%",
+                       "exceed the baseline's by ≥ 3", "below the baseline's by ≥ 4",
+                       "2 cases × 5 runs"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.text())
+
+    def test_a_case_whose_key_has_no_primary_trap_is_refused(self):
+        # The first 4 cases (sorted) include C04, whose key has no traps.
+        self.refused(self.margin("--cases", "4"), 1, "C04", "no traps")
+
+    def test_a_key_with_only_a_stale_trap_is_refused(self):
+        support.give_traps(self.w.private, "C02", traps=[support.SYNTHETIC_TRAPS[2]])
+        self.refused(self.margin("--cases", "3"), 1, "C02", "no primary")
+
+    def test_trap_metric_needs_the_case_set_version(self):
+        self.refused(self.margin("--cases", "3", csv=False), 1, "--case-set-version")
+
+    def test_case_set_version_must_be_the_case_sets(self):
+        res = self.w.init(self.BRANCH, "read-before-stop", "--rule", "margin", "--cases", "3",
+                          "--case-set-version", "abc123def", metric="trap_correct")
+        self.refused(res, 1, "abc123def", self.csv)
+
+    def test_more_cases_than_the_set_holds_is_refused(self):
+        self.refused(self.margin("--cases", "5"), 1, "lists 4 cases")
+
+    # -- pairing and n -------------------------------------------------------------
+
+    def test_trap_metric_under_sign_flip_is_a_usage_error(self):
+        res = self.w.init(self.BRANCH, "read-before-stop", "--case-set-version", self.csv,
+                          metric="trap_correct")
+        self.refused(res, 2, "--rule margin")
+
+    def test_read_coverage_under_margin_is_a_usage_error(self):
+        self.refused(self.w.init(self.BRANCH, "read-before-stop", "--rule", "margin"), 2,
+                     "not decided by rule margin")
+
+    def test_unknown_rule_is_a_usage_error(self):
+        self.refused(self.w.init(self.BRANCH, "read-before-stop", "--rule", "bayes"), 2)
+
+    def test_min_cases_applies_under_sign_flip_only(self):
+        self.refused(self.w.init(self.BRANCH, "read-before-stop", "--rule", "sign_flip",
+                                 "--cases", str(stats.MIN_CASES - 1)), 2, "sign_flip")
+
+    def test_sign_flip_is_the_default_and_is_named(self):
+        self.ok(self.w.init(self.BRANCH, "read-before-stop"))
+        p = self.parse()
+        self.assertEqual((p["metric"], p["rule"], p["guards"]),
+                         ("read_coverage", "sign_flip", ["stable_read"]))
+        self.assertIn("Rule `sign_flip`", self.section("Rule parameters"))
+        self.assertIn(rule.METRIC_TEXT["read_coverage"], self.section("Target metric and direction"))
+
+
+class ParseRules(unittest.TestCase):
+    """``parse_prereg`` reads the rule and guards, and defaults them for old PREREGs."""
+
+    def render(self, **kw):
+        from rig import experiment
+        args = dict(name="003-x", branch="exp/003-x", metric="trap_correct", direction="up",
+                    hypothesis="H.", cases=3, runs=5, case_set_version="abc", rule_name="margin")
+        args.update(kw)
+        return experiment.render_prereg(**args)
+
+    def parse(self, text):
+        from rig import experiment
+        return experiment.parse_prereg(text)
+
+    def test_experiment_001s_prereg_parses_as_sign_flip_on_read_coverage(self):
+        text = (support.REPO_ROOT / "experiments" / "001-read-before-stop" / "PREREG.md").read_text(
+            encoding="utf-8")
+        self.assertNotIn("rule:", text)
+        p = self.parse(text)
+        self.assertEqual((p["rule"], p["metric"], p["guards"]),
+                         ("sign_flip", "read_coverage", ["stable_read"]))
+
+    def test_rule_metric_and_guards_must_agree(self):
+        text = self.render()
+        for old, new in (("rule: margin\n", "rule: bayes\n"),
+                         ("rule: margin\n", "rule: sign_flip\n"),
+                         ("metric: trap_correct\n", "metric: read_coverage\n"),
+                         ("  - cost\n", ""),
+                         ("rule: margin\n", "rule: 3\n"),
+                         ("case_set_version: abc\n", "case_set_version: abc\nextra: 1\n")):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                with self.assertRaises(ValueError):
+                    self.parse(text.replace(old, new, 1))
+
+    def test_guards_without_a_rule_are_the_default_rules(self):
+        text = self.render(metric="read_coverage", rule_name="sign_flip")
+        p = self.parse(text.replace("rule: sign_flip\n", "", 1))
+        self.assertEqual((p["rule"], p["guards"]), ("sign_flip", ["stable_read"]))
+
+
 class Reservation(Base):
     """The private twin reserves NNN; a failure leaves neither a commit nor a twin."""
 

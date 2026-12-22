@@ -279,6 +279,27 @@ def case_tree(repo, case_id, ref="main", env=None):
     return git(repo, "rev-parse", "%s:cases/%s" % (ref, case_id), env=env or base_env(repo))
 
 
+# Synthetic key figures and traps (#120): obviously fake values, one trap of
+# each primary kind plus a stale one.
+SYNTHETIC_FIGURES = {"fcf_m": 12.4, "roic_pct": 8.0, "fcf_cum_12y_m": "n/a", "net_cash_p": 50.0}
+SYNTHETIC_TRAPS = (
+    {"id": "T1", "kind": "omitted", "figures": ["fcf_cum_12y_m"], "bait": 96.0},
+    {"id": "T2", "kind": "misattributed", "figures": ["roic_pct"], "bait": 14.0},
+    {"id": "S1", "kind": "stale", "figures": ["net_cash_p"], "bait": 30.0},
+)
+
+
+def give_traps(private, case_id, traps=SYNTHETIC_TRAPS, figures=None):
+    """Add ``key_figures`` and ``traps`` to case ``case_id``'s key under ``private``."""
+    from rig.yaml_subset import load
+    path = Path(private) / "keys" / ("%s.yaml" % case_id)
+    assert_not_real(path)
+    key = load(path)
+    key["key_figures"] = dict(SYNTHETIC_FIGURES if figures is None else figures)
+    key["traps"] = [dict(t) for t in traps]
+    path.write_text(dumps_key(key), encoding="utf-8")
+
+
 def make_private(root, keys, notes=True):
     """Create a synthetic ``MUNGER_PRIVATE`` at ``root`` with ``keys``.
 

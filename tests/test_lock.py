@@ -428,6 +428,52 @@ class LockPrereg(LockWorld):
         self.assertEqual(res.returncode, 2, res.stderr)
 
 
+class MarginPrereg(LockWorld):
+    """#132: a ``--rule margin`` PREREG locks like any other; its rule, metric
+    and guards are locked with the file."""
+
+    def setUp(self):
+        super().setUp()
+        for cid in ("C01", "C02"):
+            support.give_traps(self.world.private, cid)
+
+    def init_margin(self):
+        self.git("checkout", "-q", "-b", BRANCH, "main")
+        self.commit_file(ADDITION, ADDITION_TEXT, push=False, message="addition")
+        res = self.rig("init", "--branch", BRANCH, "--slug", "read-before-stop",
+                       "--metric", "trap_correct", "--direction", "up", "--rule", "margin",
+                       "--cases", "2", "--hypothesis", HYPOTHESIS,
+                       "--case-set-version", self.csv)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.push()
+
+    def test_margin_prereg_is_locked_with_its_rule(self):
+        from rig import experiment, lock
+        self.init_margin()
+        self.ok_lock()
+        self.assertEqual(self.entry()["sha256"], sha256(self.repo / PREREG))
+        self.assertEqual(self.entry()["case_set_version"], self.csv)
+        p = experiment.parse_prereg(
+            lock.read_locked(EXP, "prereg", self.repo, self.env).decode("utf-8"))
+        self.assertEqual((p["rule"], p["metric"], p["cases"]), ("margin", "trap_correct", 2))
+
+    def test_prereg_whose_rule_and_metric_disagree_is_refused(self):
+        self.init_margin()
+        self.commit_file(PREREG, self.edit_prereg("rule: margin\n", "rule: sign_flip\n"))
+        self.refused(self.lock(), "not decided by rule sign_flip")
+        self.assertFalse(self.ledger.exists())
+
+    def test_freeze_report_takes_a_margin_prereg(self):
+        # #133: the freeze applies rule margin (test_margin.py); with no
+        # baseline yet it refuses for that reason, not for the rule.
+        self.init_margin()
+        self.ok_lock()
+        res = support.run_report(["freeze", EXP], self.env, cwd=self.repo)
+        self.refused(res, "baseline of %s is incomplete" % EXP)
+        self.assertNotIn("rule", res.stderr)
+        self.assertFalse((self.repo / FREEZE).exists())
+
+
 class LockFreeze(LockWorld):
     CASES = SIX
 

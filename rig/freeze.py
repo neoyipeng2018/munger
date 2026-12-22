@@ -24,7 +24,20 @@ ones) under another PREREG (``lock_hashes.prereg_sha256``) or on another
 harness commit; an answer key written against another case tree
 than the run's; and a public file the leak check refuses.
 
-**Ceiling** (story 9). Read coverage per run (``score.score_run``), case
+**Scores.** Each run is scored on PREREG's target metric through the seam
+(``metrics.run_score``, an exact Fraction; #120 §1) and with
+``score.score_run`` for the reports it read (the stable-read list).
+
+**Rule.** PREREG's ``rule`` picks the freeze. Under ``sign_flip`` (#11) it
+is as below. Under ``margin`` (#115, #133): the ceiling is on the target
+metric, compared exactly (case score = exact mean of its runs, baseline mean
+= exact mean of the case scores; above ``rule.MARGIN_CEILING``, 85% = 17/20,
+is **Stopped at ceiling**); there is **no power re-check**, so the frozen n
+is PREREG's n and no case is added; the stable-read list is made as below,
+for G3; FREEZE.md holds ``experiment.MARGIN_FREEZE_KEYS`` (``rule: margin``,
+``metric``, ``baseline_mean``, no power fields) and its prose says so.
+
+**Ceiling** (story 9, ``sign_flip``). Read coverage per run, case
 score = mean of its runs, baseline mean = mean of the case scores. Above
 ``rule.CEILING`` (exactly 85%, within float rounding, is not above) the
 outcome is **Stopped at ceiling**: the reporter writes it into ``RESULT.md``'s generated ``outcome`` section and
@@ -32,7 +45,7 @@ outcome is **Stopped at ceiling**: the reporter writes it into ``RESULT.md``'s g
 stops (exit 0). ``rig lock freeze`` refuses a FREEZE.md for such a
 baseline.
 
-**Power re-check** (story 10). ``stats.power_recheck`` on each case's run
+**Power re-check** (story 10, ``sign_flip`` only). ``stats.power_recheck`` on each case's run
 scores (Miller Eq. 9 with ``stats.TARGET_LIFT``, ``stats.ASSUMED_OMEGA``,
 ``stats.Z_ALPHA``, ``stats.Z_BETA``, at least ``stats.MIN_CASES``). The
 frozen n is PREREG's n plus ``cases_to_add``: n only grows. The added cases
@@ -58,7 +71,7 @@ records both in the ledger; ``rig run-arm`` and the run gate
 differs, so the harness can't change once the baseline has been seen.
 
 **FREEZE.md** opens with a ``## Parameters`` YAML-subset block
-(``experiment.FREEZE_KEYS``, read with ``experiment.parse_freeze``): the
+(``experiment.freeze_keys(rule)``, read with ``experiment.parse_freeze``): the
 frozen n, the baseline runs with their source (``run``, or ``reused``
 from another experiment), the ceiling and power inputs and results,
 the stable-read hash and the treatment pin. The prose below it is generated
@@ -70,7 +83,7 @@ only the added cases (if any); then ``rig run-arm <exp> treatment``, which
 refuses until every baseline slot of the frozen n has a valid run.
 
 **Lock-time checks** (:func:`check_lockable`, called by ``rig lock
-freeze``): the block parses; it names this experiment; its n is not below
+freeze``): the block parses; it names this experiment and PREREG's rule; its n is not below
 PREREG's; every listed run exists in the index, was collected, is
 ``arm: baseline`` and ``valid`` and ran under the locked PREREG; then the
 whole freeze is recomputed from the runs and every parameter except the
@@ -92,6 +105,7 @@ import json
 import math
 import subprocess
 import sys
+from fractions import Fraction
 
 from rig import experiment, paths, report, rule, stats
 
@@ -125,6 +139,17 @@ def above_ceiling(mean):
     return mean > rule.CEILING + _CEILING_EPS
 
 
+# Rule margin's ceiling as the exact fraction it states (85% = 17/20): its
+# baseline mean is an exact Fraction, so no float tolerance is needed.
+MARGIN_CEILING = Fraction(str(rule.MARGIN_CEILING))
+
+
+def margin_above_ceiling(mean):
+    """Whether an exact baseline mean target-metric score is above
+    ``rule.MARGIN_CEILING`` (*above*: exactly 85% goes on)."""
+    return mean > MARGIN_CEILING
+
+
 def stable_min_reads(runs_per_case):
     """Runs a report must be read in to be stable-read (as PREREG.md states it)."""
     return int(math.ceil(rule.STABLE_READ * runs_per_case - 1e-9))
@@ -155,7 +180,7 @@ def compute(name, repo, env=None):
     ``shortfall``, ``stable_read`` (``{case: [file]}``), ``stable_read_bytes``
     and ``stable_read_sha256``. Raises :class:`FreezeError`.
     """
-    from rig import arm, caseset, index, keys, lock, score
+    from rig import arm, caseset, index, keys, lock, metrics, score
     try:
         entries = lock.read_ledger(env)["experiments"].get(name, {})
     except lock.LockError as exc:
@@ -175,9 +200,11 @@ def compute(name, repo, env=None):
     if not base_commit:
         raise FreezeError("the ledger's prereg lock for %s has no baseline_commit" % name)
     runs_per_case = prereg["runs_per_case"]
+    margin = prereg["rule"] == "margin"
     if runs_per_case < rule.MIN_RUNS_PER_CASE:
-        raise FreezeError("the power re-check needs at least %d runs per case; PREREG.md has %d"
-                          % (rule.MIN_RUNS_PER_CASE, runs_per_case))
+        raise FreezeError("%s needs at least %d runs per case; PREREG.md has %d"
+                          % ("rule margin" if margin else "the power re-check",
+                             rule.MIN_RUNS_PER_CASE, runs_per_case))
     # Every slot's valid run: the arm's own, or one reused from an earlier
     # experiment (#42) -- the same check the treatment makes.
     try:
@@ -216,6 +243,7 @@ def compute(name, repo, env=None):
     runs = collections.OrderedDict((c, []) for c in sorted({c for c, _ in filled}))
     sources = []
     key_of = {}
+    exact = {}
     for case_id, run_number in sorted(filled):
         src = filled[(case_id, run_number)]
         rid = src["run_id"]
@@ -263,37 +291,63 @@ def compute(name, repo, env=None):
                                  record.get("case_tree")))
         try:
             s = score.score_run(run_dir, env=env)
+            # The target metric, through the seam (#120 §1): an exact Fraction.
+            target = metrics.run_score(prereg["metric"], run_dir, key_of[case_id])
         except score.ScoreError as exc:
             raise FreezeError("cannot score %s: %s" % (what, exc))
-        runs[case_id].append({
-            "run_id": rid, "run_number": run_number, "source": src["source"],
-            "experiment": src["experiment"], "read_coverage": s["read_coverage"],
-            "reports_read": s["reports_read"], "reports_unread": s["reports_unread"]})
+        row = {"run_id": rid, "run_number": run_number, "source": src["source"],
+               "experiment": src["experiment"],
+               # Under sign_flip the target is read coverage, and
+               # float(Fraction(read, total)) is read / total, bit for bit.
+               "read_coverage": s["read_coverage"] if margin else float(target),
+               "reports_read": s["reports_read"], "reports_unread": s["reports_unread"]}
+        if margin:
+            row["score"] = float(target)
+        exact[(case_id, run_number)] = target
+        runs[case_id].append(row)
         sources.append({"run_id": rid, "source": src["source"],
                         "experiment": src["experiment"]})
 
-    case_means = collections.OrderedDict(
-        (c, score.case_score([r["read_coverage"] for r in rs])) for c, rs in runs.items())
-    mean = math.fsum(case_means.values()) / len(case_means)
+    if margin:
+        # Exact: a case's score is the mean of its runs' Fractions, the
+        # baseline's the mean of the case scores (as final computes them).
+        case_means = collections.OrderedDict(
+            (c, metrics.case_mean(exact[(c, r["run_number"])] for r in rs))
+            for c, rs in runs.items())
+        mean = sum(case_means.values(), Fraction(0)) / len(case_means)
+        at_ceiling = margin_above_ceiling(mean)
+    else:
+        case_means = collections.OrderedDict(
+            (c, score.case_score([r["read_coverage"] for r in rs])) for c, rs in runs.items())
+        mean = math.fsum(case_means.values()) / len(case_means)
+        at_ceiling = above_ceiling(mean)
     out = {
         "experiment": name, "prereg": prereg, "prereg_sha256": prereg_entry.get("sha256"),
         "baseline_commit": base_commit, "branch": prereg["branch"], "cases": list(runs),
         "runs_per_case": runs_per_case, "runs": runs, "case_means": case_means,
-        "mean_read_coverage": mean, "at_ceiling": above_ceiling(mean),
+        "at_ceiling": at_ceiling,
         "baseline_run_ids": [r["run_id"] for rs in runs.values() for r in rs],
         "baseline_runs": sources,
     }
+    if margin:
+        out["baseline_mean"] = mean
+    else:
+        out["mean_read_coverage"] = mean
     if out["at_ceiling"]:
         return out
 
-    pr = stats.power_recheck({c: [r["read_coverage"] for r in rs] for c, rs in runs.items()},
-                             runs_per_case)
-    try:
-        ref = caseset.resolve_ref(env)
-        set_size = len(caseset.set_ids(env, commit=ref))
-    except caseset.CaseError as exc:
-        raise FreezeError(str(exc))
-    frozen = len(runs) + pr.cases_to_add
+    if margin:
+        # No power re-check (#115): n never grows, so nothing can fall short.
+        frozen = len(runs)
+    else:
+        pr = stats.power_recheck({c: [r["read_coverage"] for r in rs] for c, rs in runs.items()},
+                                 runs_per_case)
+        try:
+            ref = caseset.resolve_ref(env)
+            set_size = len(caseset.set_ids(env, commit=ref))
+        except caseset.CaseError as exc:
+            raise FreezeError(str(exc))
+        frozen = len(runs) + pr.cases_to_add
     need = stable_min_reads(runs_per_case)
     stable = collections.OrderedDict()
     for c, rs in runs.items():
@@ -306,19 +360,40 @@ def compute(name, repo, env=None):
         "baseline_run_ids": out["baseline_run_ids"],
         "stable_read": stable,
     }, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    out.update(power={"n_required": pr.n_required, "cases_to_add": pr.cases_to_add,
-                      "sigma2": pr.sigma2},
-               frozen_n=frozen, set_size=set_size, shortfall=frozen > set_size,
+    if not margin:
+        out.update(power={"n_required": pr.n_required, "cases_to_add": pr.cases_to_add,
+                          "sigma2": pr.sigma2}, set_size=set_size)
+    out.update(frozen_n=frozen, shortfall=not margin and frozen > set_size,
                stable_read=stable, stable_read_min_reads=need, stable_read_bytes=stable_bytes,
                stable_read_sha256=_sha256(stable_bytes))
     return out
 
 
 def parameters(result, treatment_commit, treatment_harness_hash):
-    """FREEZE.md's ``## Parameters`` (``experiment.FREEZE_KEYS``) for a
-    below-ceiling ``result`` of :func:`compute`."""
+    """FREEZE.md's ``## Parameters`` (``experiment.freeze_keys`` of the
+    PREREG's rule, and ``rule``) for a below-ceiling ``result`` of
+    :func:`compute`."""
+    if result["prereg"]["rule"] == "margin":
+        return {
+            "experiment": result["experiment"],
+            "rule": "margin",
+            "metric": result["prereg"]["metric"],
+            "cases": result["frozen_n"],
+            "prereg_cases": len(result["cases"]),
+            "runs_per_case": result["runs_per_case"],
+            "case_set_version": result["prereg"]["case_set_version"],
+            "baseline_commit": result["baseline_commit"],
+            "treatment_commit": treatment_commit,
+            "treatment_harness_hash": treatment_harness_hash,
+            "baseline_mean": float(result["baseline_mean"]),
+            "ceiling": float(rule.MARGIN_CEILING),
+            "stopped_at_ceiling": False,
+            "stable_read_sha256": result["stable_read_sha256"],
+            "baseline_runs": [dict(r) for r in result["baseline_runs"]],
+        }
     return {
         "experiment": result["experiment"],
+        "rule": "sign_flip",
         "cases": result["frozen_n"],
         "prereg_cases": len(result["cases"]),
         "runs_per_case": result["runs_per_case"],
@@ -418,8 +493,71 @@ def check_treatment_pin(params, repo, branch, freeze_commit, env=None):
 
 # -- rendering ------------------------------------------------------------------------
 
+def _runs_list(params):
+    return "\n".join("- `%s`%s" % (r["run_id"], "" if r["source"] == "run" else
+                                     " (reused from `%s`)" % r["experiment"])
+                     for r in params["baseline_runs"])
+
+
+def _metric_name(metric):
+    """How the prose names a target metric."""
+    return {"read_coverage": "read coverage", "trap_correct": "trap-correct rate"}.get(
+        metric, "`%s`" % metric)
+
+
+def render_margin_freeze(params, result):
+    """FREEZE.md's text under rule margin (#133): no power re-check, n fixed."""
+    return """\
+# FREEZE: {name}
+
+Generated by `scripts/experiment_report.py freeze` from the complete baseline, before any treatment run. Every value below is computed by the rig; `rig lock freeze` recomputes them from the baseline runs and refuses a file that differs.
+
+## {parameters_title}
+
+The freeze in machine-readable form (YAML subset, read by `rig.experiment.parse_freeze`).
+
+```yaml
+{block}```
+
+## Ceiling
+
+The baseline's mean {metric} over {prereg_cases} cases × {runs} runs is **{mean}**, not above the ceiling of {ceiling}, so the experiment goes on.
+
+## Frozen n
+
+Rule `margin` has no power re-check and no minimum number of cases: n is PREREG.md's. Frozen n = **{cases}**.
+
+## Stable-read list
+
+For G3 (`stable_read`): reports read in at least {stable} of their case's baseline runs ({min_reads} of {runs}). The list is private; its sha256 is `{stable_sha}`. It covers all {prereg_cases} cases.
+
+## Treatment harness
+
+The treatment runs on the harness of `{treatment_commit}` (harness hash `{harness}`), the tip of `{branch}` when this file was generated. `rig run-arm` and the run gate refuse a treatment run whose harness hash differs.
+
+## Baseline runs
+
+{runs_list}
+
+## Next
+
+1. Commit and push this file on `{branch}`, then `rig lock freeze {name}`.
+2. `rig run-arm {name} treatment`.
+""".format(
+        name=params["experiment"], parameters_title=experiment.PARAMETERS,
+        block=experiment.dump_freeze_parameters(params), metric=_metric_name(params["metric"]),
+        prereg_cases=params["prereg_cases"], runs=params["runs_per_case"],
+        mean=_pct(params["baseline_mean"]), ceiling=_pct(params["ceiling"]),
+        cases=params["cases"], stable=_pct(rule.STABLE_READ),
+        min_reads=result["stable_read_min_reads"], stable_sha=params["stable_read_sha256"],
+        treatment_commit=params["treatment_commit"], harness=params["treatment_harness_hash"],
+        branch=result["branch"], runs_list=_runs_list(params))
+
+
 def render_freeze(params, result):
     """FREEZE.md's text: the ``## Parameters`` block, then prose from the same values."""
+    if params["rule"] == "margin":
+        return render_margin_freeze(params, result)
     added = params["cases_to_add"]
     if added:
         n_line = ("The power re-check needs %d cases; the baseline has %d, so %d case%s %s "
@@ -492,6 +630,18 @@ The treatment runs on the harness of `{treatment_commit}` (harness hash `{harnes
 
 def render_ceiling(result):
     """RESULT.md's generated ``outcome`` section at the ceiling."""
+    if result["prereg"]["rule"] == "margin":
+        return """\
+## Outcome
+
+**{outcome}.** The baseline's mean {metric} over {n} cases × {runs} runs is **{mean}**, above the pre-registered ceiling of {ceiling} (rule `margin`). A {lift}-point lift is out of reach, so this experiment can't show one: no FREEZE.md and no treatment run. The cases go back for redesign.
+
+Baseline runs: {count} (baseline commit `{base}`).""".format(
+            outcome=OUTCOME_CEILING, metric=_metric_name(result["prereg"]["metric"]),
+            n=len(result["cases"]), runs=result["runs_per_case"],
+            mean=_pct(result["baseline_mean"]), ceiling=_pct(rule.MARGIN_CEILING),
+            lift=report.points(rule.MARGIN_LIFT), count=len(result["baseline_run_ids"]),
+            base=result["baseline_commit"])
     return """\
 ## Outcome
 
@@ -504,6 +654,17 @@ Baseline runs: {count} (baseline commit `{base}`).""".format(
 
 
 def ceiling_public_json(result):
+    if result["prereg"]["rule"] == "margin":
+        return json.dumps({
+            "schema": 1, "experiment": result["experiment"], "stage": STAGE,
+            "outcome": OUTCOME_CEILING, "stopped_at_ceiling": True, "rule": "margin",
+            "metric": result["prereg"]["metric"],
+            "baseline_mean": float(result["baseline_mean"]), "ceiling": rule.MARGIN_CEILING,
+            "n": len(result["cases"]), "runs_per_case": result["runs_per_case"],
+            "case_set_version": result["prereg"]["case_set_version"],
+            "baseline_commit": result["baseline_commit"],
+            "baseline_run_ids": result["baseline_run_ids"],
+        }, indent=2, sort_keys=True) + "\n"
     return json.dumps({
         "schema": 1, "experiment": result["experiment"], "stage": STAGE,
         "outcome": OUTCOME_CEILING, "stopped_at_ceiling": True,
@@ -515,8 +676,34 @@ def ceiling_public_json(result):
     }, indent=2, sort_keys=True) + "\n"
 
 
+def _margin_private_results(result, params):
+    ids = report.opaque_ids(result["cases"])
+    out = {
+        "rule": "margin", "metric": result["prereg"]["metric"],
+        "outcome": OUTCOME_CEILING if result["at_ceiling"] else None,
+        "stopped_at_ceiling": result["at_ceiling"],
+        "baseline_mean": float(result["baseline_mean"]),
+        "baseline_mean_exact": str(result["baseline_mean"]), "ceiling": rule.MARGIN_CEILING,
+        "prereg_n": len(result["cases"]), "runs_per_case": result["runs_per_case"],
+        "baseline_commit": result["baseline_commit"],
+        "baseline_run_ids": result["baseline_run_ids"],
+        "cases": {c: {"opaque_id": ids[c], "mean": float(result["case_means"][c]),
+                      "mean_exact": str(result["case_means"][c]),
+                      "runs": result["runs"][c]} for c in result["cases"]},
+    }
+    if not result["at_ceiling"]:
+        out.update(frozen_n=result["frozen_n"], stable_read=result["stable_read"],
+                   stable_read_sha256=result["stable_read_sha256"])
+    if params is not None:
+        out.update(treatment_commit=params["treatment_commit"],
+                   treatment_harness_hash=params["treatment_harness_hash"])
+    return out
+
+
 def private_results(result, params=None):
     """The ``freeze`` entry of the private results.json."""
+    if result["prereg"]["rule"] == "margin":
+        return _margin_private_results(result, params)
     ids = report.opaque_ids(result["cases"])
     out = {
         "outcome": OUTCOME_CEILING if result["at_ceiling"] else None,
@@ -541,8 +728,38 @@ def private_results(result, params=None):
     return out
 
 
+def _render_margin_private(result, params):
+    ids = report.opaque_ids(result["cases"])
+    lines = ["## Freeze", "",
+             "Rule margin. Baseline mean %s %s (ceiling %s)." % (
+                 _metric_name(result["prereg"]["metric"]), _pct(result["baseline_mean"]),
+                 _pct(rule.MARGIN_CEILING)), "",
+             "| Case | Opaque | Mean | Runs (run ID: score; read coverage) |",
+             "|---|---|---|---|"]
+    for c in result["cases"]:
+        cells = "; ".join("%s: %s; %s" % (r["run_id"], _pct(r["score"]),
+                                          _pct(r["read_coverage"]))
+                          for r in result["runs"][c])
+        lines.append("| %s | %s | %s | %s |" % (c, ids[c], _pct(result["case_means"][c]), cells))
+    if result["at_ceiling"]:
+        lines += ["", "Outcome: **%s**." % OUTCOME_CEILING]
+        return "\n".join(lines)
+    lines += ["", "No power re-check (rule margin): frozen n %d." % result["frozen_n"],
+              "", "Stable-read, for G3 (read in at least %d of %d runs; sha256 %s):" % (
+                  result["stable_read_min_reads"], result["runs_per_case"],
+                  result["stable_read_sha256"]), ""]
+    for c, files in result["stable_read"].items():
+        lines.append("- %s: %s" % (c, ", ".join(files) or "none"))
+    if params is not None:
+        lines += ["", "Treatment pinned: %s (harness hash %s)." % (
+            params["treatment_commit"], params["treatment_harness_hash"])]
+    return "\n".join(lines)
+
+
 def render_private(result, params=None):
     """PRIVATE.md's generated ``freeze`` section: per case and run, real IDs."""
+    if result["prereg"]["rule"] == "margin":
+        return _render_margin_private(result, params)
     ids = report.opaque_ids(result["cases"])
     lines = ["## Freeze", "",
              "Baseline mean read coverage %s (ceiling %s)." % (
@@ -591,6 +808,9 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
         prereg_sha = lock.read_ledger(env)["experiments"][name]["prereg"]["sha256"]
     except (lock.LockError, KeyError, ValueError, UnicodeDecodeError) as exc:
         raise FreezeError("cannot read the locked PREREG.md: %s" % exc)
+    if params["rule"] != prereg["rule"]:
+        raise FreezeError("FREEZE.md is rule %s's, but PREREG.md names rule %s"
+                          % (params["rule"], prereg["rule"]))
     if params["cases"] < prereg["cases"]:
         raise FreezeError("FREEZE.md's frozen n %d is below PREREG.md's n %d: n may only grow"
                           % (params["cases"], prereg["cases"]))
@@ -622,9 +842,12 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
                               "locked %s" % (rid, hashes.get("prereg_sha256"), prereg_sha))
     result = compute(name, repo, env)
     if result["at_ceiling"]:
-        raise FreezeError("the baseline's mean read coverage %s is above the ceiling %s: the "
+        margin = prereg["rule"] == "margin"
+        raise FreezeError("the baseline's mean %s %s is above the ceiling %s: the "
                           "outcome is %s and there is no FREEZE"
-                          % (_pct(result["mean_read_coverage"]), _pct(rule.CEILING),
+                          % (_metric_name(prereg["metric"]),
+                             _pct(result["baseline_mean" if margin else "mean_read_coverage"]),
+                             _pct(rule.MARGIN_CEILING if margin else rule.CEILING),
                              OUTCOME_CEILING))
     if result["shortfall"]:
         raise FreezeError("the power re-check needs %d cases but cases/SET has %d"
@@ -637,7 +860,7 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
                           % (", ".join(sorted(used - listed)) or "none",
                              ", ".join(sorted(listed - used)) or "none"))
     expected = parameters(result, params["treatment_commit"], params["treatment_harness_hash"])
-    differ = [k for k, _ in experiment.FREEZE_KEYS if expected[k] != params[k]]
+    differ = [k for k, _ in experiment.freeze_keys(params["rule"]) if expected[k] != params[k]]
     if differ:
         raise FreezeError("FREEZE.md does not match the freeze recomputed from the baseline "
                           "runs: %s differ (regenerate it: experiment_report.py freeze %s)"
@@ -698,8 +921,11 @@ def run_freeze(name, repo=None, env=None, out=sys.stdout):
         _write_private(name, result, None, env)
         for path, text in public.items():
             leak.write_public(path, text, env, forbidden=forbidden)
-        print("%s: baseline mean read coverage %s is above the ceiling %s; wrote %s and %s"
-              % (OUTCOME_CEILING, _pct(result["mean_read_coverage"]), _pct(rule.CEILING),
+        margin = result["prereg"]["rule"] == "margin"
+        print("%s: baseline mean %s %s is above the ceiling %s; wrote %s and %s"
+              % (OUTCOME_CEILING, _metric_name(result["prereg"]["metric"]),
+                 _pct(result["baseline_mean" if margin else "mean_read_coverage"]),
+                 _pct(rule.MARGIN_CEILING if margin else rule.CEILING),
                  result_path, json_path), file=out)
         return 0
 
@@ -724,6 +950,12 @@ def run_freeze(name, repo=None, env=None, out=sys.stdout):
                         result["stable_read_bytes"].decode("utf-8"))
     _write_private(name, result, params, env)
     leak.write_public(freeze_path, text, env, forbidden=forbidden)
+    if params["rule"] == "margin":
+        print("wrote %s: frozen n %d (rule margin: no power re-check), baseline mean %s %s.\n"
+              "Next: commit and push it on %s, then rig lock freeze %s."
+              % (freeze_path, params["cases"], _metric_name(params["metric"]),
+                 _pct(params["baseline_mean"]), result["branch"], name), file=out)
+        return 0
     print("wrote %s: frozen n %d (PREREG %d, %d added), baseline mean read coverage %s.\n"
           "Next: commit and push it on %s, then rig lock freeze %s."
           % (freeze_path, params["cases"], params["prereg_cases"], params["cases_to_add"],

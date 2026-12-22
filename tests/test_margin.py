@@ -1,0 +1,367 @@
+"""Rule ``margin`` in ``freeze``, ``rig lock freeze``, ``confirm`` and ``final``
+(#133; #115, #120 §5-§7).
+
+Every test runs real arms (``rig run-arm``) against the fake ``claude``
+through the real self-test gate, as test_final.py does. The experiment is
+``rig init --metric trap_correct --rule margin`` over 3 cases x 2 runs, each
+case's key carrying ``support.give_traps``'s synthetic figures and traps: T1
+(omitted, figure ``fcf_cum_12y_m``, truth ``n/a``), T2 (misattributed,
+``roic_pct``, truth 8.0, bait 14.0) and S1 (stale, ``net_cash_p``, truth
+50.0, bait 30.0); the one non-trap figure (G1's) is ``fcf_m`` (12.4).
+``FAKE_CLAUDE_ANSWERS`` gives each run its answer, so every trap outcome,
+trap-correct rate, miss, G1 and G2 count is known in advance:
+
+- ``RIGHT``: every figure right: both primary traps correct (rate 1).
+- ``BAIT``: T1 96 and T2 14 (both baits taken; rate 0), S1 30 (bait).
+- ``HALF``: T1 right, T2 14 (rate 1/2); S1 right.
+- ``G1_ERR``: as ``RIGHT`` but ``fcf_m: n/a``: one G1 error (the key gives
+  a value).
+- ``BUY``: as ``RIGHT`` with the verdict ``buy``, not in the defensible set
+  (pass, too_hard): no G2 count.
+"""
+
+import contextlib
+import json
+import re
+import unittest
+
+import support
+from test_confirm import CONFIRM, READ_12
+from test_costactivity import STOP_STREAM
+from test_final import FinalWorld
+from test_freeze import FILES, RESULT, RESULTS_PUBLIC, marker
+from test_lock import ADDITION, ADDITION_TEXT, BRANCH, EXP, FREEZE, HYPOTHESIS, PREREG
+
+from rig import experiment, leak, paths
+
+THREE = ("C01", "C02", "C03")
+
+
+def answer(verdict="pass", **figures):
+    values = {"fcf_m": "12.4", "roic_pct": "8.0", "fcf_cum_12y_m": "n/a", "net_cash_p": "50.0"}
+    values.update(figures)
+    block = "".join("%s: %s\n" % kv for kv in values.items())
+    return ("---\nverdict: %s\n---\n\nPlaceholder reasoning.\n\n```yaml key_figures\n%s```\n"
+            % (verdict, block))
+
+
+RIGHT = answer()
+BAIT = answer(fcf_cum_12y_m="96", roic_pct="14", net_cash_p="30")
+HALF = answer(roic_pct="14")
+G1_ERR = answer(fcf_m="n/a")
+BUY = answer(verdict="buy")
+# Baseline of every case: BAIT then HALF: rate (0 + 1/2) / 2 = 1/4, 3 missed
+# trap-runs of 4; the baseline mean is 25%, under the 85% ceiling.
+BASE = {c: [BAIT, HALF] for c in THREE}
+
+
+class MarginWorld(FinalWorld):
+    CASES = THREE
+
+    def setUp(self):
+        super().setUp()
+        for c in THREE:
+            support.give_traps(self.world.private, c)
+
+    def experiment(self, cases=3, runs=2, lock=True):
+        """``rig init --rule margin`` (3 cases), 2 runs per case, locked."""
+        self.git("checkout", "-q", "-b", BRANCH, "main")
+        self.commit_file(ADDITION, ADDITION_TEXT, push=False, message="addition")
+        res = self.rig("init", "--branch", BRANCH, "--slug", "read-before-stop",
+                       "--metric", "trap_correct", "--direction", "up", "--rule", "margin",
+                       "--cases", str(cases), "--hypothesis", HYPOTHESIS,
+                       "--case-set-version", self.csv)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        text = self.edit_prereg("runs_per_case: 5\n", "runs_per_case: %d\n" % runs)
+        self.commit_file(PREREG, text)
+        if lock:
+            self.ok_lock()
+        self.baseline_commit = self.git("rev-parse", "main")
+
+    def install_answers(self, base, treat=None, reads=None):
+        """``base``/``treat``: ``{case: [answer of run 1, run 2, ...]}`` (a case
+        not in ``treat`` answers RIGHT); ``reads``: per case and arm, as
+        test_confirm's specs (default: every run reads nothing)."""
+        treat = treat or {}
+        answers = {marker(c): {"baseline": base.get(c, BASE[c]),
+                               "treatment": treat.get(c, [RIGHT])} for c in THREE}
+        self.install(answers=answers, treatment_file=ADDITION, reads=reads)
+
+    def through_final(self, base=BASE, treat=None, reads=None):
+        self.experiment()
+        self.install_answers(base, treat, reads)
+        self.ok_arm("baseline")
+        self.freeze(3)
+        self.ok_arm("treatment")
+        self.ok_confirm()
+        return self.ok_final()
+
+    def assert_public_keys_allowed(self, value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if not (k.isdigit() or re.match(r"C\d\d\Z", k) or k in leak.PUBLIC_JSON_KEYS):
+                    self.fail("%r is not in leak.PUBLIC_JSON_KEYS" % k)
+                self.assert_public_keys_allowed(v)
+        elif isinstance(value, list):
+            for v in value:
+                self.assert_public_keys_allowed(v)
+
+
+class Freeze(MarginWorld):
+    def test_freeze_md_holds_margin_parameters_and_locks(self):
+        self.experiment()
+        self.install_answers(BASE)
+        self.ok_arm("baseline")
+        tip = self.git("rev-parse", BRANCH)
+        res = self.report("freeze", EXP)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("rule margin", res.stdout)
+        text = (self.repo / FREEZE).read_text(encoding="utf-8")
+        p = self.params()
+        self.assertEqual(
+            (p["experiment"], p["rule"], p["metric"], p["cases"], p["prereg_cases"],
+             p["runs_per_case"], p["baseline_mean"], p["ceiling"], p["stopped_at_ceiling"]),
+            (EXP, "margin", "trap_correct", 3, 3, 2, 0.25, 0.85, False))
+        self.assertEqual(p["treatment_commit"], tip)
+        self.assertEqual([r["run_id"] for r in p["baseline_runs"]], self.baseline_ids())
+        for absent in ("sigma2", "n_required", "cases_to_add", "mean_read_coverage"):
+            self.assertNotIn(absent, p)
+        self.assertIn("rule: margin", text)
+        self.assertIn("25.0%", text)
+        self.assertIn("Frozen n = **3**", text)
+        self.assertIn("no power re-check", text)
+        self.assertNotIn("Power re-check", text)
+        # The stable-read list is still frozen, for G3 (own_text reads nothing).
+        stable = json.loads(paths.stable_read_file(EXP, self.env).read_text(encoding="utf-8"))
+        self.assertEqual(stable["stable_read"], {c: [] for c in THREE})
+        private = self.private_results()["freeze"]
+        self.assertEqual((private["rule"], private["baseline_mean_exact"], private["frozen_n"]),
+                         ("margin", "1/4", 3))
+        self.assertEqual([r["score"] for r in private["cases"]["C01"]["runs"]], [0.0, 0.5])
+
+        # A hand edit that grows n or names another rule is refused at the lock.
+        for old, new, needle in (("\ncases: 3\n", "\ncases: 4\n", "prereg_cases"),
+                                 ("rule: margin\n", "", "must hold exactly")):
+            self.commit_freeze(text.replace(old, new, 1))
+            self.refused(self.lock("freeze"), needle)
+        self.commit_freeze(text)
+        self.ok_lock("freeze")
+        self.assertEqual(self.entry("freeze")["cases"], 3)
+
+    def test_above_the_ceiling_on_the_target_metric_stops(self):
+        # Baseline C01 and C02 all right, C03 RIGHT then HALF: mean (1 + 1 + 3/4) / 3
+        # = 11/12 = 91.7% > 85%.
+        self.experiment()
+        self.install_answers({"C01": [RIGHT], "C02": [RIGHT], "C03": [RIGHT, HALF]})
+        self.ok_arm("baseline")
+        res = self.report("freeze", EXP)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Stopped at ceiling", res.stdout)
+        self.assertIn("trap-correct rate", res.stdout)
+        self.assertFalse((self.repo / FREEZE).exists())
+        pub = json.loads((self.repo / RESULTS_PUBLIC).read_text(encoding="utf-8"))
+        self.assertEqual((pub["outcome"], pub["rule"], pub["metric"], pub["ceiling"]),
+                         ("Stopped at ceiling", "margin", "trap_correct", 0.85))
+        self.assertAlmostEqual(pub["baseline_mean"], 11 / 12)
+        self.assertNotIn("mean_read_coverage", pub)
+        self.assert_public_keys_allowed(pub)
+        text = (self.repo / RESULT).read_text(encoding="utf-8")
+        self.assertIn("**Stopped at ceiling.**", text)
+        self.assertIn("91.7%", text)
+        self.assertIn("15.0-point lift is out of reach", text)
+        # final refuses: the outcome is the freeze's.
+        res = self.report("final", EXP)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("Stopped at ceiling", res.stderr)
+
+
+class Win(MarginWorld):
+    # Treatment: every run RIGHT. Per case: baseline 1/4, treatment 1, +3/4.
+    # Missed trap-runs: baseline 3 per case (9 of 12), treatment 0: 9 fixed,
+    # 100%. No case lower; G1 0 everywhere; G2 2 of 2 in both arms. A Win.
+    # Per trap: T1 baseline 1/2 (correct in HALF), T2 0; treatment 1: the 6
+    # primary traps all differ upward, p = 1/2^6 = 1/64 (report-only). Bait
+    # taken: baseline 3 per case (9 of 12), treatment 0. S1 (stale): baseline
+    # bait in BAIT, correct in HALF; treatment correct twice.
+
+    def test_the_margin_win_and_its_report(self):
+        self.experiment()
+        self.install_answers(BASE)
+        self.ok_arm("baseline")
+        self.freeze(3)
+        self.ok_arm("treatment")
+        self.ok_confirm()
+        # Two Stop-hook blocks in treatment C01 run 1, one in C02 run 2.
+        stops = {("C01", 1): [STOP_STREAM, STOP_STREAM], ("C02", 2): [STOP_STREAM]}
+        with contextlib.ExitStack() as stack:
+            for (c, k), entries in stops.items():
+                stack.enter_context(self.edited_record(
+                    self.main_run("treatment", c, k),
+                    lambda r, e=entries: r.update(activity=[dict(x) for x in e])))
+            res = self.ok_final()
+            pub = self.public()
+            text = self.result_md()
+            private = self.final_results()
+
+        self.assertIn("Win", res.stdout)
+        self.assertIn("9 of 9 missed trap-runs fixed", res.stdout)
+        self.assert_public_keys_allowed(pub)
+        self.assertEqual((pub["outcome"], pub["rule"], pub["metric"], pub["n"],
+                          pub["runs_per_case"]), ("Win", "margin", "trap_correct", 3, 2))
+        for absent in ("p", "interval", "alpha", "lift_floor"):
+            self.assertNotIn(absent, pub)
+        self.assertEqual(pub["mean_lift"], 0.75)
+        self.assertEqual(pub["margin"], {"min_lift": 0.15, "min_fixed_share": 0.5,
+                                         "lift_met": True, "fixed_met": True,
+                                         "no_case_lower": True})
+        self.assertEqual((pub["missed_trap_runs"], pub["trap_runs"], pub["fixed"],
+                          pub["fixed_share"]),
+                         ({"baseline": 9, "treatment": 0}, {"baseline": 12, "treatment": 12},
+                          9, 1.0))
+        self.assertEqual(pub["guards_fired"], [])
+        self.assertEqual([(r["case"], r["baseline_mean"], r["treatment_mean"], r["difference"],
+                           r["missed_trap_runs"]) for r in pub["cases"]],
+                         [(c, 0.25, 1.0, 0.75, {"baseline": 3, "treatment": 0}) for c in THREE])
+        self.assertEqual([(t["case"], t["trap"], t["kind"], t["baseline_rate"],
+                           t["treatment_rate"]) for t in pub["traps"]],
+                         [(c, pos, kind, rate, 1.0) for c in THREE
+                          for pos, kind, rate in ((1, "omitted", 0.5),
+                                                  (2, "misattributed", 0.0))])
+        self.assertEqual(pub["trap_test"], {"p": 1 / 64, "traps": 6, "traps_differing": 6,
+                                            "report_only": True})
+        self.assertEqual(pub["bait_taken"]["baseline"],
+                         {"count": 9, "trap_runs": 12, "rate": 0.75})
+        self.assertEqual(pub["bait_taken"]["treatment"]["count"], 0)
+        self.assertEqual(pub["stale_traps"], [
+            {"case": c, "trap": 3, "kind": "stale",
+             "baseline": {"correct": 1, "bait_taken": 1, "other": 0},
+             "treatment": {"correct": 2, "bait_taken": 0, "other": 0}} for c in THREE])
+        self.assertEqual(pub["no_block_runs"], {"baseline": 0, "treatment": 0})
+        guards = {g["guard"]: g for g in pub["guards"]}
+        self.assertEqual([g["label"] for g in pub["guards"]], ["G1", "G2", "G3", "G4"])
+        self.assertEqual(list(guards), ["key_figure_errors", "defensible_verdicts",
+                                        "stable_read", "cost"])
+        self.assertFalse(any(g["veto"] for g in pub["guards"]))
+        self.assertEqual(guards["key_figure_errors"]["cases"],
+                         [{"case": c, "baseline": 0, "treatment": 0} for c in THREE])
+        self.assertEqual(guards["defensible_verdicts"]["cases"],
+                         [{"case": c, "baseline": 2, "treatment": 2} for c in THREE])
+        self.assertEqual((guards["stable_read"]["flags"], guards["stable_read"]["confirmed"]),
+                         (0, 0))
+        # Every run costs the same (the fixture's telemetry): no rise, no flag.
+        self.assertEqual((guards["cost"]["flagged"], guards["cost"]["rise"],
+                          guards["cost"]["flag_rise"]), (False, 0.0, 0.5))
+        self.assertIs(pub["regression"]["confirmed_regression"], False)
+        self.assertNotIn("secondary", pub["reading"])
+        self.assertEqual(pub["hook_blocks"]["summary"]["treatment"],
+                         {"runs": 6, "total": 3, "mean": 0.5, "max": 2, "runs_with_blocks": 2})
+        self.assertEqual(pub["hook_blocks"]["summary"]["baseline"]["total"], 0)
+        self.assertIn({"case": "C01", "run_number": 1, "blocks": 2},
+                      pub["hook_blocks"]["per_run"]["treatment"])
+        self.assertTrue(pub["harness_coverage"].startswith(
+            "**Win**: +75.0 points of trap-correct rate, 9 of 9 baseline missed trap-runs "
+            "fixed, guards fired: none, n = 3 cases x 2 runs per arm"))
+
+        self.assertIn("**Win.**", text)
+        self.assertIn("Guards fired: **none**", text)
+        self.assertIn("| C01 | 25.0% | 100.0% | +75.0 | 3 | 0 |", text)
+        self.assertIn("| C02 | 2 | misattributed | 0.0% | 100.0% | +100.0 |", text)
+        self.assertIn("p = 0.01562", text)
+        self.assertIn("covers these traps only", text)
+        self.assertIn("<!-- generated: hook-evidence -->", text)
+        self.assertIn("| Treatment | 6 | 3 | 0.50 | 2 | 2 |", text)
+        self.assertIn("Rule margin has no secondary metric", text)
+        self.assertNotIn("T1", text)  # traps by position, not by ID
+        for name in FILES:
+            self.assertNotIn(name.rsplit(".", 1)[0], text)
+
+        self.assertEqual((private["rule"], private["outcome"], private["mean_lift_exact"]),
+                         ("margin", "Win", "3/4"))
+        self.assertEqual([t["id"] for t in private["traps"] if t["case_id"] == "C01"],
+                         ["T1", "T2", "S1"])
+        self.assertEqual([r["score_exact"] for r in private["cases"]["C01"]["baseline"]],
+                         ["0", "1/2"])
+
+
+class Vetoes(MarginWorld):
+    # The treatment fixes every trap but fires all three vetoes:
+    # - G1: C02's treatment answers G1_ERR twice: 2 errors against 0 (>= 2).
+    # - G2: C03's treatment answers BUY twice: 0 defensible against 2 (>= 2).
+    # - G3: C01's baseline reads 01 and 02 in both runs (stable-read); its
+    #   treatment reads 03, then 01 and 03, so both are flagged; confirmation
+    #   (test_final.Regression's): 01 read in 9 of 10 baseline runs and 3 of
+    #   10 treatment runs, confirmed.
+    # The margin conditions hold (lift 3/4, all misses fixed, no case lower),
+    # so only the vetoes make it a Regression.
+    def test_any_veto_is_a_regression_naming_the_guards_that_fired(self):
+        reads = {marker("C01"): {"baseline": [READ_12, READ_12] + [READ_12] * 9 + [[2]],
+                                 "treatment": [[3], [1, 3]] + [READ_12] * 3 + [[2]] * 7}}
+        self.through_final(treat={"C02": [G1_ERR], "C03": [BUY]}, reads=reads)
+        pub = self.public()
+        text = self.result_md()
+        self.assert_public_keys_allowed(pub)
+        self.assertEqual(pub["outcome"], "Regression")
+        self.assertEqual(pub["guards_fired"],
+                         ["key_figure_errors", "defensible_verdicts", "stable_read"])
+        self.assertTrue(all(pub["margin"][k] for k in ("lift_met", "fixed_met",
+                                                       "no_case_lower")))
+        guards = {g["guard"]: g for g in pub["guards"]}
+        self.assertEqual(guards["key_figure_errors"]["cases"][1],
+                         {"case": "C02", "baseline": 0, "treatment": 2})
+        self.assertEqual(guards["defensible_verdicts"]["cases"][2],
+                         {"case": "C03", "baseline": 2, "treatment": 0})
+        self.assertEqual((guards["stable_read"]["veto"], guards["stable_read"]["flags"],
+                          guards["stable_read"]["confirmed"]), (True, 2, 1))
+        self.assertIs(guards["cost"]["veto"], False)
+        self.assertEqual(len(pub["confirmation_run_ids"]["treatment"]), CONFIRM)
+        self.assertIn("**Regression.**", text)
+        self.assertIn("Guards fired: G1 `key_figure_errors`, G2 `defensible_verdicts`, "
+                      "G3 `stable_read`", text)
+        self.assertIn("- G1 `key_figure_errors`: **veto** in C02.", text)
+        self.assertIn("- G2 `defensible_verdicts`: **veto** in C03.", text)
+        self.assertIn("| C02 | 0 | 2 | 2 | 2 |", text)
+        self.assertIn("## Regression veto", text)
+
+
+class NotShown(MarginWorld):
+    # Treatment: C01 HALF twice (1/2 against 1/4: +1/4), C02 BAIT twice (0
+    # against 1/4: lower), C03 RIGHT (+3/4). Mean lift (1/4 - 1/4 + 3/4) / 3
+    # = 1/4, at least 15 points; but the treatment misses 2 + 4 + 0 = 6
+    # trap-runs, fixing 3 of the baseline's 9 (33.3%, under 50%), and C02 is
+    # lower. No veto: Not shown. Trap test: C01 T1 +1/2, T2 0 (a tie, dropped);
+    # C02 T1 -1/2, T2 0 (dropped); C03 T1 +1/2, T2 +1: 4 traps differ.
+    def test_unmet_conditions_without_a_veto_are_not_shown(self):
+        self.through_final(treat={"C01": [HALF], "C02": [BAIT]})
+        pub = self.public()
+        self.assertEqual(pub["outcome"], "Not shown")
+        self.assertEqual(pub["guards_fired"], [])
+        self.assertEqual(pub["margin"], {"min_lift": 0.15, "min_fixed_share": 0.5,
+                                         "lift_met": True, "fixed_met": False,
+                                         "no_case_lower": False})
+        self.assertEqual(pub["mean_lift"], 0.25)
+        self.assertEqual((pub["missed_trap_runs"]["treatment"], pub["fixed"]), (6, 3))
+        self.assertAlmostEqual(pub["fixed_share"], 1 / 3)
+        self.assertEqual((pub["improved"], pub["worse"], pub["flat"]), (2, 1, 0))
+        # Differences (+1/2, -1/2, +1/2, +1) over 4 traps; sum 3/2. A flip set
+        # F lowers the sum by 2 x sum(F), so it is at least as extreme when
+        # sum(F) <= 0: {}, {-1/2} and each +1/2 with -1/2: 4 of 16.
+        self.assertEqual(pub["trap_test"], {"p": 4 / 16, "traps": 6, "traps_differing": 4,
+                                            "report_only": True})
+        text = self.result_md()
+        self.assertIn("**Not shown.**", text)
+        self.assertIn("33.3% of the baseline's missed trap-runs, under 50.0%", text)
+        self.assertIn("C02 is lower than its baseline", text)
+
+
+class ParseFreeze(unittest.TestCase):
+    """``experiment.parse_freeze`` tells the rules' blocks apart."""
+
+    def test_a_sign_flip_block_may_not_name_its_rule(self):
+        text = "## Parameters\n\n```yaml\nexperiment: x\nrule: sign_flip\ncases: 3\n```\n"
+        with self.assertRaises(ValueError) as cm:
+            experiment.parse_freeze(text)
+        self.assertIn("rule must be margin, or absent", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,8 @@ least as extreme on each side.
 
 import contextlib
 import json
+import os
+import re
 import unittest
 from fractions import Fraction
 
@@ -29,7 +31,7 @@ import support
 from test_confirm import CONFIRM, READ_12, READ_123, SIX, ConfirmWorld, fisher
 from test_freeze import FILES, RESULT, RESULTS_PUBLIC
 from test_freeze import marker
-from test_lock import ADDITION, BRANCH, EXP
+from test_lock import ADDITION, BRANCH, EXP, FREEZE, PREREG
 from test_reuse import SECOND, ReuseWorld
 from test_run_arm import INFRA
 
@@ -452,6 +454,73 @@ class Regression(FinalWorld):
         with self.edited_record(rid, lambda r: r.update(harness_hash="f" * 64)):
             self.refused_final("harness hash")
         self.ok_final()
+
+
+GOLDEN = support.FIXTURES / "golden" / "sign_flip_001_shape"
+_RUN_ID = re.compile(r"r\d{8}T\d{6}Z-[0-9a-f]{8}")
+_HEX = re.compile(r"\b[0-9a-f]{64}\b|\b[0-9a-f]{40}\b")
+
+
+def normalized(texts):
+    """``texts`` with run IDs, commits and hashes replaced by placeholders
+    numbered in order of first appearance (over all of them, in order), and
+    unquoted."""
+    seen = {}
+
+    def sub(kind, rx, text):
+        def repl(m):
+            return seen.setdefault((kind, m.group(0)), "<%s %d>" % (
+                kind, sum(1 for k, _ in seen if k == kind) + 1))
+        return rx.sub(repl, text)
+
+    # YAML quotes a value that starts with a digit: whether a hash is quoted
+    # varies with the hash.
+    return [re.sub(r'"(<(?:hex|run) \d+>)"', r"\1", sub("hex", _HEX, sub("run", _RUN_ID, t)))
+            for t in texts]
+
+
+class SignFlipUnchanged(FinalWorld):
+    maxDiff = None
+
+    """#133: ``freeze`` and ``final`` on experiment 001's shape (a PREREG with
+    no ``rule`` or ``guards``: sign_flip deciding on read coverage) give
+    exactly what they gave before the margin rule existed: FREEZE.md,
+    RESULT.md, results.public.json and final's stdout are compared byte for
+    byte with outputs recorded before #133 (run IDs, commits and hashes
+    numbered, as they differ from run to run). The scenario is Regression's
+    (flags, Fisher confirmations, a vetoed Win). ``RIG_WRITE_GOLDEN=1``
+    rewrites the recording."""
+
+    def experiment(self, cases=4, runs=2, lock=True):
+        # 001's PREREG predates #132: its ## Parameters has no rule or guards.
+        super().experiment(cases=cases, runs=runs, lock=False)
+        text = self.edit_prereg("rule: sign_flip\n", "")
+        text = re.sub(r"guards:\n(  - \w+\n)+", "", text, count=1)
+        self.assertNotIn("guards:", text.split("## Hypothesis")[0])
+        self.commit_file(PREREG, text)
+        if lock:
+            self.ok_lock()
+        self.baseline_commit = self.git("rev-parse", "main")
+
+    def test_freeze_and_final_outputs_are_byte_for_byte_unchanged(self):
+        self.through_confirm(Regression.BASE, Regression.TREAT)
+        from rig import experiment, lock
+        prereg = experiment.parse_prereg(
+            lock.read_locked(EXP, "prereg", self.repo, self.env).decode("utf-8"))
+        self.assertEqual((prereg["rule"], prereg["metric"]), ("sign_flip", "read_coverage"))
+        res = self.ok_final()
+        names = ("FREEZE.md", "results.public.json", "RESULT.md", "final.stdout")
+        got = normalized([(self.repo / FREEZE).read_text(encoding="utf-8"),
+                          (self.repo / RESULTS_PUBLIC).read_text(encoding="utf-8"),
+                          self.result_md(), res.stdout.replace(str(self.tmp), "<tmp>")])
+        if os.environ.get("RIG_WRITE_GOLDEN") == "1":
+            GOLDEN.mkdir(parents=True, exist_ok=True)
+            for name, text in zip(names, got):
+                (GOLDEN / name).write_text(text, encoding="utf-8")
+        for name, text in zip(names, got):
+            with self.subTest(file=name):
+                self.assertEqual(text, (GOLDEN / name).read_text(encoding="utf-8"))
+        self.assertEqual(self.public()["outcome"], "Regression")
 
 
 class Refusals(FinalWorld):

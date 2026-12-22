@@ -1,0 +1,2 @@
+Regression: mean lift 25.0 points (8.3 to 33.3 points), p = 0.03125, 6 cases; wrote <tmp>/public/experiments/001-read-before-stop/RESULT.md and <tmp>/public/experiments/001-read-before-stop/results.public.json
+HARNESS_COVERAGE.md Result column: **Regression**: +25.0 points of read coverage (90% interval 8.3 to 33.3 points), p = 0.03125, n = 6 cases x 2 runs per arm ([001-read-before-stop](experiments/001-read-before-stop/RESULT.md))
