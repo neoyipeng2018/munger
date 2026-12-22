@@ -24,15 +24,16 @@ import contextlib
 import json
 import re
 import unittest
+from pathlib import Path
 
 import support
 from test_confirm import CONFIRM, READ_12
-from test_costactivity import STOP_STREAM
+from test_costactivity import STOP_STREAM, stop
 from test_final import FinalWorld
 from test_freeze import FILES, RESULT, RESULTS_PUBLIC, marker
 from test_lock import ADDITION, ADDITION_TEXT, BRANCH, EXP, FREEZE, HYPOTHESIS, PREREG
 
-from rig import experiment, leak, paths
+from rig import experiment, leak, margin, paths
 
 THREE = ("C01", "C02", "C03")
 
@@ -351,6 +352,198 @@ class NotShown(MarginWorld):
         self.assertIn("**Not shown.**", text)
         self.assertIn("33.3% of the baseline's missed trap-runs, under 50.0%", text)
         self.assertIn("C02 is lower than its baseline", text)
+
+
+def grounding_line(action, items):
+    """A line as the grounding hook's ``log()`` writes it (exp/003-grounding,
+    .claude/hooks/grounding.py at 003-detector-freeze, lines 680-685)."""
+    return json.dumps({"event": "Stop", "hook": "grounding", "action": action,
+                       "items": items}) + "\n"
+
+
+def read_before_stop_line(action, items):
+    """A line as read_before_stop.py's ``log()`` writes it (same branch, lines
+    133-138): no ``hook`` key; ``items`` are unread report files."""
+    return json.dumps({"event": "Stop", "action": action, "items": items}) + "\n"
+
+
+def as_activity(text):
+    """``telemetry.parse``'s activity entries for addition-log ``text`` (it
+    keeps event, action and items, and drops ``hook``)."""
+    out = []
+    for raw in text.splitlines():
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        out.append({"ts": None, "mechanism": "hook", "event": line["event"],
+                    "action": line["action"], "items": line["items"], "turn_index": None,
+                    "source": "addition_log", "message": None})
+    return out
+
+
+# Failure lines shaped as grounding.py's check() and decide() write them (lines
+# cited): block A's (705), "<figures> · <input> <year> = <value>: <reason>"
+# (516-517, with a reason from 417 or 466), "<figure>: your inputs give ..."
+# (509) and "<figure>: no line for ..." (497).
+NO_LEDGER = "no out/working.md"
+ROIC_TAX = "roic_pct · tax_charge 2019 = 4.1: the passage says 'underlying'"
+ROIC_OP = "roic_pct · operating_profit 2019 = 18.2: the passage says 'underlying'"
+FCF_ARITH = "fcf_m: your inputs give 2.31, not the 2.10 in your answer"
+CUM_MISSING = "fcf_cum_12y_m: no line for net_cash_from_operating_activities 2008"
+BOTH_PPE = ("fcf_m, fcf_cum_12y_m · purchase_of_ppe 2008 = 12.3: not found in any document "
+            "you opened (if it is a sum, give each part on its own line)")
+
+
+class HookEvidence(MarginWorld):
+    """The grounding hook's per-trap evidence and limits (#138), through final.
+
+    Treatment C01 run 1 answers HALF (T1 correct, T2 bait): the hook blocks
+    for the missing ledger (names no figure), then twice naming roic_pct
+    (T2's figure), then allows at its limit with roic_pct and fcf_cum_12y_m
+    still failing (an allow names nothing to the model). T1 not caught; T2
+    caught, not fixed; ended at the hook's limit; its last Stop firing allows.
+    Run 2 answers RIGHT: read-before-stop blocks (no ``hook``), the hook
+    blocks once on a row naming fcf_m and fcf_cum_12y_m (T1's figure), then
+    allows with nothing failing; read-before-stop's last line allows with an
+    unread report (not the hook's limit); a line cut by a kill is skipped.
+    Its last Stop firing in the stream blocks: the shared cap. T1 caught and
+    fixed; T2 not caught. No other run has a grounding line.
+    """
+
+    @contextlib.contextmanager
+    def addition_log(self, rid, text):
+        path = paths.run_addition_log_file(paths.run_dir(rid, self.env))
+        before = path.read_bytes() if path.exists() else None
+        path.write_text(text, encoding="utf-8")
+        try:
+            yield
+        finally:
+            if before is None:
+                path.unlink()
+            else:
+                path.write_bytes(before)
+
+    def test_caught_fixed_and_limits_per_trap_and_arm(self):
+        self.experiment()
+        self.install_answers(BASE, {"C01": [HALF, RIGHT]})
+        self.ok_arm("baseline")
+        self.freeze(3)
+        self.ok_arm("treatment")
+        self.ok_confirm()
+        run1 = "".join([grounding_line("block", [NO_LEDGER]),
+                        grounding_line("block", [ROIC_TAX, FCF_ARITH]),
+                        grounding_line("block", [ROIC_OP]),
+                        grounding_line("allow", [ROIC_OP, CUM_MISSING])])
+        run2 = "".join([read_before_stop_line("block", ["01_report.md"]),
+                        grounding_line("block", [BOTH_PPE]),
+                        grounding_line("allow", []),
+                        read_before_stop_line("allow", ["01_report.md"]),
+                        '{"event": "Stop", "hook": "grou\n'])
+        streams = {1: [stop(2), stop(4), stop(6), dict(stop(8), action="allow")],
+                   2: [stop(3), stop(3), stop(4)]}
+        with contextlib.ExitStack() as stack:
+            for k, text in ((1, run1), (2, run2)):
+                rid = self.main_run("treatment", "C01", k)
+                stack.enter_context(self.addition_log(rid, text))
+                stack.enter_context(self.edited_record(
+                    rid, lambda r, k=k, text=text: r.update(
+                        activity=[dict(x) for x in streams[k]] + as_activity(text))))
+            self.ok_final()
+            pub = self.public()
+            text = self.result_md()
+            private = self.final_results()
+            public_text = (self.repo / RESULTS_PUBLIC).read_text(encoding="utf-8")
+
+        self.assert_public_keys_allowed(pub)
+        none = {"not_caught": 0, "caught_fixed": 0, "caught_not_fixed": 0, "no_hook_log": 2}
+        hook = pub["grounding_hook"]
+        self.assertIs(hook["report_only"], True)
+        self.assertEqual(hook["traps"], [
+            {"case": "C01", "trap": 1, "kind": "omitted", "baseline": none,
+             "treatment": {"not_caught": 1, "caught_fixed": 1, "caught_not_fixed": 0,
+                           "no_hook_log": 0}},
+            {"case": "C01", "trap": 2, "kind": "misattributed", "baseline": none,
+             "treatment": {"not_caught": 1, "caught_fixed": 0, "caught_not_fixed": 1,
+                           "no_hook_log": 0}}]
+            + [{"case": c, "trap": pos, "kind": kind, "baseline": none, "treatment": none}
+               for c in ("C02", "C03") for pos, kind in ((1, "omitted"), (2, "misattributed"))])
+        self.assertEqual(hook["runs"], {
+            "baseline": {"runs": 6, "runs_with_hook_log": 0, "at_hook_limit": 0,
+                         "at_shared_cap": 0},
+            "treatment": {"runs": 6, "runs_with_hook_log": 2, "at_hook_limit": 1,
+                          "at_shared_cap": 1}})
+        self.assertEqual(pub["hook_blocks"]["summary"]["treatment"]["total"], 6)
+
+        self.assertIn("### Grounding hook", text)
+        self.assertIn("| C01 | 1 | omitted | 1 / 1 / 0 / 0 |", text)
+        self.assertIn("| C01 | 2 | misattributed | 1 / 0 / 1 / 0 |", text)
+        self.assertIn("| C02 | 1 | omitted | 0 / 0 / 0 / 2 |", text)
+        self.assertIn("Baseline: no grounding-hook line in any of its 6 runs", text)
+        self.assertNotIn("Baseline not caught", text)
+        self.assertIn("| Treatment | 6 | 2 | 1 | 1 |", text)
+        self.assertIn("| Baseline | 6 | 0 | 0 | 0 |", text)
+        self.assertNotIn("Not reported here", text)
+        # No figure name, value or hook message in public output.
+        for leaked in ("roic_pct", "fcf_cum_12y_m", "tax_charge", "underlying", "2.31",
+                       "working.md", "01_report"):
+            self.assertNotIn(leaked, text)
+            self.assertNotIn(leaked, public_text)
+
+        c01 = [t for t in private["traps"] if t["case_id"] == "C01"]
+        self.assertEqual([t["catches"]["treatment"]["caught_not_fixed"] for t in c01[:2]],
+                         [0, 1])
+        self.assertIsNone(c01[2]["catches"])  # S1 is stale: not reported
+        runs = private["cases"]["C01"]["treatment"]
+        self.assertEqual([r["grounding"] for r in runs], [
+            {"lines": 4, "blocks": 3, "named": ["fcf_m", "roic_pct"], "at_hook_limit": True,
+             "at_shared_cap": False, "warnings": []},
+            {"lines": 2, "blocks": 1, "named": ["fcf_cum_12y_m", "fcf_m"],
+             "at_hook_limit": False, "at_shared_cap": True, "warnings": []}])
+        self.assertEqual(private["hook_runs"]["treatment"]["at_hook_limit"], 1)
+
+
+class HookEvidenceEdges(unittest.TestCase):
+    """Review fixes on #148: report-only evidence degrades, never refuses or over-counts."""
+
+    def run_dir(self, tmp, log=None, activity=(), result_subtype="success"):
+        d = Path(tmp) / "r20200101T000000Z-0000abcd"
+        d.mkdir()
+        (d / "record.json").write_text(json.dumps(
+            {"schema": 1, "telemetry": {}, "activity": list(activity)}), encoding="utf-8")
+        (d / "transcript.jsonl").write_text(
+            json.dumps({"type": "result", "subtype": result_subtype}) + "\n", encoding="utf-8")
+        if log is not None:
+            (d / "addition-log.jsonl").write_text(log, encoding="utf-8")
+        return d
+
+    def test_a_run_ending_at_max_turns_after_a_block_is_not_the_shared_cap(self):
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp, activity=[stop(3)], result_subtype="error_max_turns")
+            self.assertFalse(margin.grounding_evidence("r", d)["at_shared_cap"])
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp, activity=[stop(3)])
+            self.assertTrue(margin.grounding_evidence("r", d)["at_shared_cap"])
+
+    def test_an_unreadable_addition_log_is_no_hook_log_with_a_warning(self):
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp)
+            (d / "addition-log.jsonl").mkdir()  # a directory: read_bytes raises
+            g = margin.grounding_evidence("r", d)
+            self.assertEqual((g["lines"], g["warnings"]), (0, ["addition log unreadable"]))
+
+    def test_an_unreadable_record_degrades_instead_of_refusing(self):
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp)
+            (d / "record.json").write_text("{not json", encoding="utf-8")
+            g = margin.grounding_evidence("r", d)
+            self.assertFalse(g["at_shared_cap"])
+            self.assertIn("activity unreadable", g["warnings"])
+
+    def test_an_unknown_input_item_names_no_figure_even_if_it_spells_one(self):
+        self.assertEqual(margin.figures_named("input 'x, roic_pct: y' is not one of the inputs"),
+                         set())
+        self.assertEqual(margin.figures_named("roic_pct: no line for tax_charge"), {"roic_pct"})
 
 
 class ParseFreeze(unittest.TestCase):

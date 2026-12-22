@@ -162,6 +162,9 @@ PUBLIC_JSON_KEYS = frozenset({
     "firings_naming_items", "items", "report_items", "other_items", "named_reports",
     "read_after", "full_read_after", "not_read_after", "timing_unknown", "read_how", "tool",
     "baseline_check", "checked", "treatment_mechanism", "baseline_firings", "runs_checked",
+    # the baseline check's named hooks (#149): an identifier-like hook name, and
+    # the kinds whose unnamed firings both arms' harnesses share
+    "hook", "shared_unnamed",
     # rule margin (#115, #133): the win test, traps by opaque case ID, position in
     # the answer key and kind (never a figure or bait value), the guards G1-G4
     # and the hook evidence
@@ -172,6 +175,11 @@ PUBLIC_JSON_KEYS = frozenset({
     "guard", "label", "veto", "threshold", "flags", "flagged", "flag_rise", "rise",
     "median_cost_usd", "median_turns", "hook_blocks", "summary", "blocks", "max",
     "runs_with_blocks",
+    # the grounding hook's evidence under margin (#138): per primary trap (opaque
+    # case ID, position, kind) and arm, runs per catch; per arm, runs at the
+    # hook's limit and at the shared cap. Never a figure name, value or message
+    "grounding_hook", "not_caught", "caught_fixed", "caught_not_fixed", "no_hook_log",
+    "runs_with_hook_log", "at_hook_limit", "at_shared_cap",
 })
 VERDICT_SET_KEYS = frozenset({"defensible_verdicts", "verdict_set", "verdicts", "hiding_report"})
 CASE_MAP_KEYS = frozenset({"cases", "by_case"})

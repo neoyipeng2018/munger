@@ -1667,11 +1667,33 @@ written, public or private); 2 usage. Details in the module docstring.
     run, `null` when it can't be computed), the trap-level exact one-sided
     sign-flip p over the primary traps' run-averaged differences (ties
     dropped; `null` when all tie; it covers these traps only), and the hook
-    evidence the records give: Stop-hook blocks per run (activity entries
-    `mechanism: hook`, `action: block`, from the stream; all hooks
-    together). Per-trap caught/fixed and runs ending at a hook's block limit
-    are not reported yet: the records do not say which checks a hook left
-    failing.
+    evidence: Stop-hook blocks per run (activity entries `mechanism: hook`,
+    `action: block`, from the stream; all hooks together), and the
+    grounding hook's evidence below.
+  - **Grounding hook evidence** (#138, report-only). The hook
+    (`exp/003-grounding`'s `.claude/hooks/grounding.py`, frozen at
+    `003-detector-freeze`) appends `{"event": "Stop", "hook": "grounding",
+    "action", "items"}` to `$RIG_ADDITION_LOG` per firing: `block` with the
+    failure lines it blocks on, `allow` with the lines still failing once it
+    has blocked 3 times (else `[]`), `error` with `[]`. `final` reads those
+    lines from each run's `addition-log.jsonl` (the activity drops `hook`,
+    and read-before-stop's `Stop` lines carry none, so it can't tell the two
+    apart). **Caught**: an item of a `block` line names one of the trap's
+    key `figures`; an item names the figures before its first ` · ` or `:`
+    (`roic_pct · tax_charge 2019 = ...: <reason>`, `fcf_m: no line for
+    ...`, `fcf_m, fcf_cum_12y_m · ...`). Block A's `no out/working.md`
+    names none, `allow` lines are not catches (the model never saw them),
+    and a key figure named differently from the hook's figure never
+    matches. **Fixed**: the final trap outcome is correct. Per primary trap
+    and arm: runs `not_caught`, `caught_fixed`, `caught_not_fixed`, and
+    `no_hook_log` (no grounding line: every baseline run). Per arm: runs
+    with a hook log, runs that **ended at the hook's limit** (last
+    grounding line `allow` with items) and runs that **ended at the shared
+    cap** of 8 Stop blocks (#111: the last Stop firing in the stream, the
+    Stop-hook entries with the highest `turn_index`, has a `block` that
+    Claude Code overrode; a hook's `continue: false` would look the same,
+    and neither 003 hook returns it). An arm with no grounding line is one
+    sentence in RESULT.md, not a table column.
   - **No secondary metric** (`reading` has no `secondary`): defensible
     verdicts vote as G2.
   - **Public outputs.** RESULT.md sections `outcome`, `cases`, `traps`,
@@ -1684,7 +1706,11 @@ written, public or private); 2 usage. Details in the module docstring.
     `trap`, `kind`, `baseline_rate`, `treatment_rate`, `difference`}],
     `trap_test` {`p`, `traps`, `traps_differing`, `report_only`},
     `bait_taken`, `stale_traps`, `no_block_runs`, `guards` [{`guard`,
-    `label`, `veto`, ...}], `hook_blocks` {`summary`, `per_run`}, and the
+    `label`, `veto`, ...}], `hook_blocks` {`summary`, `per_run`},
+    `grounding_hook` {`traps` [{`case`, `trap`, `kind`, `baseline`,
+    `treatment`: {`not_caught`, `caught_fixed`, `caught_not_fixed`,
+    `no_hook_log`}}], `runs` {arm: {`runs`, `runs_with_hook_log`,
+    `at_hook_limit`, `at_shared_cap`}}, `report_only`}, and the
     common keys (commits, variances, `regression`, `slot_resets`, run IDs,
     `reading`, `cost_activity`, `run_accounting`, `harness_coverage`); no
     `p`, `interval`, `alpha` or `lift_floor`. Every key is in
@@ -1763,6 +1789,22 @@ which addition a branch carries.
   writes nothing**: the arms were not what was pre-registered. A treatment
   with no hook or addition-log entry has nothing to check, and the section
   says so.
+- **Named hooks** (#149). An addition-log line whose raw line carries
+  `hook` (003's grounding hook: `"hook": "grounding"`) has the signature
+  `(mechanism, event, hook)`; the name is read back from the run's
+  `addition-log.jsonl` (telemetry drops it), matched to the activity's
+  addition-log entries by position, or unknown if the file doesn't match.
+  When the treatment's logs show a kind (`(mechanism, event)`) both named
+  and unnamed (read-before-stop, kept on main since 001, writes no `hook`),
+  the unnamed signature of that kind (stream firings included) is taken as a
+  hook both harnesses carry and left out of the mechanism (published as
+  `shared_unnamed`); the named one stays in. So main's kept hook firing in
+  the baseline passes, while a baseline line naming the treatment's hook,
+  or a baseline addition-log line of that kind whose name can't be read,
+  refuses. A treatment logging only unnamed lines (001) or only named ones
+  keeps the `(mechanism, event)` check unchanged. Limits: a hook main keeps
+  that logs nothing isn't recognised as shared (refuses); an unnamed hook
+  the treatment adds beside its named one of the same kind isn't checked.
 - **What the firings named, and what was read afterwards.** `items` are
   matched to the run's reports by file name (last path component); others
   are only counted. Each report named is taken at its first naming in a
@@ -1779,6 +1821,8 @@ which addition a branch carries.
   names are published only if they look like identifiers (else `other`);
   an event name only if Claude Code itself reported it (a stream entry's
   event), since an addition-log line's event is whatever the hook wrote.
+  A hook name only if it looks like an identifier (else `other`); `hook`
+  and `shared_unnamed` appear only for named hooks.
   With no mechanism to check, `baseline_firings` is `null`.
 
 ## YAML subset
