@@ -264,6 +264,56 @@ class CleanFiles(LeakBase):
         per_case["reading"]["by_case"] = {"C01": {"verdict_hits": 2}}
         self.assert_refused(json.dumps(per_case), "per_case_verdict", ".json")
 
+    def test_the_margin_rules_keys_are_public(self):
+        # #133's results.public.json under rule margin: the win test, traps by
+        # opaque case ID, position and kind, the guards and the hook blocks.
+        # A trap's ID, a figure or a bait value, and the G2 guard's name as a
+        # key (a verdict-set key) are refused.
+        arms = {"baseline": 9, "treatment": 0}
+        outcome = {"correct": 1, "bait_taken": 1, "other": 0}
+        doc = dict(FINAL_JSON, **{
+            "rule": "margin", "metric": "trap_correct",
+            "margin": {"min_lift": 0.15, "min_fixed_share": 0.5, "lift_met": True,
+                       "fixed_met": True, "no_case_lower": True},
+            "missed_trap_runs": arms, "trap_runs": {"baseline": 12, "treatment": 12},
+            "fixed": 9, "fixed_share": 1.0, "guards_fired": ["defensible_verdicts"],
+            "traps": [{"case": "C01", "trap": 1, "kind": "omitted", "baseline_rate": 0.5,
+                       "treatment_rate": 1.0, "difference": 0.5}],
+            "trap_test": {"p": 0.015625, "traps": 6, "traps_differing": 6,
+                          "report_only": True},
+            "bait_taken": {"baseline": {"count": 9, "trap_runs": 12, "rate": 0.75}},
+            "stale_traps": [{"case": "C01", "trap": 3, "kind": "stale", "baseline": outcome,
+                             "treatment": outcome}],
+            "no_block_runs": {"baseline": 0, "treatment": 0},
+            "guards": [{"guard": "defensible_verdicts", "label": "G2", "veto": True,
+                        "threshold": 2, "cases": [{"case": "C01", "baseline": 2,
+                                                   "treatment": 0}]},
+                       {"guard": "cost", "label": "G4", "veto": False, "flagged": None,
+                        "flag_rise": 0.5, "rise": None,
+                        "median_cost_usd": {"baseline": None, "treatment": None},
+                        "median_turns": {"baseline": 4, "treatment": 4}},
+                       {"guard": "stable_read", "label": "G3", "veto": False, "flags": 0,
+                        "confirmed": 0}],
+            "hook_blocks": {"summary": {"treatment": {"runs": 6, "total": 3, "mean": 0.5,
+                                                      "max": 2, "runs_with_blocks": 2}},
+                            "per_run": {"treatment": [{"case": "C01", "run_number": 1,
+                                                       "blocks": 2}]}},
+        })
+        self.assert_clean(json.dumps(doc, indent=2, sort_keys=True) + "\n", ".json")
+        for key in ("rule", "margin", "traps", "trap", "kind", "trap_test", "bait_taken",
+                    "stale_traps", "guards", "guard", "veto", "guards_fired", "hook_blocks",
+                    "blocks", "fixed_share", "missed_trap_runs", "no_block_runs"):
+            with self.subTest(key=key):
+                self.assertIn(key, leak.PUBLIC_JSON_KEYS)
+        for field in ("id", "bait", "figures"):
+            bad = json.loads(json.dumps(doc))
+            bad["traps"][0][field] = "T1"
+            self.assert_refused(json.dumps(bad), "json_key", ".json",
+                                location="$.traps[0].%s" % field)
+        bad = json.loads(json.dumps(doc))
+        bad["guards"][0]["defensible_verdicts"] = 2
+        self.assert_refused(json.dumps(bad), "verdict_set", ".json")
+
     def test_without_out_it_only_checks(self):
         draft = self.tmp / "check-only.md"
         draft.write_text(CLEAN_MD, encoding="utf-8")

@@ -150,10 +150,11 @@ picks it (default `sign_flip`):
   case's treatment errors over its runs exceed the baseline's by
   `G1_VETO_EXCESS` (2); G2 `defensible_verdicts` vetoes if a case's count
   falls by `G2_VETO_DROP` (2); G3 `stable_read` is #11's flag-then-confirm,
-  unchanged; G4 `cost` is a flag only. A trap-level exact sign-flip p
-  (`MARGIN_REPORT_TEST`) is reported with no vote. No power re-check and no
-  `MIN_CASES`: 3 cases (`MARGIN_N_CASES`, the default under margin) are
-  allowed.
+  unchanged; G4 `cost` is a flag only (flagged when the treatment's median
+  cost per run rises by more than `G4_COST_RISE`, 50%, #114). A trap-level
+  exact sign-flip p (`MARGIN_REPORT_TEST`) is reported with no vote. No power
+  re-check and no `MIN_CASES`: 3 cases (`MARGIN_N_CASES`, the default under
+  margin) are allowed.
 
 `rule.RULE_METRICS` and `rule.RULE_GUARDS` pair each rule with its metrics
 and guards; `rig init` refuses any other pairing (exit 2). A metric whose
@@ -161,9 +162,8 @@ scorer needs something of the answer keys (`trap_correct`: a primary trap,
 `metrics.check_key_supports`) needs `--case-set-version`, which must be the
 version of `cases/SET` at `MUNGER_CASES_REF`; `rig init` refuses (exit 1)
 if any of the first n cases (sorted, the ones `rig run-arm` runs) has a key
-that can't be scored. **Freeze, confirm and final implement `sign_flip`
-only so far** (#133 builds margin's): they refuse a `margin` PREREG
-(`experiment.require_rule`) rather than judge it under `sign_flip`.
+that can't be scored. Freeze, confirm and final apply the rule the PREREG
+names (#133; *Freeze*, *Confirm* and *Final* below).
 `rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them, and its
 `## Run line` section from `rig/runline.py` (#26), with placeholders
 (`{EXPORT}`, `{PROMPT}`, ...) for the per-run values so the text doesn't
@@ -1401,11 +1401,18 @@ written); 2 usage. Details in the module docstring.
 - **Inputs.** PREREG.md through `lock.read_locked`; the baseline's runs as
   the treatment sees them (`arm.baseline_runs`: per slot of PREREG's n
   cases x runs, the valid run ending its chain, or the earlier experiment's
-  run it reuses, #42); each scored with `score.score_run`.
-  It holds the rig's run lock while it reads them.
-- **Refusals.** A PREREG naming rule `margin` (#132: the power re-check and
-  this freeze are `sign_flip`'s; #133 builds margin's; `rig lock freeze`
-  refuses it too); FREEZE.md already locked; another branch checked out; a
+  run it reuses, #42); each scored on PREREG's target metric through the
+  seam (`metrics.run_score`, an exact fraction) and with `score.score_run`
+  for the reports it read. It holds the rig's run lock while it reads them.
+- **Rule.** PREREG's `rule` picks the freeze. Everything below is
+  `sign_flip`'s unless it says otherwise. Under **`margin`** (#133): the
+  ceiling is on the target metric (`trap_correct`), compared exactly (case
+  score = exact mean of its runs; above `rule.MARGIN_CEILING`, 85% = 17/20,
+  stops, and exactly 85% goes on); **no power re-check**: the frozen n is
+  PREREG's n, nothing is added and nothing can fall short; the stable-read
+  list is still made, the same way, for G3; FREEZE.md's block is
+  `experiment.MARGIN_FREEZE_KEYS` and its prose has no power section.
+- **Refusals.** FREEZE.md already locked; another branch checked out; a
   `run-arm` or shakedown running; a baseline slot without a valid run; a
   baseline run of the experiment unfinished or unclassified; **any baseline
   run of the experiment made with the self-test gate bypassed** (these two
@@ -1421,7 +1428,9 @@ written); 2 usage. Details in the module docstring.
   section and `results.public.json` (`stage: freeze`, `outcome`,
   `stopped_at_ceiling`, `mean_read_coverage`, `ceiling`, `n`,
   `runs_per_case`, `case_set_version`, `baseline_commit`,
-  `baseline_run_ids`), recorded privately; no FREEZE.md.
+  `baseline_run_ids`), recorded privately; no FREEZE.md. Under `margin` the
+  JSON has `rule`, `metric` and `baseline_mean` (the exact mean as a float)
+  in place of `mean_read_coverage`.
 - **Power re-check.** `stats.power_recheck` on the case scores' runs; frozen
   n = PREREG's n + `cases_to_add` (n only grows). The added cases are the
   next IDs of `cases/SET` in sorted order, so **spare cases must be in
@@ -1447,8 +1456,16 @@ written); 2 usage. Details in the module docstring.
   (it doesn't change the harness) is refused by the reporter, the lock and
   the run gate.
 - **FREEZE.md** opens with `## Parameters` (YAML subset,
-  `experiment.FREEZE_KEYS`, read by `experiment.parse_freeze`, which
-  requires exactly these keys): `experiment`, `cases` (frozen n),
+  `experiment.freeze_keys(rule)`, read by `experiment.parse_freeze`, which
+  requires exactly these keys and always returns `rule`). A block with no
+  `rule` key is `sign_flip`'s (001's predates the choice, and `sign_flip`'s
+  FREEZE.md is unchanged by #133); one with `rule: margin` holds
+  `MARGIN_FREEZE_KEYS`: `experiment`, `rule`, `metric`, `cases` (equal to
+  `prereg_cases`: n never grows), `prereg_cases`, `runs_per_case`,
+  `case_set_version`, `baseline_commit`, `treatment_commit`,
+  `treatment_harness_hash`, `baseline_mean`, `ceiling`, `stopped_at_ceiling`,
+  `stable_read_sha256`, `baseline_runs`. `rig lock freeze` refuses a block
+  whose rule is not PREREG's. `sign_flip`'s keys: `experiment`, `cases` (frozen n),
   `prereg_cases`, `runs_per_case`, `case_set_version`, `baseline_commit`,
   `treatment_commit`, `treatment_harness_hash`, `mean_read_coverage`,
   `ceiling`, `stopped_at_ceiling` (false), `sigma2`, `target_lift`,
@@ -1487,8 +1504,9 @@ written); 2 usage. Details in the module docstring.
 #46, `rig/confirm.py` (not a `RUNNER_FILES` module). Run in the public repo
 with the experiment branch checked out (or `--repo`), once the treatment
 arm is complete; `--timeout` and `--stall-seconds` go to every confirmation
-run. It holds the rig's run lock throughout. A PREREG naming rule `margin` is
-refused (#132; final reads its design here, so final refuses it too). Exit 0 when the flags (and
+run. It holds the rig's run lock throughout. It is the same under both rules:
+#11's stable-read flag-then-confirm is `sign_flip`'s veto and `margin`'s G3
+(#133); PREREG and FREEZE must name the same rule. Exit 0 when the flags (and
 confirmations) are recorded; 1 on a refusal or an incomplete confirmation
 (run it again to resume); 2 usage. Details in the module docstring.
 
@@ -1567,14 +1585,19 @@ written, public or private); 2 usage. Details in the module docstring.
   `case_set_version`; `settings` and `disallowed_tools` equal to the locked
   PREREG.md's `## Run line` with the run's `{EXPORT}` and `{EXPORT_ROOT}`
   filled in (`final.run_line_template`).
-- **Outcome** (`rule.OUTCOMES`): a confirmed regression is **Regression**;
-  else p < `rule.ALPHA` and mean lift >= `rule.LIFT_FLOOR` is **Win**; else
-  **Not shown**. Coverage per run is `read/total` as an exact fraction, so
-  case means, **flat** (difference exactly 0) and the floor (1/20) involve no
-  float rounding. p is `stats.sign_flip_p` on the per-case differences; the
-  interval `stats.sign_flip_interval` at `rule.INTERVAL_LEVEL`. A baseline
-  that stopped at the ceiling already has its outcome from `freeze`:
-  `final` refuses.
+- **Scores.** Each main run is scored on PREREG's target metric through the
+  seam (`metrics.run_score`): an exact fraction, so case means, **flat**
+  (difference exactly 0) and the thresholds involve no float rounding.
+- **Outcome** (`rule.OUTCOMES`), by PREREG's rule. Under `sign_flip`: a
+  confirmed regression is **Regression**; else p < `rule.ALPHA` and mean
+  lift >= `rule.LIFT_FLOOR` (1/20) is **Win**; else **Not shown**. p is
+  `stats.sign_flip_p` on the per-case differences; the interval
+  `stats.sign_flip_interval` at `rule.INTERVAL_LEVEL`. Under `margin`: see
+  *Rule margin* below. A baseline that stopped at the ceiling already has its
+  outcome from `freeze`: `final` refuses. `final` on 001's shape gives
+  byte-for-byte the outputs it gave before #133
+  (`tests/fixtures/golden/sign_flip_001_shape/`, checked by
+  `test_final.SignFlipUnchanged`).
 - **Variance** (story 28): run-to-run per arm (mean over cases of each
   case's sample variance of its run scores) and between cases (sample
   variance of the case means per arm, and of the differences).
@@ -1619,6 +1642,53 @@ written, public or private); 2 usage. Details in the module docstring.
   `skips` {`by_position`, `by_length_bucket`}}. Private: `results.json`'s `final.reading` adds per
   run its verdict and hit and per report its file, words, bucket, read,
   line share and full read.
+- **Rule margin** (#133, `rig/margin.py`; #115, #120 §5-§7). Per main run,
+  besides its `trap_correct` score: its trap outcomes
+  (`metrics.score_figures`), its G1 count
+  (`metrics.guard_count("key_figure_errors")`) and its verdict.
+  - **Vetoes.** G1 `key_figure_errors`: in some case the treatment's
+    errors summed over its runs exceed the baseline's by at least
+    `rule.G1_VETO_EXCESS`. G2 `defensible_verdicts`: in some case the
+    treatment's count of runs with a defensible verdict is below the
+    baseline's by at least `rule.G2_VETO_DROP`. G3 `stable_read`: `confirm`'s
+    confirmed regression, unchanged. Any veto is **Regression**, and
+    RESULT.md and `guards_fired` name the guards that fired (G order).
+  - **Win**: mean lift >= `rule.MARGIN_LIFT` (3/20), fixed missed trap-runs
+    (baseline missed - treatment missed, pooled over cases; a missed
+    trap-run is a primary trap not correct in one run) >=
+    `rule.MARGIN_FIXED_SHARE` of the baseline's missed trap-runs (a
+    baseline with none fails this), and no case below its baseline. Else
+    **Not shown**.
+  - **Reported, no vote**: per-case and per-trap trap-correct rates per arm
+    (traps by 1-based position in the answer key and kind; never a figure
+    or bait value; IDs only privately), the share of misses fixed, the
+    bait-taken rate per arm, stale-trap outcomes, runs with no key_figures
+    block, G1-G4 counts (G4: `rule.G4_COST_RISE` on the median cost per
+    run, `null` when it can't be computed), the trap-level exact one-sided
+    sign-flip p over the primary traps' run-averaged differences (ties
+    dropped; `null` when all tie; it covers these traps only), and the hook
+    evidence the records give: Stop-hook blocks per run (activity entries
+    `mechanism: hook`, `action: block`, from the stream; all hooks
+    together). Per-trap caught/fixed and runs ending at a hook's block limit
+    are not reported yet: the records do not say which checks a hook left
+    failing.
+  - **No secondary metric** (`reading` has no `secondary`): defensible
+    verdicts vote as G2.
+  - **Public outputs.** RESULT.md sections `outcome`, `cases`, `traps`,
+    `guards`, `regression-veto` (G3), `variance`, `reading`,
+    `cost-activity`, `hook-evidence`, `run-accounting`, `harness-coverage`.
+    `results.public.json`: `rule`, `metric`, `margin` {`min_lift`,
+    `min_fixed_share`, `lift_met`, `fixed_met`, `no_case_lower`},
+    `mean_lift`, `missed_trap_runs`, `trap_runs`, `fixed`, `fixed_share`,
+    `guards_fired`, `cases` (with `missed_trap_runs`), `traps` [{`case`,
+    `trap`, `kind`, `baseline_rate`, `treatment_rate`, `difference`}],
+    `trap_test` {`p`, `traps`, `traps_differing`, `report_only`},
+    `bait_taken`, `stale_traps`, `no_block_runs`, `guards` [{`guard`,
+    `label`, `veto`, ...}], `hook_blocks` {`summary`, `per_run`}, and the
+    common keys (commits, variances, `regression`, `slot_resets`, run IDs,
+    `reading`, `cost_activity`, `run_accounting`, `harness_coverage`); no
+    `p`, `interval`, `alpha` or `lift_floor`. Every key is in
+    `leak.PUBLIC_JSON_KEYS`.
 - **Hooks for #48-#50.** `final.compute` returns everything read
   (`records` of every scored run, `per_case`, `scored`, `resets`, `keys`);
   a new RESULT.md section is a `(name, renderer)` pair in
@@ -1646,6 +1716,8 @@ Details in the module docstring.
 - **HARNESS_COVERAGE.md line** (story 30): `**<outcome>**: <lift> points of
   read coverage (90% interval ...), p = ..., n = <cases> cases x <runs> runs
   per arm[, N treatment slot resets] ([<exp>](experiments/<exp>/RESULT.md))`.
+  Under `margin`: `**<outcome>**: <lift> points of trap-correct rate, <F> of
+  <M> baseline missed trap-runs fixed, guards fired: <names or none>, n = ...`.
   `final` prints it (`HARNESS_COVERAGE.md Result column: ...`); a person
   pastes it into the row the experiment tested (the rig does not know which).
 - **Public outputs.** `RESULT.md` generated sections `run-accounting` (the

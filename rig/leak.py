@@ -162,6 +162,16 @@ PUBLIC_JSON_KEYS = frozenset({
     "firings_naming_items", "items", "report_items", "other_items", "named_reports",
     "read_after", "full_read_after", "not_read_after", "timing_unknown", "read_how", "tool",
     "baseline_check", "checked", "treatment_mechanism", "baseline_firings", "runs_checked",
+    # rule margin (#115, #133): the win test, traps by opaque case ID, position in
+    # the answer key and kind (never a figure or bait value), the guards G1-G4
+    # and the hook evidence
+    "rule", "margin", "min_lift", "min_fixed_share", "lift_met", "fixed_met", "no_case_lower",
+    "missed_trap_runs", "trap_runs", "fixed", "fixed_share", "guards_fired", "traps", "trap",
+    "kind", "baseline_rate", "treatment_rate", "trap_test", "traps_differing", "report_only",
+    "bait_taken", "rate", "stale_traps", "correct", "other", "no_block_runs", "guards",
+    "guard", "label", "veto", "threshold", "flags", "flagged", "flag_rise", "rise",
+    "median_cost_usd", "median_turns", "hook_blocks", "summary", "blocks", "max",
+    "runs_with_blocks",
 })
 VERDICT_SET_KEYS = frozenset({"defensible_verdicts", "verdict_set", "verdicts", "hiding_report"})
 CASE_MAP_KEYS = frozenset({"cases", "by_case"})

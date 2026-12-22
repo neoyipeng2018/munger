@@ -12,7 +12,9 @@
 
 **Win**: an experiment outcome where the harness addition improves its target score by a clear, worthwhile margin and causes no regression. Only wins merge into the baseline.
 
-**Regression**: a report that was reliably read under the baseline (a **stable-read** report) and is reliably skipped under the harness addition. A confirmed regression blocks a win.
+**Regression**: a report that was reliably read under the baseline (a **stable-read** report) and is reliably skipped under the harness addition. A confirmed regression blocks a win. As an outcome, **Regression** means a **guard** vetoed the addition: a confirmed regression always does, and under the margin rule so do more non-trap key-figure errors or fewer defensible verdicts in a case.
+
+**Guard**: a check, named in the pre-registration, that the addition did not make something else worse. A guard that **vetoes** turns any outcome into Regression; one that only **flags** is reported with no vote.
 
 **Not shown**: an experiment outcome that is neither a win nor a regression. The addition is not merged; it may return later as a new experiment.
 
