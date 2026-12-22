@@ -147,8 +147,9 @@ def _grounding_lines(run_dir):
         data = path.read_bytes()
     except FileNotFoundError:
         return []
-    except OSError as exc:
-        raise MarginError("cannot read %s: %s" % (path, exc))
+    except OSError:
+        # Report-only evidence: an unreadable log is "no hook log", never a refusal.
+        return None
     out = []
     for raw in data.splitlines():
         try:
@@ -166,7 +167,9 @@ def figures_named(item):
     keeping lower-case snake_case names (a key's figure-name format). Items
     that name no figure ("no out/working.md", the year_y line, an unknown
     input) give none."""
-    if not isinstance(item, str):
+    if not isinstance(item, str) or item.startswith("input '"):
+        # An unknown-input item quotes the model's own cell, which could spell a
+        # figure name; it names no figure the hook checked.
         return set()
     cuts = [i for i in (item.find(" · "), item.find(":")) if i >= 0]
     head = item[:min(cuts)] if cuts else item
@@ -186,6 +189,25 @@ def _ended_on_block(activity):
     return any(e.get("action") == "block" for e in stops if e["turn_index"] == last)
 
 
+def _ended_at_max_turns(run_dir):
+    """True if the run's last ``result`` event in its transcript is
+    ``error_max_turns``: such a run can end straight after a Stop block that
+    Claude Code never overrode. Unreadable transcripts give False."""
+    last = None
+    try:
+        with open(str(paths.run_transcript_file(run_dir)), encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                try:
+                    event = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(event, dict) and event.get("type") == "result":
+                    last = event
+    except OSError:
+        return False
+    return isinstance(last, dict) and last.get("subtype") == "error_max_turns"
+
+
 def grounding_evidence(rid, run_dir, env=None):
     """What run ``rid`` gives of the grounding hook (see the module docstring):
     ``lines`` (its addition-log lines), ``blocks`` (those with ``action:
@@ -193,26 +215,30 @@ def grounding_evidence(rid, run_dir, env=None):
     ``at_hook_limit`` (its last line is ``allow`` with items) and
     ``at_shared_cap`` (from the record's activity: :func:`_ended_on_block`)."""
     lines = _grounding_lines(run_dir)
+    unreadable = lines is None
+    lines = lines or []
     named = set()
     for line in lines:
         if line.get("action") == "block" and isinstance(line.get("items"), list):
             for item in line["items"]:
                 named |= figures_named(item)
     last = lines[-1] if lines else {}
+    # Report-only: a record or transcript that can't be read degrades this
+    # run's cap flag to False (with a warning), never a refusal of final.
+    warnings = ["addition log unreadable"] if unreadable else []
     try:
         record = json.loads(paths.run_record_file(run_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise MarginError("cannot read run %s's record: %s" % (rid, exc))
-    try:
         activity = costactivity._record_parts(rid, record if isinstance(record, dict) else {},
                                               env)[1]
-    except costactivity.CostActivityError as exc:
-        raise MarginError(str(exc))
+    except (OSError, ValueError, costactivity.CostActivityError):
+        activity = []
+        warnings.append("activity unreadable")
     return {"lines": len(lines),
             "blocks": sum(1 for line in lines if line.get("action") == "block"),
             "named": sorted(named),
             "at_hook_limit": last.get("action") == "allow" and bool(last.get("items")),
-            "at_shared_cap": _ended_on_block(activity)}
+            "at_shared_cap": _ended_on_block(activity) and not _ended_at_max_turns(run_dir),
+            "warnings": warnings}
 
 
 # -- the decision ----------------------------------------------------------------------

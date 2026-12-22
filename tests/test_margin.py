@@ -24,6 +24,7 @@ import contextlib
 import json
 import re
 import unittest
+from pathlib import Path
 
 import support
 from test_confirm import CONFIRM, READ_12
@@ -32,7 +33,7 @@ from test_final import FinalWorld
 from test_freeze import FILES, RESULT, RESULTS_PUBLIC, marker
 from test_lock import ADDITION, ADDITION_TEXT, BRANCH, EXP, FREEZE, HYPOTHESIS, PREREG
 
-from rig import experiment, leak, paths
+from rig import experiment, leak, margin, paths
 
 THREE = ("C01", "C02", "C03")
 
@@ -496,10 +497,53 @@ class HookEvidence(MarginWorld):
         runs = private["cases"]["C01"]["treatment"]
         self.assertEqual([r["grounding"] for r in runs], [
             {"lines": 4, "blocks": 3, "named": ["fcf_m", "roic_pct"], "at_hook_limit": True,
-             "at_shared_cap": False},
+             "at_shared_cap": False, "warnings": []},
             {"lines": 2, "blocks": 1, "named": ["fcf_cum_12y_m", "fcf_m"],
-             "at_hook_limit": False, "at_shared_cap": True}])
+             "at_hook_limit": False, "at_shared_cap": True, "warnings": []}])
         self.assertEqual(private["hook_runs"]["treatment"]["at_hook_limit"], 1)
+
+
+class HookEvidenceEdges(unittest.TestCase):
+    """Review fixes on #148: report-only evidence degrades, never refuses or over-counts."""
+
+    def run_dir(self, tmp, log=None, activity=(), result_subtype="success"):
+        d = Path(tmp) / "r20200101T000000Z-0000abcd"
+        d.mkdir()
+        (d / "record.json").write_text(json.dumps(
+            {"schema": 1, "telemetry": {}, "activity": list(activity)}), encoding="utf-8")
+        (d / "transcript.jsonl").write_text(
+            json.dumps({"type": "result", "subtype": result_subtype}) + "\n", encoding="utf-8")
+        if log is not None:
+            (d / "addition-log.jsonl").write_text(log, encoding="utf-8")
+        return d
+
+    def test_a_run_ending_at_max_turns_after_a_block_is_not_the_shared_cap(self):
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp, activity=[stop(3)], result_subtype="error_max_turns")
+            self.assertFalse(margin.grounding_evidence("r", d)["at_shared_cap"])
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp, activity=[stop(3)])
+            self.assertTrue(margin.grounding_evidence("r", d)["at_shared_cap"])
+
+    def test_an_unreadable_addition_log_is_no_hook_log_with_a_warning(self):
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp)
+            (d / "addition-log.jsonl").mkdir()  # a directory: read_bytes raises
+            g = margin.grounding_evidence("r", d)
+            self.assertEqual((g["lines"], g["warnings"]), (0, ["addition log unreadable"]))
+
+    def test_an_unreadable_record_degrades_instead_of_refusing(self):
+        with support.TempDir() as tmp:
+            d = self.run_dir(tmp)
+            (d / "record.json").write_text("{not json", encoding="utf-8")
+            g = margin.grounding_evidence("r", d)
+            self.assertFalse(g["at_shared_cap"])
+            self.assertIn("activity unreadable", g["warnings"])
+
+    def test_an_unknown_input_item_names_no_figure_even_if_it_spells_one(self):
+        self.assertEqual(margin.figures_named("input 'x, roic_pct: y' is not one of the inputs"),
+                         set())
+        self.assertEqual(margin.figures_named("roic_pct: no line for tax_charge"), {"roic_pct"})
 
 
 class ParseFreeze(unittest.TestCase):
