@@ -9,6 +9,15 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/grounding.py\"",
+            "timeout": 120
+          }
+        ]
       }
     ]
   }
