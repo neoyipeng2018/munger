@@ -394,7 +394,9 @@ def check_baseline(treatment, baseline):
     ``shared`` kind (sorted). ``firings``: the baseline's entries (``[(run_id,
     signature)]``) whose signature is in ``mechanism``, and its addition-log
     entries whose hook name could not be read (no ``hook`` key) of a kind the
-    treatment names, which may be the treatment's hook."""
+    treatment names, which may be the treatment's hook; its named entries of
+    such a kind under another hook name; and, per run, a shared kind's stream
+    firings beyond its unnamed log lines (a hook that fired without logging)."""
     shown, unnamed = set(), set()
     for _rid, act in treatment:
         for e in act:
@@ -409,11 +411,28 @@ def check_baseline(treatment, baseline):
     mechanism = {s for s in shown if s not in shared}
     firings = []
     for rid, act in baseline:
+        streams, logged = collections.Counter(), collections.Counter()
         for e in act:
             s = signature(e)
+            if s is None:
+                continue
             if s in mechanism or (s in named and e.get("source") == "addition_log"
                                   and "hook" not in e):
                 firings.append((rid, s))
+            elif len(s) > 2 and s[:2] in named:
+                # A named hook of a kind the treatment names, but not the treatment's:
+                # neither main's unnamed hook nor the addition (review of #150).
+                firings.append((rid, s))
+            elif s in shared:
+                if e.get("source") == "stream":
+                    streams[s] += 1
+                elif e.get("source") == "addition_log":
+                    logged[s] += 1
+        for kind in sorted(streams, key=lambda k: tuple(str(x) for x in k)):
+            # Main's kept hook logs every firing, so a shared kind's stream firings
+            # beyond its unnamed log lines are a hook that fired without logging,
+            # which may be the treatment's (review of #150).
+            firings.extend([(rid, kind)] * max(0, streams[kind] - logged[kind]))
     key = lambda s: tuple(str(x) for x in s)
     return sorted(mechanism, key=key), firings, sorted(shared, key=key)
 
@@ -600,7 +619,7 @@ def private(result):
     ca = result["cost_activity"]
     return {
         "treatment_mechanism": [list(s) for s in ca["mechanism"]],
-        "shared_unnamed": [list(s) for s in ca.get("shared", [])],
+        **({"shared_unnamed": [list(s) for s in ca["shared"]]} if ca.get("shared") else {}),
         "runs_checked": ca["runs_checked"],
         "runs": [{"run_id": r["run_id"], "arm": r["arm"], "case_id": r["case_id"],
                   "run_number": r["run_number"], "cost": r["cost"],

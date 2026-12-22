@@ -448,6 +448,24 @@ class NamedHooks(CostActivityWorld):
 class CheckBaseline(unittest.TestCase):
     """``check_baseline`` and ``with_hook_names`` in process."""
 
+    def test_review_fixes_other_named_hooks_and_unlogged_stream_firings(self):
+        def run(*entries):
+            return [dict(e) for e in entries]
+        kept, grounding = named_line(None), named_line(GROUNDING)
+        other = named_line(GROUNDING + "_v2")
+        sig = ("hook", "Stop")
+        treat = [("t1", run(stop(1), kept, stop(2), grounding))]
+        # Another named hook of the treatment's kind is neither main's nor the addition.
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(other))])[1],
+                         [("b1", ("hook", "Stop", GROUNDING + "_v2"))])
+        # A shared kind's stream firings beyond its unnamed log lines: a hook fired
+        # without logging, which may be the treatment's.
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(stop(1), stop(2), kept))])[1],
+                         [("b1", sig)])
+        # One stream firing per unnamed log line (003's real shape) passes.
+        self.assertEqual(costactivity.check_baseline(
+            treat, [("b1", run(stop(1), kept, stop(2), kept))])[1], [])
+
     def test_the_rule(self):
         def run(*entries):
             return [dict(e) for e in entries]
