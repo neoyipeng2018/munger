@@ -2,104 +2,137 @@
 
 Every option named in *Agent harness framework* (Dec 12, 2026), mapped to this effort: a headless agent **judging** one fictional **case** and writing a verdict, scored against a private **answer key**.
 
-Each row ends up in exactly one of these statuses:
+The rows are grouped by **stage**: where in judging a verdict goes wrong. Each stage names the **target metric** its rows are expected to move. The framework's own categories survive as the **Lever** column, so every option can still be traced back to it. Terms are defined in [CONTEXT.md](CONTEXT.md).
 
-- **Test**: a **harness addition**, run as an ablation against the **baseline**. Keep it only if the scores improve.
-- **Baseline**: needed for the experiment to be valid (it keeps the answer key and the outcome out of reach). It is always on and never ablated.
-- **Infra**: belongs to the experiment machinery, not to the agent under test.
-- **N/A**: has no counterpart in a prose-judging task. The reason is recorded so that dropping it is a decision, not something forgotten.
+| Stage | Goes wrong when | Target metric |
+|---|---|---|
+| Reading | reports that matter are never read | read coverage |
+| Grounding | a key figure is not tied to a read passage about the same company, metric and period (trap bait taken) | trap-correct rate |
+| Calculation | a derived key figure is wrong though its inputs were available | non-trap key-figure errors, down (guard G1's count; it also counts stale-trap figures) |
+| Reasoning | the lenses, the price-implied expectation or inversion are skipped | must-notice items hit (*not yet scored by the rig*) |
+| Verdict | the verdict is not defensible or not in the required form | defensible-verdict rate |
 
-The Result column holds the measured effect once an experiment has run (completion or score delta, and cost per completed case).
+## Status
 
-## Within a loop
+A row's status follows its lifecycle:
 
-### Context (the agent didn't know something)
+- **Candidate**: not yet tested.
+- **Exp NNN**: pre-registered or running as experiment NNN.
+- Then exactly one outcome:
+  - **Win**, tagged *compensating*, *per-model setting* or *durable* when merged.
+  - **Not shown**: not merged. It may return as a new experiment.
+  - **Regression**: a guard vetoed it. Not merged.
+  - **Abandoned**: stopped before a result, with the reason recorded.
+  - **Kept by owner**: merged by the owner without a Win from the rule (see CONTEXT.md). Tagged like a Win.
+- **Integrity**: always on and never ablated (see below).
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| CLAUDE.md / AGENTS.md | Test | Analysis guidance: apply the lenses, state what the price implies, invert | |
-| Per-directory rules | Test | `cases/CLAUDE.md` on how to read a dossier (dates, as-of discipline) | |
-| Skills | Test | One skill per lens (Munger/Buffett, Greenblatt/Spitznagel) | |
-| ADRs | Infra | Records the experimenters' decisions. The agent has no use for them | |
-| Glossary | Test | Financial definitions (ROIC, earnings yield, roundabout ratio) the agent can read | |
-| Specs and tickets | Baseline | `TASK.md` comes with every case | |
-| Templates | Test | Verdict template with required sections | |
-| Reference examples | Test | One worked verdict on a separate, held-out case. Leakage risk: never reuse a scored case | |
+The Result column holds the line `rig final` prints (`HARNESS_COVERAGE.md Result column: …`), with a link to the experiment's RESULT. Where `final` never ran, the cell is handwritten and says so.
 
-### Tools (the agent couldn't do or see something)
+## Integrity (always on)
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| CLI scripts / make targets | Test | `ratios` script that computes ROIC, EV/EBIT and earnings yield from `financials.csv` | |
-| MCP servers | Test | The same calculator served over MCP, to compare MCP delivery with CLI delivery | |
-| Read-only DB probes | Test | Financials in SQLite with a read-only query tool | |
-| Log access | N/A | There is no running system to read logs from. Earlier run transcripts would contaminate cases | |
-| Browser / Playwright | N/A | Web access is blocked in the baseline, because the companies are fictional and the outcome must stay hidden | |
-| Seed data | Baseline | The case dossiers are the seed data | |
-| One-command dev setup | Infra | `scripts/run_case.sh` | |
+See **Integrity** in CONTEXT.md.
 
-### Feedback (the agent couldn't tell it was wrong)
+| Row | Lever | Concrete form |
+|---|---|---|
+| Specs and tickets | Context | `TASK.md` comes with every case |
+| Seed data | Tools | The case dossiers are the seed data |
+| Hook: block a tool call | Gate | Deny reads of the answer key and deny web access |
+| Permission allow/deny lists | Gate | Same integrity rules as above, enforced through settings |
+| Sandboxing | Gate | No network, writes allowed only under `out/` |
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| Types / schema | Test | Verdict front-matter (rating, fair value, confidence) checked against a schema | |
-| Linters / custom lint rules | Test | Verdict lint: every cited figure must appear in the dossier, the price-implied expectation must be stated, no unhedged forecasts. Error messages are written for the agent | |
-| Formatters | N/A | Markdown formatting has no bearing on verdict quality | |
-| Unit / integration / e2e tests | Test | Numeric fact-check that recomputes the ratios the verdict cites and compares them with `financials.csv` | |
-| Architecture / dependency tests | N/A | There is no code structure to constrain. Checks on reasoning structure are covered by lint | |
-| Screenshots | N/A | No UI | |
-| Evals | Test | A self-check rubric the agent can run (generic, never the answer key). The real eval stays with the experimenters | |
-| Reviewer subagent | Test | Inversion/red-team reviewer that argues against the draft verdict | |
+## Reading → read coverage
 
-### Gates (the agent wasn't stopped)
+| Row | Lever | Concrete form | Status | Result |
+|---|---|---|---|---|
+| Hook: read before stop | Gate | Stop hook that blocks (at most 3 times) until each dossier report's last line has appeared in a tool result, naming the unread reports | Kept by owner (compensating), Exp 001 | *Handwritten: `rig final` never ran.* Stopped early on six ~400k-word dossiers, merged on the evidence so far ([RESULT](experiments/001-read-before-stop/RESULT.md), #106): defensible verdicts 6/30 on plain main, 9/9 with the hook (pilot plus treatment). Compensating: Sonnet at medium effort skims large dossiers |
+| Hook: read plan | Gate | Stop hook that blocks once and lists the unread reports by year and document type, without requiring full reading | Abandoned, Exp 002 | No treatment runs: read-before-stop reached `main` first, and a cheaper way to force reading has nothing to add on top of it ([RESULT](experiments/002-read-plan/RESULT.md), PR #107 closed) |
+| Per-directory rules | Context | `cases/CLAUDE.md` on how to read a dossier (dates, as-of discipline). Secondary: stale traps | Candidate | |
+| Plan then implement | Orchestration | Write an analysis plan (questions to answer) before reading in depth | Candidate | |
+| Subagents per document | Orchestration | One subagent per report or report group, with a synthesis step | Candidate | |
+| Progress files | Memory | Notes file kept during the run. Only meaningful on a case large enough to force compaction | Candidate | |
+| Handoff docs | Memory | A two-session case: read and take notes, then judge from the notes. Secondary: grounding | Candidate | |
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| Hook: block a tool call | Baseline | Deny reads of the answer key and deny web access | |
-| Hook: lint after edit | Test | Run the verdict lint on every write to the answer file | |
-| Hook: test before stop | Test | Stop hook that refuses to end until the required sections and the fact-check pass | |
-| Hook: read before stop | Kept (compensating) | Stop hook that blocks (at most 3 times) until each dossier report's last line has appeared in a tool result, naming the unread reports. Enforces F4 (check the full document set) | Experiment 001 on six ~400k-word dossiers, stopped early by the owner and merged on the evidence so far ([RESULT](experiments/001-read-before-stop/RESULT.md), #106): defensible verdicts 6/30 on plain main, 9/9 with the hook (pilot plus treatment). Compensating: Sonnet at medium effort skims large dossiers |
-| Permission allow/deny lists | Baseline | Same integrity rules as above, enforced through settings | |
-| Sandboxing | Baseline | No network, writes allowed only under `out/` | |
-| Pre-commit | Infra | Guards the harness repo, not the agent | |
-| CI | Infra | Runs the experiment suite on PRs that touch the harness | |
-| Branch protection | Infra | Repo hygiene | |
+## Grounding → trap-correct rate
 
-## Across loops
+| Row | Lever | Concrete form | Status | Result |
+|---|---|---|---|---|
+| Hook: grounding before stop | Gate + Feedback | Stop hook that has the agent keep a **working ledger** of each key figure's formula inputs and blocks the stop while an input is ungrounded | Exp 003 (frozen, on `exp/003-grounding`) | |
+| Linters / custom lint rules | Feedback | Verdict lint: every cited figure must appear in the dossier. Secondary (Reasoning): the price-implied expectation must be stated, no unhedged forecasts. Error messages are written for the agent | Candidate | |
+| Read-only DB probes | Tools | Financials in SQLite with a read-only query tool | Candidate | |
 
-### Orchestration
+## Calculation → non-trap key-figure errors
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| Plan then implement | Test | Write an analysis plan (questions to answer) before reading in depth | |
-| Subagents | Test | One subagent per lens, or per document, with a synthesis step | |
-| Parallel worktrees | Infra | Runs cases in parallel. Has no effect on any single verdict | |
-| Fresh-context reviewer | Test | Reviewer that sees only the dossier and the draft, compared with in-context self-review | |
-| Slash commands | Test | `/judge` packaging the workflow, compared with the same steps written as CLAUDE.md prose | |
-| Headless runs in CI | Infra | How experiments are executed | |
+| Row | Lever | Concrete form | Status | Result |
+|---|---|---|---|---|
+| CLI scripts / make targets | Tools | `ratios` script that computes ROIC, EV/EBIT and earnings yield from `financials.csv` | Candidate | |
+| Glossary | Context | Financial definitions (ROIC, earnings yield, roundabout ratio) the agent can read | Candidate | |
+| Unit / integration / e2e tests | Feedback | Numeric fact-check that recomputes the ratios the verdict cites and compares them with `financials.csv` | Candidate | |
 
-### Memory
+## Reasoning → must-notice items
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| Progress files | Test | Notes file kept during the run. Only meaningful on a case large enough to force compaction | |
-| Handoff docs | Test | A two-session case: read and take notes, then judge from the notes | |
-| ADRs | Infra | As above | |
-| Issue tracker | N/A | A run is a single task with no backlog | |
-| *Cross-case lessons file* | Test | Lessons from earlier cases. Score it only on a held-out split to avoid contamination | |
+**Not queued** until the rig scores must-notice answer items.
 
-## Runtime config
+| Row | Lever | Concrete form | Status | Result |
+|---|---|---|---|---|
+| CLAUDE.md / AGENTS.md | Context | Analysis guidance: apply the lenses, state what the price implies, invert | Candidate | |
+| Skills | Context | One skill per lens (Munger/Buffett, Greenblatt/Spitznagel) | Candidate | |
+| Subagents per lens | Orchestration | One subagent per lens, with a synthesis step | Candidate | |
+| Reviewer subagent | Feedback | Inversion/red-team reviewer that argues against the draft verdict | Candidate | |
+| Cross-case lessons file | Memory | Lessons from earlier cases. Score it only on a held-out split to avoid contamination | Candidate | |
 
-| Option | Status | Concrete form here | Result |
-|---|---|---|---|
-| Loop limits | Test | Sweep `--max-turns`, and test whether the limit is visible to the agent | |
-| Context management | Test | Compaction behaviour on an oversized case | |
-| Request settings | Test | Effort sweep, and the model used by subagents | |
-| Lifecycle code | Test | SessionStart hook that injects a checklist, compared with having the checklist in CLAUDE.md | |
+## Verdict → defensible-verdict rate
 
-## Rules for running the queue
+| Row | Lever | Concrete form | Status | Result |
+|---|---|---|---|---|
+| Templates | Context | Verdict template with required sections | Candidate | |
+| Reference examples | Context | One worked verdict on a separate, held-out case. Leakage risk: never reuse a scored case | Candidate | |
+| Types / schema | Feedback | Verdict front-matter (rating, fair value, confidence) checked against a schema | Candidate | |
+| Evals | Feedback | A self-check rubric the agent can run (generic, never the answer key). The real eval stays with the experimenters | Candidate | |
 
-1. **Baseline first.** Run the baseline on the full case set and classify each failure with the seven diagnosis questions. That classification sets the order of the queue. It does not decide which rows get tested.
-2. **One addition per experiment**, run on the same case set, with several runs per case to measure variance.
-3. **Tag each kept addition** as compensating, per-model setting, or durable when it is merged.
-4. **An N/A or Infra row can change status** only by editing this file and giving the reason.
+## Delivery and settings
+
+These rows test *how* something is delivered, or sweep a setting. They don't add a capability. A delivery row is queued only once the row it re-delivers has a Win, and its target is that row's target. A sweep targets every stage metric plus cost per completed run.
+
+| Row | Lever | Concrete form | Re-delivers | Status | Result |
+|---|---|---|---|---|---|
+| MCP servers | Tools | The `ratios` calculator served over MCP, compared with CLI delivery | CLI scripts / make targets | Candidate | |
+| Slash commands | Orchestration | `/judge` packaging the workflow, compared with the same steps written as CLAUDE.md prose | CLAUDE.md / AGENTS.md | Candidate | |
+| Lifecycle code | Runtime | SessionStart hook that injects a checklist, compared with having the checklist in CLAUDE.md | CLAUDE.md / AGENTS.md (the checklist is part of its guidance) | Candidate | |
+| Fresh-context reviewer | Orchestration | Reviewer that sees only the dossier and the draft, compared with in-context self-review | Reviewer subagent | Candidate | |
+| Hook: lint after edit | Gate | Run the verdict lint on every write to the answer file | Linters / custom lint rules | Candidate | |
+| Hook: test before stop | Gate | Stop hook that refuses to end until the required sections and the fact-check pass | Unit / integration / e2e tests, or Templates | Candidate | |
+| Loop limits | Runtime | Sweep `--max-turns`, and test whether the limit is visible to the agent | none (setting sweep) | Candidate | |
+| Context management | Runtime | Compaction behaviour on an oversized case | none (setting sweep) | Candidate | |
+| Request settings | Runtime | Effort sweep, and the model used by subagents | none (setting sweep) | Candidate | |
+
+## Diagnosing the baseline
+
+Classify each baseline failure by **stage × lever**:
+- **Stage**: the earliest stage at which the run went wrong.
+- **Lever**: which kind of change would have caught it (see CONTEXT.md).
+
+The classification sets the order of the queue. It does not decide which rows get tested.
+
+How an experiment is specified, run and decided (one addition per experiment, the margin rule, guards, the case set) lives in [rig/README.md](rig/README.md), each experiment's PREREG and the glossary. It is not repeated here.
+
+**A row changes status only by editing this file and giving the reason.**
+
+## Appendix: out of scope
+
+Each row is dropped by decision, and the reason is recorded. **N/A**: no counterpart in a prose-judging task. **Infra**: belongs to the experiment machinery, not to the agent under test. Either can return to the queue by editing this file with a reason.
+
+| Row | Lever | Why |
+|---|---|---|
+| Log access | Tools | **N/A.** There is no running system to read logs from. Earlier run transcripts would contaminate cases |
+| Browser / Playwright | Tools | **N/A.** Web access is blocked by Integrity, because the companies are fictional and the outcome must stay hidden |
+| Formatters | Feedback | **N/A.** Markdown formatting has no bearing on verdict quality |
+| Architecture / dependency tests | Feedback | **N/A.** There is no code structure to constrain. Checks on reasoning structure are covered by the verdict lint |
+| Screenshots | Feedback | **N/A.** No UI |
+| Issue tracker | Memory | **N/A.** A run is a single task with no backlog |
+| ADRs | Context, Memory | **Infra.** Records the experimenters' decisions. The agent has no use for them |
+| One-command dev setup | Tools | **Infra.** `python3 -m rig run-arm` |
+| Pre-commit | Gate | **Infra.** Guards the harness repo, not the agent |
+| CI | Gate | **Infra.** Runs the experiment suite on PRs that touch the harness |
+| Branch protection | Gate | **Infra.** Repo hygiene |
+| Parallel worktrees | Orchestration | **Infra.** Runs cases in parallel. Has no effect on any single verdict |
+| Headless runs in CI | Orchestration | **Infra.** How experiments are executed |
