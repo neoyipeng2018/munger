@@ -124,16 +124,46 @@ and the rendered `TASK.md` is covered by the case tree hash. **Any rig module th
 
 ## Decision-rule constants
 
-The rule's values live in two modules and nowhere else: `rig/stats.py`
+The rules' values live in two modules and nowhere else: `rig/stats.py`
 (`TARGET_LIFT`, `ASSUMED_OMEGA`, `Z_ALPHA`, `Z_BETA`, `MIN_CASES`) and
 `rig/rule.py` (n cases × runs, minimum runs per case, parallel runs, ceiling, power, α, lift floor, interval level,
-stable-read, flag, confirmation runs, Fisher α, metrics, the secondary
-metric, diagnostics). The target metric is read coverage. The
-defensible-verdict hit rate (#106) is the pre-registered **secondary**
-metric, reported with no vote: as a primary, a run-level 0/1 score under the
-power re-check's sizing (`stats.TARGET_LIFT`, `stats.ASSUMED_OMEGA`) can need several
-times the cases a set holds, so making it primary means re-deriving the
-rule's sizing, not a metric switch.
+stable-read, flag, confirmation runs, Fisher α, metrics and their
+descriptions, the secondary metric, diagnostics, and the margin rule's
+constants).
+
+**Two named rules** (#120 §5, #132). A PREREG names one; `rig init --rule`
+picks it (default `sign_flip`):
+
+- `sign_flip` (#11): power re-check (at least `stats.MIN_CASES` cases), an
+  exact one-sided sign-flip test at `ALPHA`, the `LIFT_FLOOR`, the
+  `CEILING` stop and the stable-read veto. It decides on `read_coverage`.
+  The defensible-verdict hit rate (#106) is its pre-registered **secondary**
+  metric, reported with no vote: as a primary, a run-level 0/1 score under
+  the power re-check's sizing (`stats.TARGET_LIFT`, `stats.ASSUMED_OMEGA`)
+  can need several times the cases a set holds, so making it primary means
+  re-deriving the rule's sizing, not a metric switch.
+- `margin` (#115): decides on `trap_correct`. A **Win** needs a mean lift
+  of at least `MARGIN_LIFT` (15 points), at least `MARGIN_FIXED_SHARE`
+  (half) of the baseline's missed trap-runs fixed (pooled over cases), no
+  case below its baseline, and no veto. Ceiling stop at `MARGIN_CEILING`
+  (85%) of the target metric. Guards: G1 `key_figure_errors` vetoes if a
+  case's treatment errors over its runs exceed the baseline's by
+  `G1_VETO_EXCESS` (2); G2 `defensible_verdicts` vetoes if a case's count
+  falls by `G2_VETO_DROP` (2); G3 `stable_read` is #11's flag-then-confirm,
+  unchanged; G4 `cost` is a flag only. A trap-level exact sign-flip p
+  (`MARGIN_REPORT_TEST`) is reported with no vote. No power re-check and no
+  `MIN_CASES`: 3 cases (`MARGIN_N_CASES`, the default under margin) are
+  allowed.
+
+`rule.RULE_METRICS` and `rule.RULE_GUARDS` pair each rule with its metrics
+and guards; `rig init` refuses any other pairing (exit 2). A metric whose
+scorer needs something of the answer keys (`trap_correct`: a primary trap,
+`metrics.check_key_supports`) needs `--case-set-version`, which must be the
+version of `cases/SET` at `MUNGER_CASES_REF`; `rig init` refuses (exit 1)
+if any of the first n cases (sorted, the ones `rig run-arm` runs) has a key
+that can't be scored. **Freeze, confirm and final implement `sign_flip`
+only so far** (#133 builds margin's): they refuse a `margin` PREREG
+(`experiment.require_rule`) rather than judge it under `sign_flip`.
 `rig init` (#39, `rig/experiment.py`) renders `PREREG.md` from them, and its
 `## Run line` section from `rig/runline.py` (#26), with placeholders
 (`{EXPORT}`, `{PROMPT}`, ...) for the per-run values so the text doesn't
@@ -142,9 +172,13 @@ case-set version (#23) is rendered with `rule.PENDING_MARK` (`PENDING`);
 `rig lock` (#40) refuses a `PREREG.md` whose `case_set_version` or `## Run
 line` section is still pending (only those fields: free text may say it).
 `PREREG.md` opens with a `## Parameters` YAML-subset block (experiment,
-branch, baseline, metric, direction, cases, runs_per_case,
+branch, baseline, metric, direction, rule, guards, cases, runs_per_case,
 case_set_version); later tickets read it with `experiment.parse_prereg`, not
-from the prose.
+from the prose. A block without `rule` and `guards` (001's, written before
+#132) parses as `sign_flip` with its guards; the metric must be one the rule
+decides on and the guards exactly the rule's, or parsing fails (so `rig
+lock` refuses a hand edit that pairs them otherwise). The metric's
+description in `## Target metric and direction` is `rule.METRIC_TEXT`.
 
 ## Answer keys
 
@@ -952,7 +986,9 @@ nothing.
 - **Baseline commit (PREREG).** The commit of `refs/heads/main` at lock
   time, which must be an ancestor of `origin/main` (pushed), is recorded as
   `baseline_commit`: the baseline arm's harness, whatever `main` becomes.
-- **Complete (PREREG).** `experiment.parse_prereg` must read `## Parameters`,
+- **Complete (PREREG).** `experiment.parse_prereg` must read `## Parameters`
+  (its rule, metric and guards consistent, *Decision-rule constants* above;
+  they are locked with the file's hash like everything else in it),
   whose `experiment` and `branch` must be this experiment's and `baseline`
   must be `main`, and neither
   `case_set_version` nor the `## Run line` section may still hold
@@ -1264,7 +1300,9 @@ printed. Details in `rig/figures.py`'s docstring:
   error count). API: `run_score(name, run_dir, key)`, `guard_count`,
   `check_key_supports` (a key without primary traps cannot name
   `trap_correct`), `score_figures`, `case_mean`. `rule.METRICS` names what
-  a PREREG may choose; every entry has a scorer here.
+  a PREREG may choose; every entry has a scorer here. `needs_key_check(name)`
+  says whether a metric or guard can refuse a key; `rig init` checks the
+  case set's keys only for those (#132).
 
 ## Full-read diagnostic (`rig score --full-read`)
 
@@ -1365,7 +1403,9 @@ written); 2 usage. Details in the module docstring.
   cases x runs, the valid run ending its chain, or the earlier experiment's
   run it reuses, #42); each scored with `score.score_run`.
   It holds the rig's run lock while it reads them.
-- **Refusals.** FREEZE.md already locked; another branch checked out; a
+- **Refusals.** A PREREG naming rule `margin` (#132: the power re-check and
+  this freeze are `sign_flip`'s; #133 builds margin's; `rig lock freeze`
+  refuses it too); FREEZE.md already locked; another branch checked out; a
   `run-arm` or shakedown running; a baseline slot without a valid run; a
   baseline run of the experiment unfinished or unclassified; **any baseline
   run of the experiment made with the self-test gate bypassed** (these two
@@ -1447,7 +1487,8 @@ written); 2 usage. Details in the module docstring.
 #46, `rig/confirm.py` (not a `RUNNER_FILES` module). Run in the public repo
 with the experiment branch checked out (or `--repo`), once the treatment
 arm is complete; `--timeout` and `--stall-seconds` go to every confirmation
-run. It holds the rig's run lock throughout. Exit 0 when the flags (and
+run. It holds the rig's run lock throughout. A PREREG naming rule `margin` is
+refused (#132; final reads its design here, so final refuses it too). Exit 0 when the flags (and
 confirmations) are recorded; 1 on a refusal or an incomplete confirmation
 (run it again to resume); 2 usage. Details in the module docstring.
 

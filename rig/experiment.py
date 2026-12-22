@@ -18,6 +18,17 @@
 design; ``parse_prereg`` reads it back for ``rig run-arm`` (#41) and the
 reporter (#45).
 
+``--rule`` (#132) picks the decision rule: ``sign_flip`` (#11, the default)
+or ``margin`` (#115); ``## Parameters`` names it and its guards, and the
+rule sections render that rule's constants. Each rule decides on its own
+metrics (``rule.RULE_METRICS``: ``read_coverage`` under ``sign_flip``,
+``trap_correct`` under ``margin``); ``MIN_CASES`` applies under
+``sign_flip`` only. A metric whose scorer needs something of the answer
+keys (``trap_correct``: a primary trap) needs ``--case-set-version``, and
+``rig init`` refuses a case set any of whose first n cases' keys can't be
+scored (``check_case_set``). Freeze, confirm and final implement
+``sign_flip`` only so far and refuse a ``margin`` PREREG (``require_rule``).
+
 Every rule value in PREREG.md comes from ``rig/rule.py`` or ``rig/stats.py``,
 and the run line from ``rig/runline.py`` (#26). The case-set version carries
 ``rule.PENDING_MARK`` unless ``--case-set-version`` is given (#23).
@@ -50,6 +61,9 @@ CASE_SET_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 PARAMETERS = "Parameters"
 PARAMETER_KEYS = ("experiment", "branch", "baseline", "metric", "direction", "cases",
                   "runs_per_case", "case_set_version")
+# Written by rig init since #132; a PREREG without them (001's) is
+# rule.DEFAULT_RULE with that rule's guards.
+OPTIONAL_PARAMETER_KEYS = ("rule", "guards")
 
 
 class InitError(Exception):
@@ -152,20 +166,28 @@ The same for both arms and every run; rig constants in `rig/runline.py` (#26), s
 
 
 def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
-                  case_set_version=None):
-    """The PREREG.md text. Rule values are read from the constants at call time."""
-    pending = rule.PENDING_MARK
-    stable_runs = int(math.ceil(rule.STABLE_READ * runs - 1e-9))
+                  case_set_version=None, rule_name=None):
+    """The PREREG.md text. Rule values are read from the constants at call time.
+
+    ``rule_name`` (default ``rule.DEFAULT_RULE``) picks the rule sections:
+    ``sign_flip`` (#11) or ``margin`` (#115). ``## Parameters`` names the
+    rule and its guards (``rule.RULE_GUARDS``); the metric's description is
+    ``rule.METRIC_TEXT``.
+    """
+    rule_name = rule.DEFAULT_RULE if rule_name is None else rule_name
+    if rule_name not in rule.RULES:
+        raise ValueError("unknown rule %r" % (rule_name,))
     parameters = yaml_subset.dumps({
         "experiment": name, "branch": branch, "baseline": BASELINE_BRANCH,
-        "metric": metric, "direction": direction, "cases": cases, "runs_per_case": runs,
-        "case_set_version": case_set_version or pending,
+        "metric": metric, "direction": direction, "rule": rule_name,
+        "guards": list(rule.RULE_GUARDS[rule_name]), "cases": cases, "runs_per_case": runs,
+        "case_set_version": case_set_version or rule.PENDING_MARK,
     }).rstrip("\n")
-    lift = _points(stats.TARGET_LIFT)
-    floor = _points(rule.LIFT_FLOOR)
-    diagnostics = "\n".join("- %s." % d for d in rule.DIAGNOSTICS)
+    render = _render_margin if rule_name == "margin" else _render_sign_flip
+    return render(name, branch, metric, direction, hypothesis, cases, runs, parameters)
 
-    return """\
+
+_HEADER = """\
 # PREREG: {name}
 
 Pre-registration for experiment `{name}`, written by `rig init` before any baseline run. Rule values and the run line are rendered from the rig's constants (`rig/rule.py`, `rig/stats.py`, `rig/runline.py`), never typed by hand. Fields still pending are marked as such and name the ticket that fills them in; everything is fixed once this file is locked (`rig lock`, #40) and pushed.
@@ -188,8 +210,61 @@ The design below in machine-readable form (YAML subset, read by `rig.experiment.
 
 ## Target metric and direction
 
-- Metric: `{metric}` (read coverage: reports read ÷ total reports in a run; a case's score is the mean over its runs; computed from the transcript)
+- Metric: `{metric}` ({metric_text})
 - Direction: {direction} (the treatment is expected to raise it)
+"""
+
+_DESIGN_TAIL = """\
+- Case-set version: `case_set_version` in ## {parameters_title} above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
+
+## Run line
+
+{run_line}
+"""
+
+# #11's stable-read regression veto (G3 under margin), the same under both rules.
+_STABLE_READ = """\
+- Stable-read: a report read in ≥ {stable} of baseline runs ({stable_runs} of {runs} at {runs} runs per case).
+- Regression flag: the treatment reads a stable-read report in ≤ {flag} of {runs} runs.
+- Confirmation: each flagged report gets {confirm} more runs per side and a one-sided Fisher exact test, α = {fisher}. The confirmation test uses only the {confirm} new runs per side (reads vs skips of the flagged report, one-sided: treatment reads less).
+"""
+
+_RUN_HANDLING = """\
+## Run-handling rules
+
+- The baseline always completes before any treatment run.
+- Within an arm, run k of every case finishes before run k+1 starts.
+- Regression confirmation runs alternate arms.
+- The rig executes up to {parallel} runs in parallel, keeping the order above.
+- Runs judged unclean or infra-failed are discarded and re-run automatically; each discard is logged with its reason and the replacing run's ID.
+- Runs that hit max-turns, runs with no verdict and runs where the addition itself failed are scored as they stand.
+- Baseline runs are reused only when the harness hash, runner version, per-case tree hash, model, effort and Claude Code version all match, and both arms share one case-set version.
+- No extension runs. A promising null comes back as a new experiment with a larger n fixed in advance.
+"""
+
+
+def _shared(name, branch, metric, direction, hypothesis, runs, parameters):
+    """The parts both rules render the same: (header, design tail, stable-read, run handling)."""
+    values = dict(
+        name=name, branch=branch, baseline=BASELINE_BRANCH, parameters_title=PARAMETERS,
+        parameters=parameters, hypothesis=hypothesis.strip(), metric=metric,
+        metric_text=rule.METRIC_TEXT[metric], direction=direction, runs=runs,
+        run_line=render_run_line(), stable=_pct(rule.STABLE_READ),
+        stable_runs=int(math.ceil(rule.STABLE_READ * runs - 1e-9)), flag=rule.FLAG_MAX_READS,
+        confirm=rule.CONFIRM_RUNS, fisher="%g" % rule.FISHER_ALPHA,
+        parallel=rule.MAX_PARALLEL_RUNS)
+    return tuple(t.format(**values) for t in (_HEADER, _DESIGN_TAIL, _STABLE_READ,
+                                               _RUN_HANDLING))
+
+
+def _render_sign_flip(name, branch, metric, direction, hypothesis, cases, runs, parameters):
+    header, design_tail, stable, handling = _shared(name, branch, metric, direction,
+                                                    hypothesis, runs, parameters)
+    lift = _points(stats.TARGET_LIFT)
+    floor = _points(rule.LIFT_FLOOR)
+    diagnostics = "\n".join("- %s." % d for d in rule.DIAGNOSTICS)
+
+    return header + """\
 - Lift floor: {floor} points. A significant lift below {floor} points is **Not shown**.
 
 ## Secondary metric
@@ -206,24 +281,25 @@ Reported for both arms; none has a vote in the outcome.
 ## Design
 
 - n: {cases} cases × {runs} runs per case per arm (baseline on `{baseline}`, treatment on `{branch}`), paired by case. n may grow only at the power re-check, before any treatment run, and is then frozen in FREEZE.md.
-- Case-set version: `case_set_version` in ## {parameters_title} above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
-
-## Run line
-
-{run_line}
-
+""".format(
+        floor=floor, secondary=rule.SECONDARY_METRIC, secondary_text=rule.SECONDARY_METRIC_TEXT,
+        diagnostics=diagnostics, cases=cases, runs=runs, baseline=BASELINE_BRANCH,
+        branch=branch,
+    ) + design_tail + """
 ## Rule parameters
 
-Fixed in the rig by #11; the same for every experiment.
+Rule `sign_flip`, fixed in the rig by #11; the same for every experiment that names it.
 
 - Order of outcomes: {outcomes}.
 - Ceiling: if the baseline's mean read coverage is above {ceiling}, stop with **Stopped at ceiling**; the cases go back for redesign before any treatment run.
 - Power: n is sized for power {power} to detect a {lift}-point lift. The {lift}-point lift only sizes the sample.
 - Test: average the runs within each case, take the per-case paired differences (treatment − baseline), and run an exact one-sided sign-flip permutation test over all 2^n flips, α = {alpha}. No peeking and no early stopping.
 - Win: p < {alpha} and an observed mean lift ≥ {floor} points, and no confirmed regression. A Win merges to `{baseline}`.
-- Stable-read: a report read in ≥ {stable} of baseline runs ({stable_runs} of {runs} at {runs} runs per case).
-- Regression flag: the treatment reads a stable-read report in ≤ {flag} of {runs} runs.
-- Confirmation: each flagged report gets {confirm} more runs per side and a one-sided Fisher exact test, α = {fisher}. The confirmation test uses only the {confirm} new runs per side (reads vs skips of the flagged report, one-sided: treatment reads less).
+""".format(
+        outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES), ceiling=_pct(rule.CEILING),
+        power="%g" % rule.POWER, lift=lift, alpha="%g" % rule.ALPHA, floor=floor,
+        baseline=BASELINE_BRANCH,
+    ) + stable + """\
 - Regression: a confirmed flag. It vetoes the merge even if mean coverage rose.
 - Not shown: p ≥ {alpha}, or a lift under {floor} points, with no confirmed regression. Don't merge; record the estimate and its interval.
 
@@ -239,30 +315,67 @@ with one-sided z_α = {z_alpha}, z_β = {z_beta} (power {power}), δ = {delta} (
 
 The mean lift is reported with a {level} two-sided sign-flip interval by test inversion: a shift is inside the interval when neither one-sided sign-flip test rejects it at α = {alpha}. It uses the same exact test as the decision, so the two can't contradict each other.
 
-## Run-handling rules
-
-- The baseline always completes before any treatment run.
-- Within an arm, run k of every case finishes before run k+1 starts.
-- Regression confirmation runs alternate arms.
-- The rig executes up to {parallel} runs in parallel, keeping the order above.
-- Runs judged unclean or infra-failed are discarded and re-run automatically; each discard is logged with its reason and the replacing run's ID.
-- Runs that hit max-turns, runs with no verdict and runs where the addition itself failed are scored as they stand.
-- Baseline runs are reused only when the harness hash, runner version, per-case tree hash, model, effort and Claude Code version all match, and both arms share one case-set version.
-- No extension runs. A promising null comes back as a new experiment with a larger n fixed in advance.
 """.format(
-        name=name, branch=branch, baseline=BASELINE_BRANCH, run_line=render_run_line(),
-        parameters_title=PARAMETERS, parameters=parameters,
-        hypothesis=hypothesis.strip(), metric=metric, direction=direction,
-        floor=floor, diagnostics=diagnostics, cases=cases, runs=runs,
-        secondary=rule.SECONDARY_METRIC, secondary_text=rule.SECONDARY_METRIC_TEXT,
-        outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES),
-        ceiling=_pct(rule.CEILING), power="%g" % rule.POWER, lift=lift,
-        alpha="%g" % rule.ALPHA, stable=_pct(rule.STABLE_READ), stable_runs=stable_runs,
-        flag=rule.FLAG_MAX_READS, confirm=rule.CONFIRM_RUNS, fisher="%g" % rule.FISHER_ALPHA,
+        alpha="%g" % rule.ALPHA, floor=floor, power="%g" % rule.POWER, lift=lift,
         z_alpha="%.3f" % stats.Z_ALPHA, z_beta="%.3f" % stats.Z_BETA,
-        delta="%.2f" % stats.TARGET_LIFT, omega="%.2f" % stats.ASSUMED_OMEGA,
-        min_cases=stats.MIN_CASES, parallel=rule.MAX_PARALLEL_RUNS, level=_pct(rule.INTERVAL_LEVEL),
-    )
+        delta="%.2f" % stats.TARGET_LIFT, omega="%.2f" % stats.ASSUMED_OMEGA, runs=runs,
+        min_cases=stats.MIN_CASES, level=_pct(rule.INTERVAL_LEVEL),
+    ) + handling
+
+
+def _render_margin(name, branch, metric, direction, hypothesis, cases, runs, parameters):
+    header, design_tail, stable, handling = _shared(name, branch, metric, direction,
+                                                    hypothesis, runs, parameters)
+    lift = _points(rule.MARGIN_LIFT)
+    share = _pct(rule.MARGIN_FIXED_SHARE)
+    diagnostics = "\n".join("- %s." % d for d in rule.MARGIN_DIAGNOSTICS + rule.DIAGNOSTICS)
+    g1, g2, g3, g4 = rule.RULE_GUARDS["margin"]
+
+    return header + """\
+- Margin: a Win needs a mean lift of at least {lift} points and the other conditions under ## Rule parameters. No significance test has a vote.
+
+## Guards
+
+Counts are per case, summed over its {runs} runs per arm.
+
+- G1 `{g1}`: non-trap key-figure errors: the key figures in the case's answer key that no trap targets (stale traps' figures included) and that are not right in the run's first `yaml key_figures` block. Blank, missing or unparsable is an error, and so is `n/a` for a figure the key gives a value for; a run with no block has every such figure wrong. Veto if in any case the treatment's errors exceed the baseline's by ≥ {g1_excess}.
+- G2 `{g2}`: defensible verdicts: runs whose verdict is in the case's defensible set (a missing or invalid verdict is not). Veto if in any case the treatment's count is below the baseline's by ≥ {g2_drop}.
+- G3 `{g3}`: #11's stable-read rule, unchanged (## Rule parameters).
+- G4 `{g4}`: cost, tokens and turns per run per arm. Flagged only, no veto.
+
+## Pre-registered diagnostics
+
+Reported for both arms; none has a vote in the outcome.
+
+{diagnostics}
+
+## Design
+
+- n: {cases} cases × {runs} runs per case per arm (baseline on `{baseline}`, treatment on `{branch}`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
+""".format(
+        lift=lift, runs=runs, g1=g1, g2=g2, g3=g3, g4=g4, g1_excess=rule.G1_VETO_EXCESS,
+        g2_drop=rule.G2_VETO_DROP, diagnostics=diagnostics, cases=cases,
+        baseline=BASELINE_BRANCH, branch=branch,
+    ) + design_tail + """
+## Rule parameters
+
+Rule `margin`, fixed in the rig by #115; the same for every experiment that names it.
+
+- Order of outcomes: {outcomes}.
+- Ceiling: if the baseline's mean `{metric}` is above {ceiling}, a {lift}-point lift is out of reach: stop with **Stopped at ceiling** before any treatment run.
+- No power re-check and no significance test with a vote.
+- Missed trap-run: a primary trap that is not correct in one run, counted over every case's runs in an arm.
+- Win: all of (1) a mean lift of at least {lift} points (the mean over cases of treatment − baseline case scores); (2) the treatment fixes at least {share} of the baseline's missed trap-runs (baseline missed trap-runs − treatment missed trap-runs ≥ {share} of the baseline's); (3) no case's treatment score is lower than its baseline score; (4) no veto. A Win merges to `{baseline}`.
+- Vetoes: G1 and G2 veto directly at the thresholds under ## Guards, with no confirmation runs; G3 vetoes on a confirmed flag (below); G4 never vetoes.
+""".format(
+        outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES), metric=metric,
+        ceiling=_pct(rule.MARGIN_CEILING), lift=lift, share=share, baseline=BASELINE_BRANCH,
+    ) + stable + """\
+- Regression: any veto. It vetoes the merge even if the target metric rose; RESULT.md names the guards that fired.
+- Not shown: anything else, with no veto. Don't merge; there are no extension runs.
+- Reported with no vote: {report_test}.
+
+""".format(report_test=rule.MARGIN_REPORT_TEST) + handling
 
 
 _PARAMETERS_BLOCK = re.compile(
@@ -272,27 +385,57 @@ _PARAMETERS_BLOCK = re.compile(
 def parse_prereg(text):
     """The ``## Parameters`` block of a PREREG.md, as a dict.
 
-    Keys are ``PARAMETER_KEYS``; ``cases`` and ``runs_per_case`` are ints and a
-    pending ``case_set_version`` is None. The block precedes the hypothesis,
-    so free text can't imitate it. Raises ValueError if it is missing or
-    malformed.
+    Keys are ``PARAMETER_KEYS`` plus ``rule`` and ``guards``; ``cases`` and
+    ``runs_per_case`` are ints and a pending ``case_set_version`` is None.
+    ``rule`` and ``guards`` (``OPTIONAL_PARAMETER_KEYS``) may be absent, as
+    in PREREGs written before #132 (001's): then ``rule`` is
+    ``rule.DEFAULT_RULE`` (``sign_flip``) and ``guards`` that rule's. The
+    metric must be one the rule decides on (``rule.RULE_METRICS``) and the
+    guards exactly the rule's (``rule.RULE_GUARDS``), so a hand edit can't
+    pair them otherwise. The block precedes the hypothesis, so free text
+    can't imitate it. Raises ValueError if it is missing or malformed.
     """
     m = _PARAMETERS_BLOCK.search(text)
     if not m:
         raise ValueError("PREREG.md has no ## %s block" % PARAMETERS)
     data = yaml_subset.loads(m.group(1), source="PREREG.md ## %s" % PARAMETERS)
-    if not isinstance(data, dict) or tuple(sorted(data)) != tuple(sorted(PARAMETER_KEYS)):
-        raise ValueError("PREREG.md ## %s must hold exactly: %s"
-                         % (PARAMETERS, ", ".join(PARAMETER_KEYS)))
+    if (not isinstance(data, dict) or not set(PARAMETER_KEYS) <= set(data)
+            or not set(data) <= set(PARAMETER_KEYS + OPTIONAL_PARAMETER_KEYS)):
+        raise ValueError("PREREG.md ## %s must hold exactly: %s (and optionally %s)"
+                         % (PARAMETERS, ", ".join(PARAMETER_KEYS),
+                            ", ".join(OPTIONAL_PARAMETER_KEYS)))
     for key in ("cases", "runs_per_case"):
         if not isinstance(data[key], int) or isinstance(data[key], bool) or data[key] < 1:
             raise ValueError("PREREG.md %s must be a positive integer" % key)
-    for key in PARAMETER_KEYS:
-        if key not in ("cases", "runs_per_case") and not isinstance(data[key], str):
+    for key in PARAMETER_KEYS + ("rule",):
+        if key in data and key not in ("cases", "runs_per_case") and not isinstance(data[key], str):
             raise ValueError("PREREG.md %s must be a string" % key)
+    name = data.setdefault("rule", rule.DEFAULT_RULE)
+    if name not in rule.RULES:
+        raise ValueError("PREREG.md rule %r is not one of: %s" % (name, ", ".join(rule.RULES)))
+    if data["metric"] not in rule.RULE_METRICS[name]:
+        raise ValueError("PREREG.md metric %r is not decided by rule %s (it decides on: %s)"
+                         % (data["metric"], name, ", ".join(rule.RULE_METRICS[name])))
+    guards = data.setdefault("guards", list(rule.RULE_GUARDS[name]))
+    if guards != list(rule.RULE_GUARDS[name]):
+        raise ValueError("PREREG.md guards must be rule %s's: %s"
+                         % (name, ", ".join(rule.RULE_GUARDS[name])))
     if data["case_set_version"] == rule.PENDING_MARK:
         data["case_set_version"] = None
     return data
+
+
+def require_rule(prereg, rule_name, stage):
+    """Raise ValueError unless parsed ``prereg`` names ``rule_name``.
+
+    For the stages that implement only #11's rule so far (freeze, confirm,
+    final): a ``margin`` PREREG is refused there rather than judged under
+    ``sign_flip`` (#133 builds margin's stages).
+    """
+    if prereg["rule"] != rule_name:
+        raise ValueError("%s applies rule %s only; PREREG.md of %s names rule %s, which %s does "
+                         "not implement yet" % (stage, rule_name, prereg["experiment"],
+                                                prereg["rule"], stage))
 
 
 FREEZE = "FREEZE.md"
@@ -416,10 +559,73 @@ def dump_freeze_parameters(params):
 
 # -- init ------------------------------------------------------------------------
 
+def design_problem(metric, rule_name, cases):
+    """Why ``metric``/``rule_name``/``cases`` can't be pre-registered together, or None."""
+    if rule_name not in rule.RULES:
+        return "rule must be one of %s, not %r" % (", ".join(rule.RULES), rule_name)
+    if metric not in rule.RULE_METRICS[rule_name]:
+        others = [r for r in rule.RULES if metric in rule.RULE_METRICS[r]]
+        return ("metric %s is not decided by rule %s (it decides on %s)%s"
+                % (metric, rule_name, ", ".join(rule.RULE_METRICS[rule_name]),
+                   "; pass --rule %s" % others[0] if others else ""))
+    # MIN_CASES is the power re-check's floor; margin has no re-check (#115).
+    if rule_name == "sign_flip" and cases is not None and cases < stats.MIN_CASES:
+        return "--cases must be at least %d under rule sign_flip" % stats.MIN_CASES
+    return None
+
+
+def check_case_set(metric, rule_name, cases, case_set_version, env=None):
+    """Refuse (InitError) a case set whose answer keys can't be scored on the
+    metric or the rule's guards (``metrics.check_key_supports``): e.g. a key
+    with no primary trap under ``trap_correct``.
+
+    A no-op when neither the metric nor any guard with a scorer can refuse a
+    key (``read_coverage``). Otherwise the case set must be known, so
+    ``case_set_version`` is required and must be the version of ``cases/SET``
+    at ``MUNGER_CASES_REF``; the cases checked are the first ``cases`` IDs in
+    sorted order, the ones ``rig run-arm`` runs.
+    """
+    from rig import caseset, keys, metrics
+    names = [n for n in (metric,) + rule.RULE_GUARDS[rule_name]
+             if n in metrics.METRICS or n in metrics.GUARDS]
+    if not any(metrics.needs_key_check(n) for n in names):
+        return
+    if case_set_version is None:
+        raise InitError("metric %s needs every case's answer key to support it, so the case set "
+                        "must be known now: pass --case-set-version (rig set-version)" % metric)
+    try:
+        ref = caseset.resolve_ref(env)
+        version = caseset.set_version(env, commit=ref)
+        ids = caseset.set_ids(env, commit=ref)
+    except caseset.CaseError as exc:
+        raise InitError(str(exc))
+    if version != case_set_version:
+        raise InitError("the case set at %s=%s has version %s, not --case-set-version %s"
+                        % (paths.CASES_REF, paths.cases_ref(env), version, case_set_version))
+    if len(ids) < cases:
+        raise InitError("cases/SET at %s lists %d cases; the design needs %d"
+                        % (ref, len(ids), cases))
+    problems = []
+    for case_id in sorted(ids)[:cases]:
+        try:
+            key = keys.load_key(case_id, env)
+        except keys.AnswerKeyError as exc:
+            problems.append(str(exc))
+            continue
+        problems.extend(p for p in (metrics.check_key_supports(n, key) for n in names) if p)
+    if problems:
+        raise InitError("the case set can't be scored on %s: %s" % (metric, "; ".join(problems)))
+
+
 def init(branch, slug, metric, direction, hypothesis, cases=None, runs=None,
-         case_set_version=None, cwd=".", env=None):
+         case_set_version=None, cwd=".", env=None, rule_name=None):
     """Create the experiment; returns a summary dict. Raises InitError."""
-    cases = rule.N_CASES if cases is None else cases
+    rule_name = rule.DEFAULT_RULE if rule_name is None else rule_name
+    problem = design_problem(metric, rule_name, cases)
+    if problem:
+        raise InitError(problem)
+    if cases is None:
+        cases = rule.MARGIN_N_CASES if rule_name == "margin" else rule.N_CASES
     runs = rule.RUNS_PER_CASE if runs is None else runs
     root = repo_root(cwd)
 
@@ -438,12 +644,13 @@ def init(branch, slug, metric, direction, hypothesis, cases=None, runs=None,
     on = current_branch(root)
     if on != branch:
         raise InitError("check out %s first (the repo is on %s)" % (branch, on or "a detached HEAD"))
+    check_case_set(metric, rule_name, cases, case_set_version, env)
 
     exps = paths.public_experiments_dir(root)
     folder = exps / name
     private = paths.private_experiment_dir(name, env)
     text = render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
-                         case_set_version)
+                         case_set_version, rule_name=rule_name)
     rel = "%s/%s/%s" % (paths.EXPERIMENTS, name, PREREG)
 
     # The private root is shared by every branch and worktree: the twin
@@ -523,8 +730,12 @@ def configure(parser):
                         help="expected direction of the effect")
     parser.add_argument("--hypothesis", required=True, type=_hypothesis,
                         help="the hypothesis, as stated in the experiment's ticket")
-    parser.add_argument("--cases", type=_positive(stats.MIN_CASES, "--cases"),
-                        default=None, help="cases (default %d)" % rule.N_CASES)
+    parser.add_argument("--rule", choices=rule.RULES, default=rule.DEFAULT_RULE,
+                        help="decision rule (default %s; %s decides on %s)"
+                        % (rule.DEFAULT_RULE, "margin", ", ".join(rule.RULE_METRICS["margin"])))
+    parser.add_argument("--cases", type=_positive(1, "--cases"), default=None,
+                        help="cases (default %d; %d under margin; at least %d under sign_flip)"
+                        % (rule.N_CASES, rule.MARGIN_N_CASES, stats.MIN_CASES))
     parser.add_argument("--runs", type=_positive(rule.MIN_RUNS_PER_CASE, "--runs"), default=None,
                         help="runs per case per arm (default %d)" % rule.RUNS_PER_CASE)
     parser.add_argument("--case-set-version", default=None, type=_case_set_version,
@@ -532,9 +743,15 @@ def configure(parser):
 
 
 def run(args):
+    # A metric/rule pairing or n the rule doesn't allow is a usage error (exit 2).
+    problem = design_problem(args.metric, args.rule, args.cases)
+    if problem:
+        print("rig init: %s" % problem, file=sys.stderr)
+        return 2
     try:
         out = init(args.branch, args.slug, args.metric, args.direction, args.hypothesis,
-                   cases=args.cases, runs=args.runs, case_set_version=args.case_set_version)
+                   cases=args.cases, runs=args.runs, case_set_version=args.case_set_version,
+                   rule_name=args.rule)
     except InitError as e:
         print("rig init: %s" % e, file=sys.stderr)
         return 1

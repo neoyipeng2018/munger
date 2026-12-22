@@ -168,6 +168,8 @@ def compute(name, repo, env=None):
     try:
         prereg = experiment.parse_prereg(
             lock.read_locked(name, "prereg", repo, env).decode("utf-8"))
+        # The power re-check and stable-read freeze are #11's (#133 builds margin's).
+        experiment.require_rule(prereg, "sign_flip", "experiment_report.py freeze")
     except (lock.LockError, ValueError) as exc:
         raise FreezeError("PREREG.md of %s: %s" % (name, exc))
     prereg_entry = entries["prereg"]
@@ -588,6 +590,7 @@ def check_lockable(name, text, repo, freeze_commit, env=None):
     try:
         prereg = experiment.parse_prereg(
             lock.read_locked(name, "prereg", repo, env).decode("utf-8"))
+        experiment.require_rule(prereg, "sign_flip", "rig lock freeze")
         prereg_sha = lock.read_ledger(env)["experiments"][name]["prereg"]["sha256"]
     except (lock.LockError, KeyError, ValueError, UnicodeDecodeError) as exc:
         raise FreezeError("cannot read the locked PREREG.md: %s" % exc)

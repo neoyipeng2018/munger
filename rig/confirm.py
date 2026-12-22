@@ -123,6 +123,8 @@ def _design(name, repo, env):
                                          .decode("utf-8"))
         freeze = experiment.parse_freeze(lock.read_locked(name, "freeze", repo, env)
                                          .decode("utf-8"))
+        # Confirm and final (which reads the design here) implement #11's rule only.
+        experiment.require_rule(prereg, "sign_flip", "experiment_report.py confirm/final")
     except (lock.LockError, ValueError, UnicodeDecodeError) as exc:
         raise ConfirmError(str(exc))
     if not entries["prereg"].get("baseline_commit"):
