@@ -16,7 +16,9 @@ cases the fake can't produce: a sensor-only read, a subagent's read.
 
 import contextlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import support
 from test_final import FinalWorld
@@ -278,6 +280,239 @@ class HookChosenNames(CostActivityWorld):
                           {"mechanism": "hook", "event": "other"}])
         # Private keeps the real name.
         self.assertIn(["hook", chosen], private["cost_activity"]["treatment_mechanism"])
+
+
+# -- named hooks: the treatment's hook told apart from main's kept one (#149) ---------------
+
+GROUNDING = "grounding"
+
+
+def named_line(hook, items=(), action="block"):
+    """An addition-log entry whose raw line names its ``hook`` (None: no ``hook``
+    key, as read-before-stop writes). The record never keeps ``hook``
+    (telemetry drops it); :meth:`NamedHooks.set_run` writes it to the raw log."""
+    entry = dict(logged(list(items)), action=action)
+    entry["hook"] = hook
+    return entry
+
+
+class NamedHooks(CostActivityWorld):
+    """003's shape: main keeps read-before-stop (unnamed Stop lines), the
+    treatment adds the grounding hook (``"hook": "grounding"`` lines). Each
+    edited run's ``addition-log.jsonl`` is written beside its record."""
+
+    @contextlib.contextmanager
+    def written(self, path, text):
+        before = path.read_bytes() if path.exists() else None
+        path.write_text(text, encoding="utf-8")
+        try:
+            yield
+        finally:
+            if before is None:
+                path.unlink()
+            else:
+                path.write_bytes(before)
+
+    def set_run(self, stack, arm, case, k, entries, log=True):
+        """The run's activity is ``entries`` (without ``hook``); with ``log``,
+        its raw addition log holds one line per addition-log entry."""
+        rid = self.main_run(arm, case, k)
+        stack.enter_context(self.edited_record(rid, set_activity(
+            *[{x: v for x, v in e.items() if x != "hook"} for e in entries])))
+        if log:
+            lines = []
+            for e in entries:
+                if e["source"] == "addition_log":
+                    line = {"event": e["event"], "action": e["action"], "items": e["items"]}
+                    if e.get("hook") is not None:
+                        line["hook"] = e["hook"]
+                    lines.append(json.dumps(line) + "\n")
+            stack.enter_context(self.written(
+                paths.run_addition_log_file(paths.run_dir(rid, self.env)), "".join(lines)))
+        return rid
+
+    def treatment_003(self, stack):
+        for c in ("C01", "C02"):
+            for k in (1, 2):
+                self.set_run(stack, "treatment", c, k, [
+                    stop(1), named_line(None), stop(2), named_line(GROUNDING, ["revenue: x"])])
+
+    def baseline_main(self, stack):
+        # Main's kept read-before-stop fires in the baseline too.
+        for c in ("C04", "C05"):
+            self.set_run(stack, "baseline", c, 1, [stop(1), named_line(None, [FILES[0]])])
+
+    def test_mains_kept_hook_in_both_arms_beside_a_named_treatment_hook_passes(self):
+        self.through_confirm()
+        with contextlib.ExitStack() as stack:
+            self.treatment_003(stack)
+            self.baseline_main(stack)
+            self.ok_final()
+            ca = self.public()["cost_activity"]
+            text = self.result_md()
+            private = self.final_results()
+        self.assert_public_keys_allowed(ca)
+        self.assertEqual(ca["baseline_check"], {
+            "checked": True,
+            "treatment_mechanism": [{"mechanism": "hook", "event": "Stop", "hook": GROUNDING}],
+            "shared_unnamed": [{"mechanism": "hook", "event": "Stop"}],
+            "baseline_firings": 0, "runs_checked": {"baseline": 12, "treatment": 12}})
+        self.assertIn("Baseline check: the treatment's mechanism (hook Stop (hook grounding)) "
+                      "fired 0 times in the baseline's 12 scored runs.", text)
+        self.assertIn("Not counted as the treatment's: unnamed hook Stop firings, in either "
+                      "arm.", text)
+        self.assertEqual(private["cost_activity"]["treatment_mechanism"],
+                         [["hook", "Stop", GROUNDING]])
+        self.assertEqual(private["cost_activity"]["shared_unnamed"], [["hook", "Stop"]])
+        # The activity counts are as before: the hook name is only in the check.
+        self.assertEqual(ca["activity"]["baseline"]["firings"], [
+            {"mechanism": "hook", "event": "Stop", "action": "block",
+             "source": "addition_log", "count": 2},
+            {"mechanism": "hook", "event": "Stop", "action": "block", "source": "stream",
+             "count": 2}])
+
+    def test_a_baseline_that_fires_the_named_treatment_hook_refuses(self):
+        self.through_confirm()
+        cases = (
+            ("its line", [stop(1), named_line(None), stop(2), named_line(GROUNDING)], True,
+             "hook Stop (hook grounding)"),
+            # The record shows a log line, but the raw log is gone: the name is
+            # unknown, and the treatment names its hook of that kind.
+            ("an unreadable name", [stop(1), named_line(None)], False,
+             "hook name could not be read"),
+        )
+        for name, entries, log, needle in cases:
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                self.treatment_003(stack)
+                self.baseline_main(stack)
+                bad = self.set_run(stack, "baseline", "C05", 2, entries, log=log)
+                self.refused_final("baseline arm fired the treatment's mechanism", needle, bad)
+                for rel in (RESULT, RESULTS_PUBLIC):
+                    self.assertFalse((self.repo / rel).exists(), rel)
+
+    def test_a_named_hook_alone_keeps_the_unnamed_stream_firing_in_the_mechanism(self):
+        # The treatment's addition logs show no unnamed line, so nothing says
+        # its Stop firings include a hook main carries: a baseline Stop hook
+        # still refuses, as before.
+        self.through_confirm()
+        with contextlib.ExitStack() as stack:
+            for c in ("C01", "C02"):
+                self.set_run(stack, "treatment", c, 1, [stop(1), named_line(GROUNDING)])
+            bad = self.set_run(stack, "baseline", "C04", 1, [stop(1), named_line(None)])
+            self.refused_final("baseline arm fired the treatment's mechanism", "hook Stop", bad)
+
+    def test_001s_shape_with_raw_logs_is_unchanged(self):
+        # Baseline without hooks; the treatment's read-before-stop logs
+        # unnamed lines (now read from the raw log too). Same output, same
+        # refusal as before #149.
+        self.through_confirm()
+        treatment = [stop(1), named_line(None, [doc(FILES[2])])]
+        with contextlib.ExitStack() as stack:
+            for c in ("C01", "C02"):
+                self.set_run(stack, "treatment", c, 1, treatment)
+            self.ok_final()
+            ca = self.public()["cost_activity"]
+            text = self.result_md()
+        self.assertEqual(ca["baseline_check"], {
+            "checked": True, "treatment_mechanism": [{"mechanism": "hook", "event": "Stop"}],
+            "baseline_firings": 0, "runs_checked": {"baseline": 12, "treatment": 12}})
+        self.assertIn("Baseline check: the treatment's mechanism (hook Stop) fired 0 times in "
+                      "the baseline's 12 scored runs.", text)
+        self.assertNotIn("Not counted as the treatment's", text)
+        for name, entries in (("a stream hook", [stop(1)]),
+                              ("an unnamed line", [named_line(None)])):
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                for c in ("C01", "C02"):
+                    self.set_run(stack, "treatment", c, 1, treatment)
+                bad = self.set_run(stack, "baseline", "C05", 2, entries)
+                self.refused_final("baseline arm fired the treatment's mechanism (hook Stop) 1 "
+                                   "time", bad)
+
+    def test_a_hook_name_that_is_not_an_identifier_is_not_published(self):
+        self.through_confirm()
+        chosen = "the auditor resigned"
+        with contextlib.ExitStack() as stack:
+            self.set_run(stack, "treatment", "C01", 1,
+                         [stop(1), named_line(None), named_line(chosen)])
+            self.ok_final()
+            ca = self.public()["cost_activity"]
+            public_text = self.result_md() + (self.repo / RESULTS_PUBLIC).read_text(
+                encoding="utf-8")
+            private = self.final_results()
+        self.assertNotIn("auditor", public_text)
+        self.assertEqual(ca["baseline_check"]["treatment_mechanism"],
+                         [{"mechanism": "hook", "event": "Stop", "hook": "other"}])
+        self.assertIn(["hook", "Stop", chosen], private["cost_activity"]["treatment_mechanism"])
+
+
+class CheckBaseline(unittest.TestCase):
+    """``check_baseline`` and ``with_hook_names`` in process."""
+
+    def test_review_fixes_other_named_hooks_and_unlogged_stream_firings(self):
+        def run(*entries):
+            return [dict(e) for e in entries]
+        kept, grounding = named_line(None), named_line(GROUNDING)
+        other = named_line(GROUNDING + "_v2")
+        sig = ("hook", "Stop")
+        treat = [("t1", run(stop(1), kept, stop(2), grounding))]
+        # Another named hook of the treatment's kind is neither main's nor the addition.
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(other))])[1],
+                         [("b1", ("hook", "Stop", GROUNDING + "_v2"))])
+        # A shared kind's stream firings beyond its unnamed log lines: a hook fired
+        # without logging, which may be the treatment's.
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(stop(1), stop(2), kept))])[1],
+                         [("b1", sig)])
+        # One stream firing per unnamed log line (003's real shape) passes.
+        self.assertEqual(costactivity.check_baseline(
+            treat, [("b1", run(stop(1), kept, stop(2), kept))])[1], [])
+
+    def test_the_rule(self):
+        def run(*entries):
+            return [dict(e) for e in entries]
+        kept, grounding = named_line(None), named_line(GROUNDING)
+        unknown = {x: v for x, v in kept.items() if x != "hook"}
+        sig, named = ("hook", "Stop"), ("hook", "Stop", GROUNDING)
+        # 003: the shared unnamed kind is set aside; only the named hook is checked.
+        treat = [("t1", run(stop(1), kept, stop(2), grounding))]
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(stop(1), kept))]),
+                         ([named], [], [sig]))
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(grounding))])[1],
+                         [("b1", named)])
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(unknown))])[1],
+                         [("b1", sig)])
+        # 001: no named line, so today's signatures.
+        treat = [("t1", run(stop(1), kept))]
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(stop(1), unknown))]),
+                         ([sig], [("b1", sig), ("b1", sig)], []))
+        # Unknown names in the treatment are no evidence of a shared hook.
+        treat = [("t1", run(stop(1), unknown, grounding))]
+        self.assertEqual(costactivity.check_baseline(treat, [("b1", run(stop(1)))]),
+                         ([sig, named], [("b1", sig)], []))
+
+    def test_names_come_from_the_raw_log_by_position(self):
+        act = [stop(1), logged([]), subagent_call(2), logged([])]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "addition-log.jsonl"
+            self.assertEqual(costactivity.with_hook_names(act, log), act)  # missing: unknown
+            log.write_text('{"event": "Stop"}\n\n{"event": "Stop", "hook": "grounding"}\n',
+                           encoding="utf-8")
+            out = costactivity.with_hook_names(act, log)
+            self.assertEqual([e.get("hook", "-") for e in out], ["-", None, "-", GROUNDING])
+            self.assertNotIn("hook", act[1])
+            # A line cut by a kill is no entry either (telemetry's own reader).
+            log.write_text('{"event": "Stop"}\n{"event": "Sto\n{"event": "Stop", "hook": 7}\n',
+                           encoding="utf-8")
+            self.assertEqual([e.get("hook", "-") for e in costactivity.with_hook_names(act, log)],
+                             ["-", None, "-", "7"])
+            # A log that doesn't match the record leaves the names unknown.
+            for text in ('{"event": "Stop"}\n',
+                         '{"event": "Stop"}\n{"event": "PreToolUse", "hook": "g"}\n'):
+                log.write_text(text, encoding="utf-8")
+                self.assertEqual(costactivity.with_hook_names(act, log), act)
+                # Only the raw log names a hook, never the record itself.
+                self.assertEqual(costactivity.with_hook_names(
+                    [stop(1), dict(logged([]), hook="x"), logged([])], log),
+                    [stop(1), logged([]), logged([])])
 
 
 # -- in process: named_reports on hand-written transcripts -----------------------------------

@@ -1789,6 +1789,22 @@ which addition a branch carries.
   writes nothing**: the arms were not what was pre-registered. A treatment
   with no hook or addition-log entry has nothing to check, and the section
   says so.
+- **Named hooks** (#149). An addition-log line whose raw line carries
+  `hook` (003's grounding hook: `"hook": "grounding"`) has the signature
+  `(mechanism, event, hook)`; the name is read back from the run's
+  `addition-log.jsonl` (telemetry drops it), matched to the activity's
+  addition-log entries by position, or unknown if the file doesn't match.
+  When the treatment's logs show a kind (`(mechanism, event)`) both named
+  and unnamed (read-before-stop, kept on main since 001, writes no `hook`),
+  the unnamed signature of that kind (stream firings included) is taken as a
+  hook both harnesses carry and left out of the mechanism (published as
+  `shared_unnamed`); the named one stays in. So main's kept hook firing in
+  the baseline passes, while a baseline line naming the treatment's hook,
+  or a baseline addition-log line of that kind whose name can't be read,
+  refuses. A treatment logging only unnamed lines (001) or only named ones
+  keeps the `(mechanism, event)` check unchanged. Limits: a hook main keeps
+  that logs nothing isn't recognised as shared (refuses); an unnamed hook
+  the treatment adds beside its named one of the same kind isn't checked.
 - **What the firings named, and what was read afterwards.** `items` are
   matched to the run's reports by file name (last path component); others
   are only counted. Each report named is taken at its first naming in a
@@ -1805,6 +1821,8 @@ which addition a branch carries.
   names are published only if they look like identifiers (else `other`);
   an event name only if Claude Code itself reported it (a stream entry's
   event), since an addition-log line's event is whatever the hook wrote.
+  A hook name only if it looks like an identifier (else `other`); `hook`
+  and `shared_unnamed` appear only for named hooks.
   With no mechanism to check, `baseline_firings` is `null`.
 
 ## YAML subset
