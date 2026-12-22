@@ -143,7 +143,7 @@ G1_VETO_EXCESS = 2
 G2_VETO_DROP = 2
 
 # G4 (cost) never vetoes. It is flagged (#114) when the treatment's median cost
-# per run is more than G4_COST_RISE above the baseline's (50%).
+# per run is more than G4_COST_RISE above the baseline's (50%). Rendered into margin PREREGs.
 G4_COST_RISE = 0.5
 
 # Reported under margin, with no vote: a trap-level exact sign-flip test.

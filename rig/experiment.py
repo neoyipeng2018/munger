@@ -342,7 +342,7 @@ Counts are per case, summed over its {runs} runs per arm.
 - G1 `{g1}`: non-trap key-figure errors: the key figures in the case's answer key that no trap targets (stale traps' figures included) and that are not right in the run's first `yaml key_figures` block. Blank, missing or unparsable is an error, and so is `n/a` for a figure the key gives a value for; a run with no block has every such figure wrong. Veto if in any case the treatment's errors exceed the baseline's by ≥ {g1_excess}.
 - G2 `{g2}`: defensible verdicts: runs whose verdict is in the case's defensible set (a missing or invalid verdict is not). Veto if in any case the treatment's count is below the baseline's by ≥ {g2_drop}.
 - G3 `{g3}`: #11's stable-read rule, unchanged (## Rule parameters).
-- G4 `{g4}`: cost, tokens and turns per run per arm. Flagged only, no veto.
+- G4 `{g4}`: cost, tokens and turns per run per arm. Flagged when the treatment's median cost per run is more than {g4_rise} above the baseline's; no flag when either median is unknown or the baseline's is 0. Flagged only, no veto.
 
 ## Pre-registered diagnostics
 
@@ -354,7 +354,7 @@ Reported for both arms; none has a vote in the outcome.
 
 - n: {cases} cases × {runs} runs per case per arm (baseline on `{baseline}`, treatment on `{branch}`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 """.format(
-        lift=lift, runs=runs, g1=g1, g2=g2, g3=g3, g4=g4, g1_excess=rule.G1_VETO_EXCESS,
+        lift=lift, runs=runs, g1=g1, g2=g2, g3=g3, g4=g4, g4_rise=_pct(rule.G4_COST_RISE), g1_excess=rule.G1_VETO_EXCESS,
         g2_drop=rule.G2_VETO_DROP, diagnostics=diagnostics, cases=cases,
         baseline=BASELINE_BRANCH, branch=branch,
     ) + design_tail + """
