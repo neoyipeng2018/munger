@@ -8,7 +8,7 @@ The rows are grouped by **stage**: where in judging a verdict goes wrong. Each s
 |---|---|---|
 | Reading | reports that matter are never read | read coverage |
 | Grounding | a key figure is not tied to a read passage about the same company, metric and period (trap bait taken) | trap-correct rate |
-| Calculation | a derived key figure is wrong though its inputs were available | non-trap key-figure errors (down) |
+| Calculation | a derived key figure is wrong though its inputs were available | non-trap key-figure errors, down (guard G1's count; it also counts stale-trap figures) |
 | Reasoning | the lenses, the price-implied expectation or inversion are skipped | must-notice items hit (*not yet scored by the rig*) |
 | Verdict | the verdict is not defensible or not in the required form | defensible-verdict rate |
 
@@ -23,14 +23,14 @@ A row's status follows its lifecycle:
   - **Not shown**: not merged. It may return as a new experiment.
   - **Regression**: a guard vetoed it. Not merged.
   - **Abandoned**: stopped before a result, with the reason recorded.
-  - **Kept by owner**: merged by the owner without a Win from the rule. This is an exception to "only wins merge", recorded in the experiment's RESULT.
+  - **Kept by owner**: merged by the owner without a Win from the rule (see CONTEXT.md). Tagged like a Win.
 - **Integrity**: always on and never ablated (see below).
 
-The Result column holds the line `rig final` prints (`HARNESS_COVERAGE.md Result column: …`), with a link to the experiment's RESULT.
+The Result column holds the line `rig final` prints (`HARNESS_COVERAGE.md Result column: …`), with a link to the experiment's RESULT. Where `final` never ran, the cell is handwritten and says so.
 
 ## Integrity (always on)
 
-Needed for an experiment to be valid: they keep the answer key and the outcome out of the agent's reach. They are never ablated.
+See **Integrity** in CONTEXT.md.
 
 | Row | Lever | Concrete form |
 |---|---|---|
@@ -44,7 +44,7 @@ Needed for an experiment to be valid: they keep the answer key and the outcome o
 
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
-| Hook: read before stop | Gate | Stop hook that blocks (at most 3 times) until each dossier report's last line has appeared in a tool result, naming the unread reports | Kept by owner (compensating), Exp 001 | Stopped early on six ~400k-word dossiers, merged on the evidence so far ([RESULT](experiments/001-read-before-stop/RESULT.md), #106): defensible verdicts 6/30 on plain main, 9/9 with the hook (pilot plus treatment). Compensating: Sonnet at medium effort skims large dossiers |
+| Hook: read before stop | Gate | Stop hook that blocks (at most 3 times) until each dossier report's last line has appeared in a tool result, naming the unread reports | Kept by owner (compensating), Exp 001 | *Handwritten: `rig final` never ran.* Stopped early on six ~400k-word dossiers, merged on the evidence so far ([RESULT](experiments/001-read-before-stop/RESULT.md), #106): defensible verdicts 6/30 on plain main, 9/9 with the hook (pilot plus treatment). Compensating: Sonnet at medium effort skims large dossiers |
 | Hook: read plan | Gate | Stop hook that blocks once and lists the unread reports by year and document type, without requiring full reading | Abandoned, Exp 002 | No treatment runs: read-before-stop reached `main` first, and a cheaper way to force reading has nothing to add on top of it ([RESULT](experiments/002-read-plan/RESULT.md), PR #107 closed) |
 | Per-directory rules | Context | `cases/CLAUDE.md` on how to read a dossier (dates, as-of discipline). Secondary: stale traps | Candidate | |
 | Plan then implement | Orchestration | Write an analysis plan (questions to answer) before reading in depth | Candidate | |
@@ -70,7 +70,7 @@ Needed for an experiment to be valid: they keep the answer key and the outcome o
 
 ## Reasoning → must-notice items
 
-**Blocked:** the rig does not yet score must-notice answer items. No row here is queued until it does. Scoring them on defensible verdicts instead would answer a different question.
+**Not queued** until the rig scores must-notice answer items.
 
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
@@ -91,35 +91,35 @@ Needed for an experiment to be valid: they keep the answer key and the outcome o
 
 ## Delivery and settings
 
-These rows test *how* something is delivered, or sweep a setting. They don't add a capability. A delivery row is queued only once the Win it re-delivers exists. Its target is the target of that Win.
+These rows test *how* something is delivered, or sweep a setting. They don't add a capability. A delivery row is queued only once the row it re-delivers has a Win, and its target is that row's target. A sweep targets every stage metric plus cost per completed run.
 
-| Row | Lever | Concrete form | Depends on | Status | Result |
+| Row | Lever | Concrete form | Re-delivers | Status | Result |
 |---|---|---|---|---|---|
-| MCP servers | Tools | The `ratios` calculator served over MCP, compared with CLI delivery | `ratios` script Win | Candidate | |
-| Slash commands | Orchestration | `/judge` packaging the workflow, compared with the same steps written as CLAUDE.md prose | CLAUDE.md guidance Win | Candidate | |
-| Lifecycle code | Runtime | SessionStart hook that injects a checklist, compared with having the checklist in CLAUDE.md | A checklist Win | Candidate | |
-| Fresh-context reviewer | Orchestration | Reviewer that sees only the dossier and the draft, compared with in-context self-review | Reviewer subagent Win | Candidate | |
-| Hook: lint after edit | Gate | Run the verdict lint on every write to the answer file | Verdict lint Win | Candidate | |
-| Hook: test before stop | Gate | Stop hook that refuses to end until the required sections and the fact-check pass | Fact-check or template Win | Candidate | |
-| Loop limits | Runtime | Sweep `--max-turns`, and test whether the limit is visible to the agent | — | Candidate | |
-| Context management | Runtime | Compaction behaviour on an oversized case | — | Candidate | |
-| Request settings | Runtime | Effort sweep, and the model used by subagents | — | Candidate | |
+| MCP servers | Tools | The `ratios` calculator served over MCP, compared with CLI delivery | CLI scripts / make targets | Candidate | |
+| Slash commands | Orchestration | `/judge` packaging the workflow, compared with the same steps written as CLAUDE.md prose | CLAUDE.md / AGENTS.md | Candidate | |
+| Lifecycle code | Runtime | SessionStart hook that injects a checklist, compared with having the checklist in CLAUDE.md | CLAUDE.md / AGENTS.md (the checklist is part of its guidance) | Candidate | |
+| Fresh-context reviewer | Orchestration | Reviewer that sees only the dossier and the draft, compared with in-context self-review | Reviewer subagent | Candidate | |
+| Hook: lint after edit | Gate | Run the verdict lint on every write to the answer file | Linters / custom lint rules | Candidate | |
+| Hook: test before stop | Gate | Stop hook that refuses to end until the required sections and the fact-check pass | Unit / integration / e2e tests, or Templates | Candidate | |
+| Loop limits | Runtime | Sweep `--max-turns`, and test whether the limit is visible to the agent | none (setting sweep) | Candidate | |
+| Context management | Runtime | Compaction behaviour on an oversized case | none (setting sweep) | Candidate | |
+| Request settings | Runtime | Effort sweep, and the model used by subagents | none (setting sweep) | Candidate | |
 
 ## Diagnosing the baseline
 
 Classify each baseline failure by **stage × lever**:
 - **Stage**: the earliest stage at which the run went wrong.
-- **Lever**: which kind of change would have caught it. The agent didn't know something (Context), couldn't do or see something (Tools), couldn't tell it was wrong (Feedback) or wasn't stopped (Gate). Or the fix lies across loops (Orchestration, Memory) or in Runtime config.
+- **Lever**: which kind of change would have caught it (see CONTEXT.md).
 
 The classification sets the order of the queue. It does not decide which rows get tested.
 
 How an experiment is specified, run and decided (one addition per experiment, the margin rule, guards, the case set) lives in [rig/README.md](rig/README.md), each experiment's PREREG and the glossary. It is not repeated here.
 
-**A row changes status, stage or section only by editing this file and giving the reason.** That includes moving a row in or out of the appendix.
+**A row changes status only by editing this file and giving the reason.**
 
 ## Appendix: out of scope
 
-Each row is dropped by decision, and the reason is recorded.
+Each row is dropped by decision, and the reason is recorded. **N/A**: no counterpart in a prose-judging task. **Infra**: belongs to the experiment machinery, not to the agent under test. Either can return to the queue by editing this file with a reason.
 
 | Row | Lever | Why |
 |---|---|---|
@@ -130,7 +130,7 @@ Each row is dropped by decision, and the reason is recorded.
 | Screenshots | Feedback | **N/A.** No UI |
 | Issue tracker | Memory | **N/A.** A run is a single task with no backlog |
 | ADRs | Context, Memory | **Infra.** Records the experimenters' decisions. The agent has no use for them |
-| One-command dev setup | Tools | **Infra.** `scripts/run_case.sh` |
+| One-command dev setup | Tools | **Infra.** `python3 -m rig run-arm` |
 | Pre-commit | Gate | **Infra.** Guards the harness repo, not the agent |
 | CI | Gate | **Infra.** Runs the experiment suite on PRs that touch the harness |
 | Branch protection | Gate | **Infra.** Repo hygiene |

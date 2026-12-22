@@ -10,7 +10,7 @@
 
 **Case**: a point-in-time company dossier (documents as of a fixed date, a share price, a task) about a fictional company. Fictional so the model cannot recall the outcome.
 
-**Win**: an experiment outcome where the harness addition improves its target score by a clear, worthwhile margin and causes no regression. Only wins merge into the baseline.
+**Win**: an experiment outcome where the harness addition improves its target score by a clear, worthwhile margin and causes no regression. Only wins merge into the baseline, unless the owner records an exception (**Kept by owner**).
 
 **Regression**: a report that was reliably read under the baseline (a **stable-read** report) and is reliably skipped under the harness addition. A confirmed regression blocks a win. As an outcome, **Regression** means a **guard** vetoed the addition: a confirmed regression always does, and under the margin rule so do more non-trap key-figure errors or fewer defensible verdicts in a case.
 
@@ -54,10 +54,12 @@
 - Munger/Buffett: moat, management, inversion.
 - Greenblatt/Spitznagel: quality bought cheaply. High return on capital at a low price (Greenblatt's earnings yield; Spitznagel's "roundabout" firms whose market value is low relative to the capital they invest).
 
-**Stage**: where in judging a verdict goes wrong, in order: **Reading** (reports not read), **Grounding** (a key figure not tied to a read passage), **Calculation** (a derived figure wrong), **Reasoning** (lenses, price-implied expectation or inversion skipped), **Verdict** (not defensible). Each stage has one target metric. `HARNESS_COVERAGE.md` groups harness additions by stage, and a baseline failure is classified by the earliest stage it fails at.
+**Stage**: where in judging a verdict goes wrong, in order: Reading, Grounding, Calculation, Reasoning, Verdict. `HARNESS_COVERAGE.md` groups harness additions by stage and gives each stage's meaning and target metric. A baseline failure is classified by the earliest stage it fails at.
 
 **Lever**: the kind of change that would have caught a failure, taken from the *Agent harness framework*: Context (the agent didn't know something), Tools (couldn't do or see something), Feedback (couldn't tell it was wrong), Gate (wasn't stopped), Orchestration, Memory, Runtime.
 
-**Integrity**: the part of the harness that keeps the answer key and the outcome out of the agent's reach (no answer-key reads, no web, sandboxed writes). Always on and never ablated. It is not the same as the **baseline**, which is everything on `main`.
+**Integrity**: the part of the harness that keeps the answer key and the outcome out of the agent's reach (no answer-key reads, no web, sandboxed writes). Always on and never ablated. It is not the same as the **baseline**, which is everything on `main`, nor as the rig's *integrity checks* on runs (`rig/README.md`).
 
 **Candidate**: a harness addition listed in `HARNESS_COVERAGE.md` that no experiment has tested yet.
+
+**Kept by owner**: a harness addition the owner merged without a Win from the rule, the one exception to "only wins merge". The experiment's RESULT records the evidence and the departure (experiment 001).
