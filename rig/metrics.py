@@ -16,7 +16,7 @@ plugin framework: a new metric is an entry in :data:`METRICS`.
 ``rule.METRICS`` is what a PREREG may name; every name there is a key of
 :data:`METRICS` (a test checks).
 
-API: :func:`run_score`, :func:`guard_count`, :func:`check_key_supports`,
+API: :func:`run_score`, :func:`guard_count`, :func:`check_key_supports`, :func:`needs_key_check`,
 :func:`read_answer`, :func:`score_figures`, :func:`case_mean`; errors are ``score.ScoreError``.
 """
 
@@ -102,6 +102,14 @@ def check_key_supports(name, key):
     if name not in table:
         raise KeyError("unknown metric or guard %r" % name)
     return table[name][1](key)
+
+
+def needs_key_check(name):
+    """Whether metric or guard ``name`` can refuse a key (``read_coverage`` never does)."""
+    table = METRICS if name in METRICS else GUARDS
+    if name not in table:
+        raise KeyError("unknown metric or guard %r" % name)
+    return table[name][1] is not _always
 
 
 def _run(table, what, name, run_dir, key):
