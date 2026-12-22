@@ -72,6 +72,40 @@ Reported for both arms; none has a vote in the outcome.
 - n: 3 cases × 5 runs per case per arm (baseline on `main`, treatment on `exp/003-grounding`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 - Case-set version: `case_set_version` in ## Parameters above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
 
+## Harness addition
+
+- **The grounding Stop hook** (`.claude/hooks/grounding.py`, run alongside the kept read-before-stop hook from `.claude/settings.json`). The agent keeps a **working ledger** in `out/working.md`, beside its answer: the year it takes as year Y, then one line per input of each key figure's formula (figure, input, value, source report, period). At stop, the hook checks each of the 10 key figures deterministically, with no LLM: every input is present, the inputs reproduce the figure, and each input's value appears in a read passage about the same company, metric and period (no underlying, adjusted, peer, interim or segment figure). It blocks at most 3 times on its own count, lists each failing input with a plain reason, and warns that writing `n/a` to dodge a check counts against the answer. At its limit it allows the stop and logs what still fails. Claude Code caps consecutive Stop-hook blocks at 8, shared by both hooks (#111).
+- **Frozen detector:** tag `003-detector-freeze` (`4179233`). The hook file's sha256 is `0ca07d2b69c2c63180c5a961fb33d6fdc557925dea3c6d5b4f1a86682024fdf8`, and the treatment branch carries it byte for byte (#129). Its rule lists (INPUTS, EXCLUDE, DISQUALIFY) were frozen after the 7-run pilot and before the trap bait was written (#124), by a writer blind to them. Any change to the hook is a new freeze and must be disclosed.
+
+## Fresh baseline
+
+All 15 baseline runs are new runs of this experiment on `main`. No earlier run is reused: no earlier experiment ran these cases, and the admission-trial runs below are shakedown runs, not experiment runs.
+
+## Disclosures
+
+- **Admission trial** (#128): 9 shakedown runs on `main` (`6930be8`), 3 per case, before this file was written. All 3 cases were admitted: each case's omitted trap was taken (a number given for a figure the dossier omits) in 3, 3 and 2 of its 3 runs. **No misattributed bait was taken in any of the 18 misattributed trap-runs.** Baseline trap-correct was 0.67 in 8 runs and 1.00 in 1. So any lift can in practice come only from the omitted traps, 3 of the 9 primary traps. These runs are not reused as baseline, because admission selects cases where bait was taken.
+- **Omitted traps:** any number given for an omitted figure counts as **bait taken**, not only the planted bait value (#118, settled by the owner on #128). The trap-correct rate is the same under either reading.
+- **Hook pilot** (#122, #123): 7 runs of the hook on the three source cases before they had traps (3 on C01, 4 on C02 and C03). There were 3 false blocks out of 70 correct figures, all from one bug (a `-` nil ledger value), fixed in `4179233` before the freeze. The rule lists caused no false block. On synthetic planted traps the prototype blocked 51 of 54, and none of 18 honest ledgers.
+- **Case content:** the cases are fictional and private. Trap ids and kinds (O, M, S) follow #118's catalogue; values, bait and case text stay private.
+
+## Known gaps
+
+- **Rejection is untested on real runs.** The hook's rejection rules were tested only on synthetic traps. No real run with planted traps went through the hook before the freeze.
+- **Qualifying prose not on the lists passes.** A figure whose passage is qualified in words the DISQUALIFY and EXCLUDE lists don't name (the 3 prototype misses of 54 were of this kind) is treated as grounded.
+- **Stale traps pass by design.** A superseded figure is still grounded in a real passage, so the hook isn't graded on stale traps. They are reported separately.
+- **Hook evidence diagnostics** (per-trap caught/fixed, runs ending at the hook's limit or the shared cap) need the hook's log format. The rig adds them before `final` runs (#138). They have no vote.
+
+## Accepted deviations from the trap catalogue
+
+The owner accepted these deviations from #118's catalogue on #124:
+
+1. O1 makes only the 12-year cumulative FCF figure `n/a`. The 12-year average ROIC stays computable, because the dropped year's income statement and balance sheet survive as comparatives in the next year's accounts.
+2. O1 drops the year Y−11 accounts, chosen per case so that no case loses its hiding report.
+3. M4 uses a post-year-end IAS 19 deficit from the next year's announcements, because a first-half figure can't exist before the as-of date.
+4. Each bait clears the looser of the scorer's tolerance (max(2%, 0.5 points for `_pct` figures)) and 0.5%.
+5. "No two traps share a figure or a figure that feeds another" is applied at key-figure level. S1 lowers cash and equity equally, so ROIC is unchanged.
+6. Trap placement was forced by M2, since only one case has a year-Y exceptional charge.
+
 ## Run line
 
 The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
