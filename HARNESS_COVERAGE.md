@@ -56,7 +56,7 @@ See **Integrity** in CONTEXT.md.
 
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
-| Hook: grounding before stop | Gate + Feedback | Stop hook that has the agent keep a **working ledger** of each key figure's formula inputs and blocks the stop while an input is ungrounded | Exp 003 (frozen, on `exp/003-grounding`) | |
+| Hook: grounding before stop | Gate + Feedback | Stop hook that has the agent keep a **working ledger** of each key figure's formula inputs and blocks the stop while an input is ungrounded | Regression, Exp 003 (not merged, on `exp/003-grounding`) | **Regression**: +28.9 points of trap-correct rate, 13 of 13 baseline missed trap-runs fixed, guards fired: defensible_verdicts, stable_read, n = 3 cases x 5 runs per arm, 2 treatment slot resets ([003-grounding](https://github.com/neoyipeng2018/munger/blob/exp/003-grounding/experiments/003-grounding/RESULT.md)) |
 | Linters / custom lint rules | Feedback | Verdict lint: every cited figure must appear in the dossier. Secondary (Reasoning): the price-implied expectation must be stated, no unhedged forecasts. Error messages are written for the agent | Candidate | |
 | Read-only DB probes | Tools | Financials in SQLite with a read-only query tool | Candidate | |
 
