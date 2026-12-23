@@ -49,7 +49,11 @@
 **Inverter**: a subagent that starts with a fresh context, before the final answer is written, assumes the investment has already failed, and explains why. It sees the case (its reports, share price and as-of date) and can use the research tool, but sees nothing of the main agent's work: not its working ledger, its draft or its leanings.
 _Avoid_: red team, reviewer (those argue against an answer already written)
 
-**Postmortem**: the inverter's written account, set three years after the case's date, of how the investment failed. Each way it failed must be traceable to a passage the inverter itself was shown.
+**Postmortem**: the inverter's written account, set three years after the case's date, of how the investment failed. Each **failure mode** in it must be **sourced**.
+
+**Failure mode**: one way the investment failed, as told in the postmortem: what happened, the passages it rests on, the first sign that it was under way, the damage, and whether it is serious. What happened must share a specific with a quoted passage (a number, or a name other than the company's own); one that doesn't is **vague**.
+
+**Sourced** (of a failure mode): each passage it quotes appeared, word for word, in what the inverter itself was shown from the document it cites, and every number in what happened is in one of those passages. The first sign and the damage are forecasts and need no source. Weaker than **grounded**: it shows that the passage is real, not that the passage supports the story.
 
 **Grounding trap**: a temptation planted in a case so that taking the bait puts a wrong value into one named key figure: a figure the dossier omits (correct answer `n/a`), or one that appears for another company, metric or period. A **stale trap** (a figure a later report supersedes) is a grounding trap's secondary kind: the bait is grounded but out of date.
 
