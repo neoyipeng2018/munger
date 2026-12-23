@@ -24,9 +24,13 @@
 
 **Report**: one document in a case's dossier (annual report, notes to accounts, proxy, earnings call…).
 
-**Extra corpus**: documents that belong to a case but are not in its dossier (industry pieces, a customer's or a regulator's filings, distractors), reachable only through the **research tool** and never copied into a run's export. Each carries a sensor. Not reports: read-before-stop does not require them.
+**Extra corpus**: documents that belong to a case but are not in its dossier (industry pieces, a customer's or a regulator's filings, distractors), reachable only through the **research tool** and never copied into a run's export. They carry no sensors: what a run saw of them is known by passage id. Not reports: read-before-stop does not require them.
 
-**Research tool**: the `research(query)` tool, served by an MCP server, which returns passages with their document ids. Its backend is the case's extra corpus on a fictional case and real web search on a live company. Its results are tool results, so a passage it returns counts as read.
+**Research tool**: the `research(query)` tool, served by an MCP server, which returns passages with their document ids. Its backend is the case's extra corpus on a fictional case and real web search on a live company. Its results are tool results, so a claim can be grounded in a passage it returns. A returned passage is **retrieved**; only reports count as read.
+
+**Planted risk**: a material threat to the company placed only in a case's extra corpus, one step from the dossier: the dossier names the party or rule it concerns, and the document carrying it never names the company. It leaves the case's defensible verdicts unchanged; a strong answer names it and says what to watch for. Not the case's *decisive* item, which settles the verdict and sits in the dossier.
+
+**Named** (of a planted risk): the final answer gives both the party or rule concerned and a specific detail found only in the extra corpus. Naming the general area is not enough.
 
 **Transcript**: the full record of a run: every tool call and tool result, not just the final answer.
 
