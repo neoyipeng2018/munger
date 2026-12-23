@@ -8,7 +8,7 @@
 
 **Experiment**: running cases under a baseline and under a harness addition, then comparing scores.
 
-**Case**: a point-in-time company dossier (documents as of a fixed date, a share price, a task) about a fictional company. Fictional so the model cannot recall the outcome.
+**Case**: a point-in-time company dossier (documents as of a fixed date, a share price, a task) about a fictional company. Fictional so the model cannot recall the outcome. A case may also include an **extra corpus**.
 
 **Win**: an experiment outcome where the harness addition improves its target score by a clear, worthwhile margin and causes no regression. Only wins merge into the baseline, unless the owner records an exception (**Kept by owner**).
 
@@ -23,6 +23,10 @@
 **Run**: one headless agent attempt at one case under one harness version.
 
 **Report**: one document in a case's dossier (annual report, notes to accounts, proxy, earnings call…).
+
+**Extra corpus**: documents that belong to a case but are not in its dossier (industry pieces, a customer's or a regulator's filings, distractors), reachable only through the **research tool** and never copied into a run's export. Each carries a sensor. Not reports: read-before-stop does not require them.
+
+**Research tool**: the `research(query)` tool, served by an MCP server, which returns passages with their document ids. Its backend is the case's extra corpus on a fictional case and real web search on a live company. Its results are tool results, so a passage it returns counts as read.
 
 **Transcript**: the full record of a run: every tool call and tool result, not just the final answer.
 
