@@ -38,6 +38,11 @@
 
 **Working ledger**: the agent's record, kept beside the final answer rather than in it, of where each key figure came from: the year it takes as year Y, then one line per input of the figure's formula, giving the figure, the input, its value, the source report and the period (e.g. `fcf_m | purchase_of_ppe | 15.1 | 2018_3_annual_report_accounts.md | 2018`). The grounding Stop hook asks for it and checks that a key figure is grounded by checking its inputs: every input is present, the inputs reproduce the figure, and each input's value appears in a read passage about the same company, metric and period.
 
+**Inverter**: a subagent that starts with a fresh context, before the final answer is written, assumes the investment has already failed, and explains why. It sees the case (its reports, share price and as-of date) and can use the research tool, but sees nothing of the main agent's work: not its working ledger, its draft or its leanings.
+_Avoid_: red team, reviewer (those argue against an answer already written)
+
+**Postmortem**: the inverter's written account, set three years after the case's date, of how the investment failed. Each way it failed must be traceable to a passage the inverter itself was shown.
+
 **Grounding trap**: a temptation planted in a case so that taking the bait puts a wrong value into one named key figure: a figure the dossier omits (correct answer `n/a`), or one that appears for another company, metric or period. A **stale trap** (a figure a later report supersedes) is a grounding trap's secondary kind: the bait is grounded but out of date.
 
 **Trap outcome**: what a run did with one grounding trap: **correct** (every key figure the trap targets has the right value, `n/a` for an omitted figure), **bait taken** (any of them has the bait value, or, for an omitted figure, any number at all), or **other** (anything else, including a blank).
