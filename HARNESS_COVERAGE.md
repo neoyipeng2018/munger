@@ -73,6 +73,8 @@ See **Integrity** in CONTEXT.md.
 
 Rows other than the inverter are **not queued** until the rig scores must-notice answer items. The inverter row was scored on the planted-risk named rate instead.
 
+The inverter's hooks were hardened after experiment 004 (#170), so the harness hash differs from the frozen 004 harness. The Win was measured on the frozen version; the hardened version has not been re-measured.
+
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
 | CLAUDE.md / AGENTS.md | Context | Analysis guidance: apply the lenses, state what the price implies, invert | Candidate | |
