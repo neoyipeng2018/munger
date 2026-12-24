@@ -266,6 +266,9 @@ class PromptHookTest(World):
                      "2018_annual_report.md", "2019_notes.md", self.export + "/out/postmortem.md", "[inverter brief]"):
             self.assertIn(fact, new["prompt"])
         self.assertEqual(sorted(new), ["description", "prompt", "run_in_background", "subagent_type"])
+        for phrase in ("Before you write, use the `research` tool", "customers, suppliers", "lenders, regulators",
+                       "several different plain queries", "carry on with the documents alone"):
+            self.assertIn(phrase, new["prompt"])
 
     def test_logs_the_replacement(self):
         self.run_hook("prompt", self.event())

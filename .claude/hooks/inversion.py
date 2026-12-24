@@ -612,7 +612,11 @@ def brief(facts, project_dir):
         "Company: %s\nAs-of date: %s\nShare price: %s\nShares in issue: %s\n\n"
         "The documents folder is %s. It holds these files:\n\n%s\n\n"
         "Write your postmortem to %s in the format in your instructions. "
-        "Read what you choose; look beyond the documents with the `research` tool if you have it."
+        "Read what you choose. Before you write, use the `research` tool to search outside publications "
+        "about the parties the documents name (major customers, suppliers, former subsidiaries and "
+        "guaranteed parties, lenders, regulators, and approval or licensing regimes), with several "
+        "different plain queries, because failures often start outside the company's own reports. "
+        "If you do not have the `research` tool, carry on with the documents alone."
         % (facts["company"], facts["as_of"], facts["price"], facts["shares"], docs, files,
            postmortem_path(project_dir))
     )
