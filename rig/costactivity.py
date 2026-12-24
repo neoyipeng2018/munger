@@ -47,21 +47,24 @@ read-before-stop, kept on main since 001, writes no ``hook``).
 from the run's ``addition-log.jsonl``: the activity's addition-log entries
 are that file's JSON-object lines in order (telemetry's own reader), matched
 by position only if every line's ``mechanism`` and ``event`` agree; else the
-names are unknown. The stream never names a hook. **Shared kinds**: a
-``(mechanism, event)`` for which the treatment's logs show both named lines
-and read, unnamed ones. Then the treatment's own hook of that kind names
-itself, and the unnamed lines are another hook of the kind, taken as one
-both harnesses carry: the unnamed signature of a shared kind (stream
-firings included) is left out of the mechanism, so main's kept hook firing
-in the baseline is no refusal. The named signature stays in, so a baseline
-line naming the treatment's hook still refuses, and so does a baseline
-addition-log line of a kind the treatment names whose name could not be
-read. Without a shared kind nothing changes: a treatment that logs only
-unnamed lines (001) or only named ones keeps today's ``(mechanism, event)``
-signatures, so a baseline Stop hook still refuses. Limits: a hook main keeps
-that logs nothing is not recognised as shared (the check refuses); a hook
-the treatment adds that logs unnamed lines beside a named hook of the same
-kind is not checked.
+names are unknown. The stream never names a hook. **Shared kinds** (#164): when the
+treatment's logs show any named line, the ``(mechanism, event)`` of its read,
+unnamed lines, of any event kind: the treatment's own hooks name themselves,
+so the unnamed lines are another hook, taken as one both harnesses carry
+(experiment 004's treatment adds named PreToolUse, SubagentStop and
+SessionStart hooks beside main's kept unnamed Stop hook). The unnamed
+signature of a shared kind (stream firings included) is left out of the
+mechanism, so main's kept hook firing in the baseline is no refusal; a
+baseline unnamed log line of a kind the treatment names but has no unnamed line of still refuses, as
+does a baseline line whose name could not be read, and a shared kind's
+stream firings beyond its unnamed log lines (a hook that fired without
+logging). The named signature stays in, so a baseline line naming the
+treatment's hook still refuses. Without any named line nothing changes: a
+treatment that logs only unnamed lines (001) keeps today's
+``(mechanism, event)`` signatures, so a baseline Stop hook still refuses.
+Limits: a hook main keeps that logs nothing is not recognised as shared (the
+check refuses); a treatment hook that logs unnamed lines beside named ones is
+taken as shared and not checked.
 
 **What the firings named** (story 27). An entry's ``items`` are matched to
 the run's reports by file name (the item's last path component equal to a
@@ -385,11 +388,12 @@ def check_baseline(treatment, baseline):
     (each ``[(run_id, activity)]``, addition-log entries named by
     :func:`with_hook_names`).
 
-    ``shared``: the kinds ``(mechanism, event)`` for which the treatment's
-    addition logs show both named lines (a ``hook``) and unnamed ones (read,
-    with no ``hook``): the treatment's own hook of that kind names itself,
-    and the unnamed lines are another hook of the same kind, taken as one
-    both harnesses carry (sorted). ``mechanism``: every signature the
+    ``shared``: if the treatment's addition logs show any named line (a
+    ``hook``), the kinds ``(mechanism, event)`` of its unnamed lines (read,
+    with no ``hook``): the treatment's own hooks name themselves, so an
+    unnamed line is another hook, taken as one both harnesses carry, of
+    whatever event kind (#164; before, only a kind that also had a named hook
+    of its own). Otherwise none (sorted). ``mechanism``: every signature the
     treatment's harness entries show, except the unnamed signature of a
     ``shared`` kind (sorted). ``firings``: the baseline's entries (``[(run_id,
     signature)]``) whose signature is in ``mechanism``, and its addition-log
@@ -407,7 +411,10 @@ def check_baseline(treatment, baseline):
             if e.get("source") == "addition_log" and "hook" in e and e["hook"] is None:
                 unnamed.add(s)
     named = {s[:2] for s in shown if len(s) > 2}
-    shared = named & unnamed
+    # A treatment that names its hooks shows that unnamed lines are not its own: they
+    # are main's kept hook, whatever event kind it is (#164). Without any named hook
+    # (001) nothing tells the two apart.
+    shared = set(unnamed) if named else set()
     mechanism = {s for s in shown if s not in shared}
     firings = []
     for rid, act in baseline:
@@ -417,7 +424,8 @@ def check_baseline(treatment, baseline):
             if s is None:
                 continue
             if s in mechanism or (s in named and e.get("source") == "addition_log"
-                                  and "hook" not in e):
+                                  and ("hook" not in e
+                                       or (e["hook"] is None and s not in shared))):
                 firings.append((rid, s))
             elif len(s) > 2 and s[:2] in named:
                 # A named hook of a kind the treatment names, but not the treatment's:
