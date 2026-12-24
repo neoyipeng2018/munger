@@ -456,7 +456,8 @@ class _Checker:
         task_rel = paths.cases_repo_path(task_path, self.env)
         task = self.read_text(task_path, required=False)
         fresh = cases.render_task(template, case, "case.yaml",
-                                  paths.cases_repo_path(template_path, self.env))
+                                  paths.cases_repo_path(template_path, self.env),
+                                  corpus=self.src.exists(self.dir / "corpus"))
         if task is None:
             self.add("task_render", task_rel, None, "missing; run `python3 -m rig render %s`"
                      % self.case_id)

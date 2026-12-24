@@ -74,7 +74,7 @@ import time
 import uuid
 from pathlib import Path
 
-from rig import caseset, collect, export, lock, paths, runline, validity, version
+from rig import caseset, collect, export, lock, paths, research_server, runline, validity, version
 
 RECORD_SCHEMA = 1  # #27's core record
 # The self-test gate (#34). The bypass is for the rig's own tests only: a run
@@ -299,6 +299,24 @@ def _new_run_dir(env):
             continue
 
 
+def _setup_research(result, fixed, run_dir, env):
+    """For a case with an extra corpus (#159): copy it, as of the export's case commit,
+    into the run directory and check it loads. Returns the folder, or None for a
+    case without a corpus. Raises :class:`RunError`."""
+    if fixed["corpus_hash"] is None:
+        return None
+    dest = paths.run_research_corpus_dir(run_dir)
+    try:
+        files = caseset.corpus_files(result.case_id, env, commit=result.case_commit)
+        dest.mkdir()
+        for name, data in files.items():
+            (dest / name).write_bytes(data)
+        research_server.load_corpus(dest)
+    except (caseset.CaseError, research_server.CorpusError, OSError) as exc:
+        raise RunError("cannot serve the corpus of %s: %s" % (result.case_id, exc))
+    return dest
+
+
 def _utc():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -375,7 +393,12 @@ def _pre_run_fields(result, repo, env):
         runner_version = version.runner_version()
     except OSError as exc:
         raise RunError("cannot compute RUNNER_VERSION: %s" % exc)
+    try:
+        corpus_hash = caseset.corpus_tree_hash(result.case_id, env, commit=result.case_commit)
+    except caseset.CaseError as exc:
+        raise RunError("cannot hash the corpus of %s: %s" % (result.case_id, exc))
     return {
+        "corpus_hash": corpus_hash,
         "case_tree": case_tree,
         "case_set_ref": result.case_commit,
         "case_set_version": set_version,
@@ -455,6 +478,11 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         except lock.LockError as exc:
             raise RunError(str(exc))
         run_id, run_dir = _new_run_dir(env)
+        try:
+            research_corpus = _setup_research(result, fixed, run_dir, env)
+        except BaseException:
+            shutil.rmtree(str(run_dir), ignore_errors=True)
+            raise
     except BaseException:
         export.remove_export(result, env)
         raise
@@ -532,7 +560,9 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
         prefix = export.DOCUMENTS + "/"
         prompt = runline.prompt(task, exp, [f[len(prefix):] for f in result.manifest["files"]
                                             if f.startswith(prefix)])
-        argv = runline.argv(prompt, exp, str(root), session_id)
+        argv = runline.argv(prompt, exp, str(root), session_id,
+                            research_corpus=None if research_corpus is None
+                            else str(research_corpus))
         run_env = runline.environment(parent_env, addition_log)
         record.update({
             "exported_files": dict(result.manifest["files"]),
@@ -541,6 +571,11 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
             "argv": argv,
             "env_added": runline.env_additions(addition_log),
         })
+        if research_corpus is not None:
+            record["research"] = {"served": True, "corpus_hash": fixed["corpus_hash"],
+                                  "corpus_dir": str(research_corpus),
+                                  "server": runline.RESEARCH_SERVER,
+                                  "tool": runline.RESEARCH_TOOL}
         _write_record(run_dir, record)
         with open(str(paths.run_transcript_file(run_dir)), "wb") as out, \
                 open(str(paths.run_stderr_file(run_dir)), "wb") as err:

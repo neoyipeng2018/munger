@@ -28,7 +28,8 @@ from pathlib import Path
 # and the
 # modules they import (roots, YAML reader, answer-key loader, and rig/caseset.py:
 # the runner records the case tree hash and case-set version, and the key loader
-# checks case_tree with case_tree_hash). Not rig/cases.py: the run path never
+# checks case_tree with case_tree_hash), and rig/research_server.py (the research tool's
+# server, #159: it decides what the agent sees). Not rig/cases.py: the run path never
 # renders TASK.md.
 RUNNER_FILES = (
     "rig/export.py",
@@ -43,6 +44,7 @@ RUNNER_FILES = (
     "rig/telemetry.py",
     "rig/verdict.py",
     "rig/lock.py",
+    "rig/research_server.py",
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

@@ -162,6 +162,38 @@ def case_tree_hash(case_id, env=None, commit=None):
     return trees[case_id]
 
 
+CORPUS = "corpus"
+
+
+def corpus_tree_hash(case_id, env=None, commit=None):
+    """Git tree hash of ``cases/<case_id>/corpus`` at ``commit``, or None if the case
+    has no corpus (#159). The corpus is also inside :func:`case_tree_hash`."""
+    check_case_id(case_id)
+    commit = _pinned(commit, env)
+    rel = paths.cases_repo_path(paths.case_dir(case_id, env), env) + "/" + CORPUS
+    try:
+        return _git(["rev-parse", "--verify", "--quiet", "--end-of-options",
+                     "%s:%s" % (commit, rel)], env).decode("ascii").strip()
+    except CaseError:
+        return None
+
+
+def corpus_files(case_id, env=None, commit=None):
+    """``{file name: bytes}`` of ``cases/<case_id>/corpus/`` at ``commit`` (empty if none).
+    Raises :class:`CaseError` for anything but regular files directly in the folder."""
+    commit = _pinned(commit, env)
+    base = paths.case_dir(case_id, env) / CORPUS
+    prefix = paths.cases_repo_path(base, env) + "/"
+    out = {}
+    for mode, kind, repo_path in tree_entries(commit, base, env):
+        name = repo_path[len(prefix):]
+        if kind != "blob" or mode not in ("100644", "100755") or "/" in name:
+            raise CaseError("corpus of %s holds %r, which is not a regular file directly in "
+                            "corpus/" % (case_id, name))
+        out[name] = read_bytes_at(commit, paths.cases_repo(env) / repo_path, env)
+    return out
+
+
 # -- the case set -----------------------------------------------------------------------
 
 def _parse_set(text, source):
