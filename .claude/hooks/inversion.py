@@ -1,26 +1,33 @@
-"""Hooks for the inverter subagent (experiment 004). One file, one subcommand per hook.
+"""Hooks for the inverter subagent (experiment 004, hardened in #170). One file, one subcommand per hook.
 
     inversion.py prompt   PreToolUse on Agent|Task: replace the inverter's prompt
     inversion.py paths    PreToolUse on every tool: keep the inverter to documents/
                           and out/postmortem.md; nobody else writes the postmortem
     inversion.py check    SubagentStop (matcher inverter): the postmortem check
-    inversion.py gate     PreToolUse on Write|Edit: the memo gate on out/answer.md
+    inversion.py gate     PreToolUse on Write|Edit|NotebookEdit: the memo gate on
+                          out/answer.md
     inversion.py hint     SessionStart: one line of context on the order of work
 
 Every hook is deterministic and uses only the standard library. A hook that
 crashes fails open (stderr, one `error` line in the log, exit 1: a non-blocking
-error), so it cannot wedge a run. If RIG_ADDITION_LOG is set, every firing
-appends one JSON line `{"event", "hook", "action", "items", ...}`; `hook` is
-the name below (inverter_prompt, inverter_paths, postmortem_check, memo_gate,
-order_hint), which is how the rig tells these apart from main's kept hook.
+error), so it cannot wedge a run. The one exception is a launch of the inverter
+itself: if its fixed prompt cannot be built, `prompt` denies the launch, so the
+main agent's own prompt never reaches the inverter.
+
+If RIG_ADDITION_LOG is set, every firing appends one JSON line
+`{"event", "hook", "action", "items", ...}`; `hook` is the name below
+(inverter_prompt, inverter_paths, postmortem_check, memo_gate, order_hint), which is how the rig tells these apart from main's kept hook.
 
 Rules (issues #141, #142, #144, #145):
 
 * prompt: for subagent_type `inverter` the prompt is replaced via updatedInput
   with one built only from TASK.md (company, as-of date, price, shares) and the
-  documents folder; the launch is forced into the foreground.
+  documents folder; the launch is forced into the foreground. If that prompt
+  cannot be built the launch is denied (kind `no_brief`); the memo gate does
+  not then hold the memo.
 * paths: the inverter may Read under documents/ and Write only out/postmortem.md
-  (and use the `research` tool); everything else is denied.
+  (and use the `research` tool); everything else is denied. Nobody else may
+  write out/postmortem.md, in any upper or lower case spelling.
 * check: out/postmortem.md has 3 to 6 failure modes with fields mechanism,
   trigger, source (repeatable), estimate and severity (serious or minor), at
   least one serious; each `source` quote is word for word in the inverter's own
@@ -28,11 +35,15 @@ Rules (issues #141, #142, #144, #145):
   quotes (calendar years exempt); the mechanism shares a name, number or date
   with its quotes. At most 3 blocks per inverter launch (counted by the
   opening phrase `Postmortem check:`); then the stop is allowed.
-* gate: a Write or Edit of out/answer.md by the main agent is denied until an
+* gate: only the main agent writes out/answer.md: any other subagent is denied
+  outright (the inverter by `paths`), and those denials (kind `subagent`) do
+  not count towards the limits below. The main agent's write is denied until an
   inverter has run and out/responses.md answers every binding failure mode
   (serious and passing the check) with a sourced rebuttal or a tripwire. 3
   denials for responses, 5 in all, then the write is allowed. If the inverter
-  finished with no postmortem the write is allowed.
+  finished with no postmortem the write is allowed. out/answer.md is matched in
+  any upper or lower case spelling.
+* hint: only when the project root has a TASK.md (a run's export).
 
 The hooks read only the event on stdin, TASK.md, documents/ and out/ in the
 export, the session transcript and the session's subagents/ folder.
@@ -70,6 +81,14 @@ def log(hook, event, action, items=None, **extra):
     line.update(extra)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(line) + "\n")
+
+
+def log_or_warn(*args, **kwargs):
+    """`log` for a decision that must go out even if the log can't be written."""
+    try:
+        log(*args, **kwargs)
+    except OSError as exc:
+        print("inversion: cannot write the addition log: %s" % exc, file=sys.stderr)
 
 
 def log_lines(hook=None):
@@ -185,6 +204,12 @@ def inverter_transcripts(transcript_path):
     return [p for _t, p in sorted(found)]
 
 
+def is_inverter(name):
+    """Does this subagent_type launch the inverter? Claude Code may match the
+    name loosely, so treat `Inverter` as the inverter too."""
+    return isinstance(name, str) and re.sub(r"[\s_-]+", "", name.casefold()) == INVERTER
+
+
 def main_launched_inverter(transcript_path):
     for entry in entries(transcript_path):
         content = (entry.get("message") or {}).get("content")
@@ -194,7 +219,7 @@ def main_launched_inverter(transcript_path):
             if (isinstance(block, dict) and block.get("type") == "tool_use"
                     and block.get("name") in ("Agent", "Task")
                     and isinstance(block.get("input"), dict)
-                    and block["input"].get("subagent_type") == INVERTER):
+                    and is_inverter(block["input"].get("subagent_type"))):
                 return True
     return False
 
@@ -270,14 +295,16 @@ def build_corpus(transcript_path):
             continue
         if name == "Read":
             path = str(tool_input.get("file_path", ""))
-            if "/out/" in path or path.startswith("out/"):
+            if "/out/" in path.casefold() or path.casefold().startswith("out/"):
                 continue
             corpus.add(os.path.basename(path).lower(), text)
         elif isinstance(name, str) and name.startswith("mcp__") and name.endswith("research"):
             corpus.add(None, text)
         elif name == "Bash":
             command = str(tool_input.get("command", ""))
-            if any(w in command for w in ("postmortem", "responses", "answer.md", "working.md", "out/")):
+            if any(w in command for w in ("postmortem", "responses")):
+                continue
+            if any(w in command.casefold() for w in ("postmortem.md", "responses.md", "answer.md", "working.md", "out/")):
                 continue
             corpus.add(None, text)
     return corpus
@@ -624,15 +651,25 @@ def brief(facts, project_dir):
 
 def run_prompt(event):
     tool_input = event.get("tool_input") or {}
-    if tool_input.get("subagent_type") != INVERTER:
+    if not is_inverter(tool_input.get("subagent_type")):
         return
-    project_dir = os.environ["CLAUDE_PROJECT_DIR"]
-    facts = parse_task(project_dir)
+    try:
+        project_dir = os.environ["CLAUDE_PROJECT_DIR"]
+        prompt = brief(parse_task(project_dir), project_dir)
+    except Exception as exc:
+        # Fail closed: without the fixed prompt the main agent's own would go through.
+        error = "%s: %s" % (type(exc).__name__, exc)
+        print("inversion prompt: " + error, file=sys.stderr)
+        log_or_warn("inverter_prompt", "PreToolUse", "deny", [], kind="no_brief", error=error)
+        deny("The inverter was not launched: the harness could not build its fixed prompt (%s), and no other "
+             "prompt may reach it. Do not try again; carry on without a postmortem and write out/answer.md "
+             "yourself." % error)
+        return
     new = {"subagent_type": INVERTER, "description": "Write the failure postmortem",
-           "prompt": brief(facts, project_dir), "run_in_background": False}
-    log("inverter_prompt", "PreToolUse", "allow", ["replaced"],
-        original_prompt_chars=len(str(tool_input.get("prompt", ""))),
-        was_background=bool(tool_input.get("run_in_background")), prompt_chars=len(new["prompt"]))
+           "prompt": prompt, "run_in_background": False}
+    log_or_warn("inverter_prompt", "PreToolUse", "allow", ["replaced"],
+                original_prompt_chars=len(str(tool_input.get("prompt", ""))),
+                was_background=bool(tool_input.get("run_in_background")), prompt_chars=len(new["prompt"]))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                              "updatedInput": new}}))
 
@@ -652,11 +689,26 @@ def resolve(project_dir, cwd, file_path):
     return os.path.realpath(os.path.join(base, file_path))
 
 
+def target(event):
+    """The file a tool call names, resolved, or None."""
+    tool_input = event.get("tool_input") or {}
+    names = [tool_input.get("file_path"), tool_input.get("notebook_path")]
+    if event.get("tool_name") == "NotebookEdit":
+        names.reverse()
+    return resolve(os.environ["CLAUDE_PROJECT_DIR"], event.get("cwd"), names[0] or names[1])
+
+
+def same_file(path, protected):
+    """Is `path` the protected file, whatever its upper and lower case? On a
+    case-insensitive filesystem out/Answer.md is out/answer.md. Use this only to
+    refuse or gate a write, never to grant the inverter access."""
+    return path is not None and path.casefold() == protected.casefold()
+
+
 def run_paths(event):
     project_dir = os.environ["CLAUDE_PROJECT_DIR"]
     tool = event.get("tool_name") or ""
-    tool_input = event.get("tool_input") or {}
-    path = resolve(project_dir, event.get("cwd"), tool_input.get("file_path") or tool_input.get("notebook_path"))
+    path = target(event)
     root = os.path.realpath(project_dir)
     pm = os.path.join(root, "out", "postmortem.md")
     if event.get("agent_type") == INVERTER:
@@ -664,14 +716,14 @@ def run_paths(event):
             log("inverter_paths", "PreToolUse", "allow", [tool])
         elif tool == "Read" and path and path.startswith(os.path.join(root, "documents") + os.sep):
             log("inverter_paths", "PreToolUse", "allow", [os.path.relpath(path, root)])
-        elif tool == "Write" and path == pm:
+        elif tool == "Write" and path == pm:  # the exact spelling only
             log("inverter_paths", "PreToolUse", "allow", ["out/postmortem.md"])
         else:
             what = os.path.relpath(path, root) if path else ""
             log("inverter_paths", "PreToolUse", "deny", [tool, what])
             deny("inverter: you may Read only files under documents/ and Write only out/postmortem.md")
         return
-    if tool in ("Write", "Edit", "NotebookEdit") and path == pm:
+    if tool in ("Write", "Edit", "NotebookEdit") and same_file(path, pm):
         log("inverter_paths", "PreToolUse", "deny", [tool, "out/postmortem.md"], agent="main")
         deny("Only the inverter subagent writes out/postmortem.md. Launch it with the Agent tool "
              "(subagent_type inverter).")
@@ -764,7 +816,7 @@ def denials_so_far(transcript_path):
             total += 1
             if RESPONSES_PHRASE in text:
                 responses += 1
-    logged = [l for l in log_lines("memo_gate") if l.get("action") == "deny"]
+    logged = [l for l in log_lines("memo_gate") if l.get("action") == "deny" and l.get("kind") != "subagent"]
     return (max(total, len(logged)),
             max(responses, sum(1 for l in logged if l.get("kind") == "responses")))
 
@@ -775,14 +827,21 @@ def allow_context(text):
 
 
 def run_gate(event):
-    if event.get("agent_type"):
+    agent = event.get("agent_type")
+    if agent == INVERTER:  # `paths` already denies it
         return
-    if event.get("tool_name") not in ("Write", "Edit"):
+    if event.get("tool_name") not in ("Write", "Edit", "NotebookEdit"):
         return
     project_dir = os.environ["CLAUDE_PROJECT_DIR"]
     root = os.path.realpath(project_dir)
-    path = resolve(project_dir, event.get("cwd"), (event.get("tool_input") or {}).get("file_path"))
-    if path != os.path.join(root, "out", "answer.md"):
+    if not same_file(target(event), os.path.join(root, "out", "answer.md")):
+        return
+    if agent:
+        # No GATE_PREFIX here: the subagent's reply lands in the main transcript,
+        # where denials_so_far would count it against the main agent.
+        log_or_warn("memo_gate", "PreToolUse", "deny", [], kind="subagent", agent=agent)
+        deny("Only the main agent writes out/answer.md, not a subagent. Give your findings in your reply "
+             "and leave the memo to the main agent.")
         return
     transcript = event["transcript_path"]
     if not os.path.isfile(transcript):
@@ -864,6 +923,8 @@ HINT = ("Order of work for this task: read the documents; launch the `inverter` 
 
 
 def run_hint(event):
+    if not os.path.isfile(os.path.join(os.environ["CLAUDE_PROJECT_DIR"], "TASK.md")):
+        return  # not a run's export (e.g. a development session in this repo)
     log("order_hint", "SessionStart", "context", [])
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": HINT}}))
 
@@ -888,7 +949,8 @@ def main(argv):
         event = json.load(sys.stdin)
         fn(event)
     except Exception as exc:
-        # Fail open: a non-zero exit other than 2 is a non-blocking error.
+        # Fail open: a non-zero exit other than 2 is a non-blocking error. (run_prompt
+        # itself denies an inverter launch it cannot build a prompt for.)
         print("inversion %s: %s: %s" % (argv[1], type(exc).__name__, exc), file=sys.stderr)
         try:
             log(name, event_name, "error", [], error="%s: %s" % (type(exc).__name__, exc))

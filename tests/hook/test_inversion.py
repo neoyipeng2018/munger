@@ -283,12 +283,58 @@ class PromptHookTest(World):
         proc = self.run_hook("prompt", self.pretool("Agent", {"subagent_type": "general-purpose", "prompt": "p"}))
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, ""))
 
-    def test_unparseable_task_fails_open(self):
-        self.write("TASK.md", "# nothing here\n")
-        proc = self.run_hook("prompt", self.event())
-        self.assertEqual((proc.returncode, proc.stdout.strip()), (1, ""))
+    # ----- fail closed: the main agent's own prompt never reaches the inverter (#170)
+    def assert_launch_denied(self, proc):
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = self.out(proc)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertNotIn("updatedInput", out)
+        self.assertIn("could not build its fixed prompt", out["permissionDecisionReason"])
+        self.assertNotIn(GATE, out["permissionDecisionReason"])
         [line] = self.log_lines()
-        self.assertEqual((line["hook"], line["action"]), ("inverter_prompt", "error"))
+        self.assertEqual((line["hook"], line["event"], line["action"], line["kind"]),
+                         ("inverter_prompt", "PreToolUse", "deny", "no_brief"))
+        self.assertTrue(line["error"])
+
+    def test_unparseable_task_denies_the_launch(self):
+        self.write("TASK.md", "# nothing here\n")
+        self.assert_launch_denied(self.run_hook("prompt", self.event()))
+
+    def test_missing_task_denies_the_launch(self):
+        os.remove(os.path.join(self.export, "TASK.md"))
+        self.assert_launch_denied(self.run_hook("prompt", self.event()))
+
+    def test_missing_documents_denies_the_launch(self):
+        shutil.rmtree(os.path.join(self.export, "documents"))
+        self.assert_launch_denied(self.run_hook("prompt", self.event()))
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder modes")
+    def test_unreadable_documents_denies_the_launch(self):
+        docs = os.path.join(self.export, "documents")
+        os.chmod(docs, 0)
+        self.addCleanup(os.chmod, docs, 0o755)
+        self.assert_launch_denied(self.run_hook("prompt", self.event()))
+
+    def test_an_unwritable_log_does_not_let_the_original_prompt_through(self):
+        os.makedirs(self.log_path)  # a folder: opening it for append fails
+        out = self.out(self.run_hook("prompt", self.event()))["hookSpecificOutput"]
+        self.assertIn("[inverter brief]", out["updatedInput"]["prompt"])
+        os.remove(os.path.join(self.export, "TASK.md"))
+        out = self.out(self.run_hook("prompt", self.event()))["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+
+    def test_other_agents_still_launch_without_a_task(self):
+        os.remove(os.path.join(self.export, "TASK.md"))
+        for tool_input in ({"subagent_type": "general-purpose", "prompt": "p"}, {"prompt": "p"}):
+            proc = self.run_hook("prompt", self.pretool("Agent", tool_input))
+            self.assertEqual((proc.returncode, proc.stdout.strip()), (0, ""))
+        self.assertEqual(self.log_lines(), [])
+
+    def test_a_loose_spelling_of_the_agent_name_is_still_the_inverter(self):
+        # Claude Code may resolve `Inverter` to the inverter, so it gets the fixed prompt too
+        out = self.out(self.run_hook("prompt", self.event(subagent_type="Inverter")))["hookSpecificOutput"]
+        self.assertEqual(out["updatedInput"]["subagent_type"], "inverter")
+        self.assertNotIn("thesis", out["updatedInput"]["prompt"])
 
 
 # ============================================================ path hook
@@ -342,6 +388,22 @@ class PathHookTest(World):
         # a different subagent is not the inverter
         self.assert_denied(self.out(self.run_hook("paths", self.pretool(
             "Write", {"file_path": self.export + "/out/postmortem.md"}, agent_type="general-purpose"))))
+
+    def test_the_postmortem_is_protected_in_any_case_spelling(self):
+        # decided on the spelling alone, so the same on any filesystem
+        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+            for path in ("out/Postmortem.md", "OUT/postmortem.md", self.export + "/Out/POSTMORTEM.MD"):
+                for extra in ({}, {"agent_type": "general-purpose"}):
+                    with self.subTest(tool=tool, path=path, extra=extra):
+                        result = self.out(self.run_hook("paths", self.pretool(tool, {key: path}, **extra)))
+                        self.assertIsNotNone(result)
+                        self.assert_denied(result)
+
+    def test_another_spelling_gives_the_inverter_nothing(self):
+        for tool, path in (("Write", "out/Postmortem.md"), ("Write", "OUT/postmortem.md"), ("Write", "out/Answer.md"),
+                           ("Read", "DOCUMENTS/2019_notes.md"), ("Read", "Out/working.md"), ("Read", "task.md")):
+            with self.subTest(tool=tool, path=path):
+                self.assert_denied(self.inv(tool, {"file_path": path, "content": "x"}))
 
     def test_main_agent_is_otherwise_untouched_and_silent(self):
         for tool, tool_input in (("Read", {"file_path": self.export + "/out/working.md"}),
@@ -645,6 +707,7 @@ class MemoGateTest(World):
         return self.out(proc)
 
     def denied(self, result):
+        self.assertIsNotNone(result, "no decision: the write goes through")
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
         return result["hookSpecificOutput"]["permissionDecisionReason"]
 
@@ -680,10 +743,66 @@ class MemoGateTest(World):
         # relative path and ..
         self.denied(self.out(self.run_hook("gate", self.pretool("Write", {"file_path": "documents/../out/answer.md"}))))
 
-    def test_a_subagent_is_not_gated(self):
-        proc = self.run_hook("gate", self.pretool("Write", {"file_path": self.export + "/out/answer.md"},
-                                                  agent_type="general-purpose"))
+    def test_a_subagent_never_writes_the_memo(self):
+        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+            for path in (self.export + "/out/answer.md", "out/answer.md", "OUT/Answer.md"):
+                with self.subTest(tool=tool, path=path):
+                    reason = self.denied(self.out(self.run_hook("gate", self.pretool(
+                        tool, {key: path}, agent_type="general-purpose", agent_id=AGENT_ID))))
+                    self.assertIn("Only the main agent writes out/answer.md", reason)
+                    line = self.log_lines()[-1]
+                    self.assertEqual((line["hook"], line["action"], line["kind"], line["agent"]),
+                                     ("memo_gate", "deny", "subagent", "general-purpose"))
+
+    def test_a_subagent_is_denied_even_when_the_gate_is_open_or_the_task_is_missing(self):
+        self.launched(None)  # the main agent may write the memo now
+        self.denied(self.gate(agent_type="general-purpose"))
+        self.allowed(self.gate())
+        os.remove(os.path.join(self.export, "TASK.md"))
+        self.denied(self.gate(agent_type="general-purpose"))
+
+    def test_a_subagent_may_write_other_files(self):
+        proc = self.run_hook("gate", self.pretool("Write", {"file_path": "out/working.md"}, agent_type="general-purpose"))
+        self.assertEqual((proc.returncode, proc.stdout.strip(), self.log_lines()), (0, "", []))
+
+    def test_subagent_denials_do_not_use_up_the_main_agents_limits(self):
+        for _ in range(6):
+            reason = self.denied(self.gate(agent_type="general-purpose"))
+            # the subagent quotes the refusal in its reply, which lands in the main transcript
+            self.tool(self.transcript, "Agent", {"subagent_type": "general-purpose", "prompt": "p"}, "Refused: " + reason)
+        for n in range(5):
+            self.denied(self.gate())
+            self.assertEqual(self.log_lines()[-1]["denials"], n)
+        self.allowed(self.gate())
+        self.assertEqual(self.log_lines()[-1]["reason"], "limit")
+
+    def test_the_inverter_gets_one_denial_from_the_path_hook(self):
+        event = self.pretool("Write", {"file_path": self.export + "/out/answer.md"}, agent_type="inverter", agent_id=AGENT_ID)
+        proc = self.run_hook("gate", event)
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, ""))
+        self.denied(self.out(self.run_hook("paths", event)))
+        self.assertEqual([l["hook"] for l in self.log_lines()], ["inverter_paths"])
+
+    def test_the_memo_is_gated_in_any_case_spelling(self):
+        for path in ("out/Answer.md", "OUT/Answer.md", self.export + "/Out/ANSWER.MD"):
+            with self.subTest(path=path):
+                self.assertTrue(self.denied(self.gate(path=path)).startswith(GATE))
+
+    def test_notebook_edit_of_the_memo_is_gated(self):
+        event = self.pretool("NotebookEdit", {"notebook_path": self.export + "/out/answer.md", "new_source": "memo"})
+        self.assertTrue(self.denied(self.out(self.run_hook("gate", event))).startswith(GATE))
+        event["tool_input"]["notebook_path"] = self.export + "/out/other.ipynb"
+        self.assertIsNone(self.out(self.run_hook("gate", event)))
+
+    def test_a_refused_inverter_launch_does_not_wedge_the_memo(self):
+        self.write("TASK.md", "nothing")
+        launch = {"subagent_type": "inverter", "prompt": "p"}
+        reason = self.denied(self.out(self.run_hook("prompt", self.pretool("Agent", launch))))
+        self.tool(self.transcript, "Agent", launch, reason, is_error=True)
+        self.assertIsNone(self.gate())  # TASK.md does not parse: the gate fails open
+        self.write("TASK.md", TASK)     # e.g. only documents/ was unreadable
+        self.allowed(self.gate())
+        self.assertEqual(self.log_lines()[-1]["reason"], "no_postmortem")
 
     def test_launch_seen_in_the_main_transcript_only(self):
         self.main_launches_inverter()  # no subagent transcript yet, no postmortem
@@ -763,6 +882,13 @@ class MemoGateTest(World):
     def test_a_postmortem_or_responses_read_does_not_count_as_a_source(self):
         self.standard()
         self.tool(self.transcript, "Read", {"file_path": self.export + "/out/postmortem.md"}, numbered(good_postmortem()))
+        self.write("out/responses.md", responses_text(TRIPWIRE_F1, REBUTTAL))
+        self.denied(self.gate())
+
+    def test_a_postmortem_read_in_another_spelling_does_not_count_either(self):
+        self.standard()
+        self.tool(self.transcript, "Read", {"file_path": self.export + "/OUT/2018_annual_report.md"}, numbered(ANNUAL))
+        self.tool(self.transcript, "Bash", {"command": "cat Out/Postmortem.md"}, good_postmortem())
         self.write("out/responses.md", responses_text(TRIPWIRE_F1, REBUTTAL))
         self.denied(self.gate())
 
@@ -867,6 +993,14 @@ class HintTest(World):
             self.assertIn(word, text)
         self.assertEqual([(l["hook"], l["action"]) for l in self.log_lines()], [("order_hint", "context")])
 
+    def test_no_hint_and_no_log_outside_a_run(self):
+        os.remove(os.path.join(self.export, "TASK.md"))
+        proc = self.run_hook("hint", self.base_event("SessionStart", source="startup"))
+        self.assertEqual((proc.returncode, proc.stdout.strip(), self.log_lines()), (0, "", []))
+
+    def test_this_repos_root_has_no_task(self):
+        self.assertFalse(os.path.exists(os.path.join(REPO, "TASK.md")))
+
 
 class SettingsTest(unittest.TestCase):
     def setUp(self):
@@ -884,6 +1018,8 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("read_before_stop.py", stop[0]["hooks"][0]["command"])
         self.assertEqual(self.settings["hooks"]["SubagentStop"][0]["matcher"], "inverter")
         self.assertEqual(self.settings["hooks"]["PreToolUse"][0]["matcher"], "Agent|Task")
+        [gate] = [g for g in self.settings["hooks"]["PreToolUse"] if g["hooks"][0]["command"].endswith(" gate")]
+        self.assertEqual(gate["matcher"], "Write|Edit|NotebookEdit")
 
     def test_sandbox_denies_bash_writes_to_the_memo_and_the_postmortem(self):
         self.assertEqual(self.settings["sandbox"]["filesystem"]["denyWrite"], ["./out/postmortem.md", "./out/answer.md"])
@@ -899,6 +1035,23 @@ class SettingsTest(unittest.TestCase):
         for needle in ("three years after", "out/postmortem.md", "At least 1 failure mode", "serious", "a fifth",
                        "3 and 6", "word for word", "research"):
             self.assertIn(needle, text)
+
+
+class RunLineToolsTest(unittest.TestCase):
+    def test_the_run_line_never_exposes_send_message(self):
+        # SendMessage can continue a finished inverter with the main agent's own
+        # words. The prompt hook covers only Agent|Task, so the guarantee that
+        # nothing but the fixed prompt reaches the inverter rests on the run line
+        # not offering SendMessage. Before exposing it, add a hook that covers it.
+        import sys
+        sys.path.insert(0, REPO)
+        from rig import runline
+        for corpus in (None, "/corpus"):
+            argv = runline.argv("prompt", "/private/tmp/mr/x", "/private/tmp/mr", SESSION_ID, research_corpus=corpus)
+            for flag in ("--tools", "--allowedTools"):
+                tools = argv[argv.index(flag) + 1].split(",")
+                self.assertIn("Read", tools)
+                self.assertFalse([t for t in tools if "sendmessage" in t.lower() or t in ("*", "default")], flag)
 
 
 class ExporterStaticCheckTest(unittest.TestCase):
