@@ -23,8 +23,9 @@ Rules (issues #141, #142, #144, #145):
 * prompt: for subagent_type `inverter` the prompt is replaced via updatedInput
   with one built only from TASK.md (company, as-of date, price, shares) and the
   documents folder; the launch is forced into the foreground. If that prompt
-  cannot be built the launch is denied (kind `no_brief`); the memo gate does
-  not then hold the memo.
+  cannot be built the launch is denied (logged as an `error`, kind `no_brief`,
+  so the rig flags the run); once the main agent's own launch has been refused,
+  the memo gate does not hold the memo.
 * paths: the inverter may Read under documents/ and Write only out/postmortem.md
   (and use the `research` tool); everything else is denied. Nobody else may
   write out/postmortem.md, in any upper or lower case spelling.
@@ -660,10 +661,10 @@ def run_prompt(event):
         # Fail closed: without the fixed prompt the main agent's own would go through.
         error = "%s: %s" % (type(exc).__name__, exc)
         print("inversion prompt: " + error, file=sys.stderr)
-        log_or_warn("inverter_prompt", "PreToolUse", "deny", [], kind="no_brief", error=error)
+        log_or_warn("inverter_prompt", "PreToolUse", "error", [], kind="no_brief", error=error)
         deny("The inverter was not launched: the harness could not build its fixed prompt (%s), and no other "
-             "prompt may reach it. Do not try again; carry on without a postmortem and write out/answer.md "
-             "yourself." % error)
+             "prompt may reach it. Do not try again; carry on without a postmortem. The main agent may still "
+             "write out/answer.md." % error)
         return
     new = {"subagent_type": INVERTER, "description": "Write the failure postmortem",
            "prompt": prompt, "run_in_background": False}
@@ -836,7 +837,9 @@ def run_gate(event):
     root = os.path.realpath(project_dir)
     if not same_file(target(event), os.path.join(root, "out", "answer.md")):
         return
-    if agent:
+    if event.get("agent_id"):
+        # agent_id marks a subagent's call; agent_type alone can also be the main
+        # agent of a `claude --agent` session, which is gated like any other.
         # No GATE_PREFIX here: the subagent's reply lands in the main transcript,
         # where denials_so_far would count it against the main agent.
         log_or_warn("memo_gate", "PreToolUse", "deny", [], kind="subagent", agent=agent)

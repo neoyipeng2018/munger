@@ -293,7 +293,7 @@ class PromptHookTest(World):
         self.assertNotIn(GATE, out["permissionDecisionReason"])
         [line] = self.log_lines()
         self.assertEqual((line["hook"], line["event"], line["action"], line["kind"]),
-                         ("inverter_prompt", "PreToolUse", "deny", "no_brief"))
+                         ("inverter_prompt", "PreToolUse", "error", "no_brief"))  # `error`: rig/validity.py flags the run
         self.assertTrue(line["error"])
 
     def test_unparseable_task_denies_the_launch(self):
@@ -756,18 +756,19 @@ class MemoGateTest(World):
 
     def test_a_subagent_is_denied_even_when_the_gate_is_open_or_the_task_is_missing(self):
         self.launched(None)  # the main agent may write the memo now
-        self.denied(self.gate(agent_type="general-purpose"))
+        self.denied(self.gate(agent_type="general-purpose", agent_id=AGENT_ID))
         self.allowed(self.gate())
         os.remove(os.path.join(self.export, "TASK.md"))
-        self.denied(self.gate(agent_type="general-purpose"))
+        self.denied(self.gate(agent_type="general-purpose", agent_id=AGENT_ID))
 
     def test_a_subagent_may_write_other_files(self):
-        proc = self.run_hook("gate", self.pretool("Write", {"file_path": "out/working.md"}, agent_type="general-purpose"))
+        proc = self.run_hook("gate", self.pretool("Write", {"file_path": "out/working.md"}, agent_type="general-purpose",
+                                                  agent_id=AGENT_ID))
         self.assertEqual((proc.returncode, proc.stdout.strip(), self.log_lines()), (0, "", []))
 
     def test_subagent_denials_do_not_use_up_the_main_agents_limits(self):
         for _ in range(6):
-            reason = self.denied(self.gate(agent_type="general-purpose"))
+            reason = self.denied(self.gate(agent_type="general-purpose", agent_id=AGENT_ID))
             # the subagent quotes the refusal in its reply, which lands in the main transcript
             self.tool(self.transcript, "Agent", {"subagent_type": "general-purpose", "prompt": "p"}, "Refused: " + reason)
         for n in range(5):
@@ -775,6 +776,17 @@ class MemoGateTest(World):
             self.assertEqual(self.log_lines()[-1]["denials"], n)
         self.allowed(self.gate())
         self.assertEqual(self.log_lines()[-1]["reason"], "limit")
+
+    def test_the_main_agent_of_an_agent_session_is_gated_not_refused(self):
+        # `claude --agent X` sets agent_type on the main agent too, without agent_id
+        for n in range(5):
+            self.assertTrue(self.denied(self.gate(agent_type="analyst")).startswith(GATE))
+            self.assertEqual(self.log_lines()[-1]["denials"], n)
+        self.allowed(self.gate(agent_type="analyst"))
+
+    def test_an_unwritable_log_does_not_let_a_subagent_write_the_memo(self):
+        os.makedirs(self.log_path)  # a folder: opening it for append fails
+        self.denied(self.gate(agent_type="general-purpose", agent_id=AGENT_ID))
 
     def test_the_inverter_gets_one_denial_from_the_path_hook(self):
         event = self.pretool("Write", {"file_path": self.export + "/out/answer.md"}, agent_type="inverter", agent_id=AGENT_ID)
@@ -791,6 +803,9 @@ class MemoGateTest(World):
     def test_notebook_edit_of_the_memo_is_gated(self):
         event = self.pretool("NotebookEdit", {"notebook_path": self.export + "/out/answer.md", "new_source": "memo"})
         self.assertTrue(self.denied(self.out(self.run_hook("gate", event))).startswith(GATE))
+        event["tool_input"]["file_path"] = self.export + "/out/working.md"  # notebook_path is the one it edits
+        self.assertTrue(self.denied(self.out(self.run_hook("gate", event))).startswith(GATE))
+        del event["tool_input"]["file_path"]
         event["tool_input"]["notebook_path"] = self.export + "/out/other.ipynb"
         self.assertIsNone(self.out(self.run_hook("gate", event)))
 
@@ -801,6 +816,11 @@ class MemoGateTest(World):
         self.tool(self.transcript, "Agent", launch, reason, is_error=True)
         self.assertIsNone(self.gate())  # TASK.md does not parse: the gate fails open
         self.write("TASK.md", TASK)     # e.g. only documents/ was unreadable
+        self.allowed(self.gate())
+        self.assertEqual(self.log_lines()[-1]["reason"], "no_postmortem")
+
+    def test_a_loosely_spelled_launch_counts_as_a_launch(self):
+        self.tool(self.transcript, "Agent", {"subagent_type": "Inverter", "prompt": "p"}, "refused", is_error=True)
         self.allowed(self.gate())
         self.assertEqual(self.log_lines()[-1]["reason"], "no_postmortem")
 
