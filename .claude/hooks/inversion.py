@@ -846,9 +846,9 @@ def run_gate(event):
 
 HINT = ("Order of work for this task: read the documents; launch the `inverter` subagent (Agent tool, "
         "subagent_type \"inverter\") before you write the memo, because it writes out/postmortem.md; answer each "
-        "serious failure mode in out/responses.md (a sourced rebuttal or a tripwire with metric, threshold and "
-        "check); then write out/answer.md, carrying each serious failure mode and your response into its "
-        "inversion section. Writing out/answer.md is refused until then.")
+        "serious failure mode in out/responses.md; then write out/answer.md, carrying each serious failure mode "
+        "and your response into its inversion section. Writing out/answer.md is refused until then.\n"
+        + RESPONSES_FORMAT + "\nUse exactly these labels, one line each; a section with other labels does not count.")
 
 
 def run_hint(event):
