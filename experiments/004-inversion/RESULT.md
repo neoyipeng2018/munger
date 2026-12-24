@@ -11,12 +11,17 @@ The likely path: the inverter, told to search outside parties the dossier names,
 Caveats:
 
 - Three cases with one planted risk each. One case did not move at all.
+- The lift rests mostly on C03 (0 of 5 to 4 of 5 runs) and C02 (2 of 5 to 4 of 5). Counts this small move by one or two runs. PREREG records that the second case named the risk in 3 of 3 admission baseline runs, twice, yet C02 (if that is the same case) named it in only 2 of 5 scored baseline runs, so baseline noise on a case is large.
+- C01 is not explained by retrieval: the treatment retrieved the risk's document in 5 of 5 runs (baseline 2 of 5), but the postmortem named the risk's party in 0 of 5 and the named rate stayed 1 of 5. Retrieval is therefore not sufficient, and the "likely path" above is supported only by C02 and C03.
+- The verdict mix shifted: buy 6 to 4, pass 8 to 10 (too_hard 1 in both). Defensible verdicts did not fall, but the treatment leans toward pass.
+- Cost: the median rose 9.9% but the mean rose 19.1% ($4.40 to $5.23); two baseline C01 runs were short ($1.53 and $2.15) and the median hides that.
 - The 50% misses-fixed condition was met with nothing to spare (6 of 12).
 - The sign-flip p = 0.25 is report-only and carries no vote. It covers only 3 traps.
 - The inverter brief was strengthened after the pilot outcomes were seen (disclosed in PREREG).
 - Named counts a risk that is named and then dismissed, so a wrong rebuttal still scores.
 - The design decisions on #145 and #146 were made by Claude under the owner's delegation.
-- The build and the run were done by subagents in one session; the addition branch was not independently reviewed.
+- The build and the run were done by subagents in one session. The addition branch was reviewed independently only after the result was written (review comment on PR #169); the harness was frozen and merges as tested.
+- The baseline main agent's research-call counts (12 to 30 per run) come from private run telemetry and are not in `results.public.json`.
 - 9 infra-failed treatment attempts were retired after the account's usage limit (3 slot resets).
 
 ## Next step
