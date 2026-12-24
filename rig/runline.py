@@ -56,6 +56,15 @@ root nor anything inside the export). The login is the normal one Claude
 Code stores (#13), not one passed in a variable. Stdin is ``/dev/null``;
 cwd is the export.
 
+Research tool (#159): when a case has an extra corpus, the run line adds
+``--mcp-config`` (one stdio server, ``research``, started by Claude Code
+outside the sandbox as ``/usr/bin/python3 -I rig/research_server.py
+<corpus folder>``) and ``mcp__research__research`` to ``--allowedTools``
+(``--tools`` is built-ins only and stays the same). ``--strict-mcp-config`` stays,
+so that is the only server. The corpus folder is a copy in the run directory
+(under ``/Users``, so the sandbox hides it from ``Read`` and ``Bash``); it is never in the
+export. Without a corpus the line is unchanged.
+
 This is one of the RUNNER_VERSION files (see rig/version.py): any change to
 it changes the runner version.
 """
@@ -63,6 +72,7 @@ it changes the runner version.
 import json
 import re
 import shlex
+from pathlib import Path
 
 from rig import paths
 
@@ -133,6 +143,12 @@ PROMPT_SUFFIX = ("\n\nThe documents folder is {export}/documents. It holds these
 
 CLAUDE = "claude"
 
+# The research tool (#159).
+RESEARCH_SERVER_NAME = "research"
+RESEARCH_TOOL = "mcp__research__research"
+RESEARCH_PYTHON = "/usr/bin/python3"
+RESEARCH_SERVER = str(Path(__file__).resolve().parent / "research_server.py")
+
 
 def settings(export, export_root):
     """The ``--settings`` string: #18's, plus ``denyRead`` on the export root,
@@ -176,16 +192,26 @@ def prompt(task_text, export, documents):
     return task_text + PROMPT_SUFFIX.format(export=export, documents=document_list(documents))
 
 
-def argv(prompt_text, export, export_root, session_id, claude=CLAUDE):
-    """The full command, ``claude`` first."""
+def mcp_config(corpus_dir, server=None):
+    """The ``--mcp-config`` JSON: the ``research`` stdio server over ``corpus_dir``."""
+    return json.dumps({"mcpServers": {RESEARCH_SERVER_NAME: {
+        "type": "stdio", "command": RESEARCH_PYTHON,
+        "args": ["-I", server or RESEARCH_SERVER, str(corpus_dir)]}}}, separators=(",", ":"))
+
+
+def argv(prompt_text, export, export_root, session_id, claude=CLAUDE, research_corpus=None):
+    """The full command, ``claude`` first. ``research_corpus``: the corpus folder to
+    serve through the research tool (:func:`mcp_config`), or None."""
     tools = ",".join(TOOLS)
+    allowed = ",".join(TOOLS + (RESEARCH_TOOL,)) if research_corpus else tools
+    mcp = ["--mcp-config", mcp_config(research_corpus)] if research_corpus else []
     return ([claude, "-p", prompt_text,
              "--model", MODEL,
              "--effort", EFFORT,
-             "--setting-sources", SETTING_SOURCES,
+             "--setting-sources", SETTING_SOURCES] + mcp + [
              "--strict-mcp-config",
              "--tools", tools,
-             "--allowedTools", tools,
+             "--allowedTools", allowed,
              "--permission-mode", PERMISSION_MODE,
              "--settings", settings(export, export_root),
              "--disallowedTools"] + disallowed_tools(export) +
@@ -232,12 +258,16 @@ def _quote(token):
     return token if _PLAIN.match(token) else shlex.quote(token)
 
 
-def command_text():
+def command_text(research=False):
     """The run line as a shell command with placeholders for the per-run values:
     ``{EXPORT}`` (the export), ``{EXPORT_ROOT}``, ``{PROMPT}``, ``{SESSION_ID}``
-    and ``{RUN_DIR}`` (the run directory)."""
+    and ``{RUN_DIR}`` (the run directory). ``research``: the line as it is for a
+    case with an extra corpus, with ``{RESEARCH_SERVER}`` and ``{RESEARCH_CORPUS}``."""
     run_dir = "{RUN_DIR}"
-    parts = argv("{PROMPT}", "{EXPORT}", "{EXPORT_ROOT}", "{SESSION_ID}")
+    parts = argv("{PROMPT}", "{EXPORT}", "{EXPORT_ROOT}", "{SESSION_ID}",
+                 research_corpus="{RESEARCH_CORPUS}" if research else None)
+    if research:
+        parts = [p.replace(RESEARCH_SERVER, "{RESEARCH_SERVER}") for p in parts]
     env = env_additions(paths.export_addition_log_file("{EXPORT}"))
     lines = ["cd {EXPORT} &&",
              " ".join("%s=%s" % (k, _quote(v)) for k, v in env.items())]

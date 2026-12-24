@@ -51,7 +51,8 @@ from the run-line constants (rig/runline.py), never from the branch; every
 * ``init_claude_code_version`` = ``runline.CLAUDE_CODE_VERSION``;
 * ``init_model`` = ``runline.MODEL``;
 * ``init_tools``: the same set as ``runline.TOOLS`` (order ignored);
-* ``init_mcp_servers``: an empty list;
+* ``init_mcp_servers``: an empty list (a run with the research tool, #159: only the
+  connected ``research`` server; ``init_tools`` then also holds ``mcp__research__research``);
 * ``init_plugins``: a list of builtin plugins only (:func:`builtin_plugin`);
 * ``init_memory_paths``: empty or absent;
 * ``init_cwd`` = the run's export;
@@ -284,7 +285,8 @@ def _infra_checks(checks, record, run_dir, events, problems, inits):
 
 
 def _init_checks(checks, record, inits):
-    expected_tools = sorted(runline.TOOLS)
+    research = isinstance(record.get("research"), dict) and record["research"].get("served")
+    expected_tools = sorted(runline.TOOLS + ((runline.RESEARCH_TOOL,) if research else ()))
 
     def each(name, test):
         problems = []
@@ -321,6 +323,16 @@ def _init_checks(checks, record, inits):
             return None if got == [] else "%s is %s" % (key, _short(json.dumps(got)))
         return test
 
+    def research_server(init):
+        got = field(init, "mcp_servers")
+        if got is _MISSING:
+            return "mcp_servers is missing"
+        ok = (isinstance(got, list) and len(got) == 1 and isinstance(got[0], dict)
+              and got[0].get("name") == runline.RESEARCH_SERVER_NAME
+              and got[0].get("status") == "connected")
+        return None if ok else "mcp_servers is %s, expected only a connected research server" % (
+            _short(json.dumps(got)))
+
     def plugins(init):
         got = field(init, "plugins")
         if not isinstance(got, list):
@@ -345,7 +357,7 @@ def _init_checks(checks, record, inits):
     each("init_claude_code_version", equal("claude_code_version", runline.CLAUDE_CODE_VERSION))
     each("init_model", equal("model", runline.MODEL))
     each("init_tools", tools)
-    each("init_mcp_servers", empty_list("mcp_servers"))
+    each("init_mcp_servers", research_server if research else empty_list("mcp_servers"))
     each("init_plugins", plugins)
     each("init_memory_paths", memory)
     each("init_cwd", equal("cwd", record.get("export")))

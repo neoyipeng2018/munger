@@ -1181,6 +1181,50 @@ resume).
   replaces_run_id}`, oldest first. It is a report: the index and the reuse
   record decide what is done.
 
+## Research tool (extra corpus, `rig findable`)
+
+#159, for experiment 004. A case may have an **extra corpus**: `cases/<id>/corpus/X01.md` ... `X25.md`
+in the case repo, each with YAML front matter holding exactly `id` (the file stem), `title` and
+`date` (`YYYY-MM-DD`, on or before the case's `as_of`), then a Markdown body. Corpus documents carry no
+sensors. A case has a corpus exactly when `cases/<id>/corpus/` exists at the ref; a case without one
+behaves byte-for-byte as before (no new record key, no new run-line option).
+
+- **Never exported.** The exporter copies `TASK.md` and `documents/` only. `rig check` ignores the corpus
+  (its rules read `documents/`), and the check rule `task_render` expects the corpus wording below.
+- **Hashes.** The corpus is inside the case tree hash (`cases/<id>` is a git tree), so a changed corpus
+  changes `case_tree`, the case-set version and baseline reuse, and a key written against the old tree
+  must be rewritten. `caseset.corpus_tree_hash(case, commit=)` (None without a corpus) is the git tree hash
+  of `cases/<id>/corpus`; the run record carries it.
+- **TASK.md wording** (`rig/cases.py`, `CORPUS_OLD`/`CORPUS_NEW`). For a case with a corpus the render
+  replaces the template's sentence "Use only the documents in the `documents/` folder." with the sentence
+  naming the `research` tool. The shared template is untouched; `rig render` and `rig render --check` apply
+  it by the case's `corpus/` directory.
+- **Server** (`rig/research_server.py`, a RUNNER_FILES module; stdlib only, no `rig` imports). Claude
+  Code starts it, outside the sandbox, as `/usr/bin/python3 -I rig/research_server.py <corpus dir>`. It
+  speaks MCP over stdio, name `research`, one tool `research(query: string)` (the agent sees
+  `mcp__research__research`) with a neutral description. Backend (`Bm25Backend`, behind the `Backend.search`
+  seam, so a web-search backend can replace it): passages of about 200 words packed from paragraphs,
+  lowercase `[a-z0-9]+` tokens, BM25 (k1 1.5, b 0.75), top 5, ties by document id then passage position;
+  each result shows id, title, date and the passage; there is no way to fetch a whole document.
+- **Run line.** Only for a case with a corpus: `--mcp-config` (one stdio server) before `--strict-mcp-config`
+  (kept), and `mcp__research__research` appended to `--allowedTools` only (`--tools` lists built-ins and is
+  unchanged). That makes it callable under `dontAsk`, by the main agent and by subagents that list it.
+  The runner copies the corpus at the export's case commit into `<run dir>/research-corpus/` (under the
+  private root, so under `/Users`: the sandbox and the `Read(//Users/**)` deny hide it and the server
+  code from the agent; never in the export), checks it loads, and passes that folder to the server. A
+  malformed corpus refuses the run. The record gains `research: {served, corpus_hash, corpus_dir, server,
+  tool}`; validity then expects `mcp__research__research` in the init tools and exactly one connected
+  `research` server in `mcp_servers`. `rig init --research` renders the run line with the wiring in PREREG
+  (placeholders `{RESEARCH_SERVER}` and `{RESEARCH_CORPUS}`).
+- **`rig findable <case> [--ref]`** (`rig/findable.py`, not a RUNNER_FILES module). Reads
+  `keys/<case>.risk.json` (`carrier`, `party`, `detail`, `queries`, `company_query`) and checks the
+  corpus shape (exactly `X01`..`X25`, valid front matter, dates not after `as_of`), then passes (exit 0) if at
+  least one query returns a passage of the carrier among the top 5 and `company_query` alone does not.
+  Working copy by default, `--ref` for `MUNGER_CASES_REF`.
+- **Env overrides** work as for every command: `MUNGER_CASES=<repo> MUNGER_CASES_REF=<ref> MUNGER_PRIVATE=<dir>`.
+- Tests: `tests/test_research.py`. The live wiring is not unit-testable (the fake claude starts no servers);
+  it was proven by hand on a throwaway case (see the PR).
+
 ## Case check (`rig check <case>`)
 
 `rig/check.py` (#24) flags every rule of story 64 plus symlinks and file

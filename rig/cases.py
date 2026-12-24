@@ -26,7 +26,8 @@ import difflib
 import re
 
 from rig import paths
-from rig.caseset import CaseError, case_tree_hash, check_case_id, read_at, resolve_ref
+from rig.caseset import (CaseError, case_tree_hash, check_case_id, corpus_tree_hash, read_at,
+                          resolve_ref)
 from rig.yaml_subset import YamlSubsetError, loads
 
 FIELDS = ("company", "as_of", "price", "currency", "shares_in_issue")
@@ -101,9 +102,23 @@ def long_date(iso):
     return "%d %s %d" % (d.day, MONTHS[d.month - 1], d.year)
 
 
-def render_task(template, case, source="case.yaml", template_source="TASK_TEMPLATE.md"):
-    """Fill ``template`` from the ``case.yaml`` mapping ``case``."""
+CORPUS_OLD = "Use only the documents in the `documents/` folder."
+CORPUS_NEW = ("Use only the documents in the `documents/` folder and what the `research` tool "
+              "returns. The `research` tool searches outside publications (filings by other "
+              "companies, regulators' notices, trade press) dated on or before today's date; "
+              "give it a plain-language query.")
+
+
+def render_task(template, case, source="case.yaml", template_source="TASK_TEMPLATE.md",
+                corpus=False):
+    """Fill ``template`` from the ``case.yaml`` mapping ``case``. ``corpus``: the case has
+    an extra corpus (#159), so :data:`CORPUS_OLD` becomes :data:`CORPUS_NEW`."""
     case = _validate(case, source)
+    if corpus:
+        if template.count(CORPUS_OLD) != 1:
+            raise CaseError("%s: must hold the sentence %r exactly once for a case with a corpus"
+                            % (template_source, CORPUS_OLD))
+        template = template.replace(CORPUS_OLD, CORPUS_NEW)
     values = {
         "as_of_long": long_date(case["as_of"]),
         "company": case["company"],
@@ -142,7 +157,8 @@ def render(case_id, env=None):
         if text is None:
             raise CaseError("missing %s" % path)
     case = parse_case_yaml(case_text, str(yaml_path))
-    out = render_task(template, case, str(yaml_path), str(template_path))
+    out = render_task(template, case, str(yaml_path), str(template_path),
+                      corpus=(paths.case_dir(case_id, env) / "corpus").is_dir())
     task = paths.task_file(case_id, env)
     if task.is_symlink():
         raise CaseError("%s is a symlink; refusing to write through it" % task)
@@ -181,7 +197,8 @@ def check(case_id, env=None):
     if absent:
         problems.append("%s: missing at %s=%s: %s" % (case_id, paths.CASES_REF, ref, ", ".join(absent)))
     else:
-        fresh = render_task(texts[1], parse_case_yaml(texts[0], labels[0]), labels[0], labels[1])
+        fresh = render_task(texts[1], parse_case_yaml(texts[0], labels[0]), labels[0], labels[1],
+                            corpus=corpus_tree_hash(case_id, env, commit=commit) is not None)
         if fresh != texts[2]:
             problems.append("%s: %s differs from a fresh render of case.yaml and TASK_TEMPLATE.md "
                             "at %s (%s)\n%s" % (case_id, labels[2], ref, commit[:12],
@@ -194,7 +211,8 @@ def check(case_id, env=None):
         problems.append("%s: missing in the working copy: %s" % (case_id, ", ".join(absent)))
     else:
         fresh = render_task(texts[1], parse_case_yaml(texts[0], str(files[0])),
-                            str(files[0]), str(files[1]))
+                            str(files[0]), str(files[1]),
+                            corpus=(paths.case_dir(case_id, env) / "corpus").is_dir())
         if fresh != texts[2]:
             problems.append("%s: %s in the working copy differs from a fresh render; run "
                             "`python3 -m rig render %s`\n%s" % (case_id, files[2], case_id,

@@ -136,15 +136,20 @@ def _points(x):
     return "%g" % round(x * 100, 6)
 
 
-def render_run_line():
-    """PREREG's ## Run line body, from ``rig/runline.py`` (no environment-dependent text)."""
+RESEARCH_NOTE = """
+- Research tool (#159): `{tool}` is added to `--allowedTools` only (not `--tools`, which lists built-ins), and `--mcp-config` serves one stdio server, `research`, over the case's extra corpus. `{{RESEARCH_SERVER}}` is `rig/research_server.py`; `{{RESEARCH_CORPUS}}` is a copy of `cases/<case>/corpus/` in the run directory (`research-corpus/`), outside the export and hidden from `Read` and `Bash`. A case without a corpus runs without these two lines."""
+
+
+def render_run_line(research=False):
+    """PREREG's ## Run line body, from ``rig/runline.py`` (no environment-dependent text).
+    ``research``: show the run line as it is for a case with an extra corpus (#159)."""
     return """\
 The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
 
 - Model: `{model}`
 - Effort: `{effort}`
 - Max turns: {max_turns}
-- Tools: `{tools}` (both `--tools` and `--allowedTools`)
+- Tools: `{tools}` (both `--tools` and `--allowedTools`){research_tool}
 
 ```sh
 {command}
@@ -158,7 +163,8 @@ The same for both arms and every run; rig constants in `rig/runline.py` (#26), s
 - `--settings` and `--disallowedTools` are #18's verbatim (`{settings_18}` and {disallowed_18}), plus #26's additions: `denyRead` on the export root with `allowRead` for this run's export only; `denyWrite` on the export's read-only paths; `Edit`/`Write` deny rules on the export's `.claude/**`, `CLAUDE.md` and `AGENTS.md`; `chmod`/`chflags` denied; and `permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`, which keep the (unsandboxed) file tools inside the export.
 - Before each run the rig refuses if any parent folder of the export holds a `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, or if the export root is under `/Users`, a symlink, not owned by the user, or writable by group or others.""".format(
         model=runline.MODEL, effort=runline.EFFORT, max_turns=runline.MAX_TURNS,
-        tools=",".join(runline.TOOLS), command=runline.command_text(),
+        tools=",".join(runline.TOOLS), command=runline.command_text(research=research),
+        research_tool=RESEARCH_NOTE.format(tool=runline.RESEARCH_TOOL) if research else "",
         default_root=paths.DEFAULTS[paths.EXPORT_ROOT],
         suffix=runline.PROMPT_SUFFIX.format(export="{EXPORT}",
                                             documents="{DOCUMENTS}").replace("\n", "\\n"),
@@ -167,7 +173,7 @@ The same for both arms and every run; rig constants in `rig/runline.py` (#26), s
 
 
 def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
-                  case_set_version=None, rule_name=None):
+                  case_set_version=None, rule_name=None, research=False):
     """The PREREG.md text. Rule values are read from the constants at call time.
 
     ``rule_name`` (default ``rule.DEFAULT_RULE``) picks the rule sections:
@@ -185,7 +191,7 @@ def render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
         "case_set_version": case_set_version or rule.PENDING_MARK,
     }).rstrip("\n")
     render = _render_margin if rule_name == "margin" else _render_sign_flip
-    return render(name, branch, metric, direction, hypothesis, cases, runs, parameters)
+    return render(name, branch, metric, direction, hypothesis, cases, runs, parameters, research)
 
 
 _HEADER = """\
@@ -244,13 +250,13 @@ _RUN_HANDLING = """\
 """
 
 
-def _shared(name, branch, metric, direction, hypothesis, runs, parameters):
+def _shared(name, branch, metric, direction, hypothesis, runs, parameters, research=False):
     """The parts both rules render the same: (header, design tail, stable-read, run handling)."""
     values = dict(
         name=name, branch=branch, baseline=BASELINE_BRANCH, parameters_title=PARAMETERS,
         parameters=parameters, hypothesis=hypothesis.strip(), metric=metric,
         metric_text=rule.METRIC_TEXT[metric], direction=direction, runs=runs,
-        run_line=render_run_line(), stable=_pct(rule.STABLE_READ),
+        run_line=render_run_line(research), stable=_pct(rule.STABLE_READ),
         stable_runs=int(math.ceil(rule.STABLE_READ * runs - 1e-9)), flag=rule.FLAG_MAX_READS,
         confirm=rule.CONFIRM_RUNS, fisher="%g" % rule.FISHER_ALPHA,
         parallel=rule.MAX_PARALLEL_RUNS)
@@ -258,9 +264,10 @@ def _shared(name, branch, metric, direction, hypothesis, runs, parameters):
                                                _RUN_HANDLING))
 
 
-def _render_sign_flip(name, branch, metric, direction, hypothesis, cases, runs, parameters):
+def _render_sign_flip(name, branch, metric, direction, hypothesis, cases, runs, parameters,
+                      research=False):
     header, design_tail, stable, handling = _shared(name, branch, metric, direction,
-                                                    hypothesis, runs, parameters)
+                                                    hypothesis, runs, parameters, research)
     lift = _points(stats.TARGET_LIFT)
     floor = _points(rule.LIFT_FLOOR)
     diagnostics = "\n".join("- %s." % d for d in rule.DIAGNOSTICS)
@@ -324,9 +331,10 @@ The mean lift is reported with a {level} two-sided sign-flip interval by test in
     ) + handling
 
 
-def _render_margin(name, branch, metric, direction, hypothesis, cases, runs, parameters):
+def _render_margin(name, branch, metric, direction, hypothesis, cases, runs, parameters,
+                   research=False):
     header, design_tail, stable, handling = _shared(name, branch, metric, direction,
-                                                    hypothesis, runs, parameters)
+                                                    hypothesis, runs, parameters, research)
     lift = _points(rule.MARGIN_LIFT)
     share = _pct(rule.MARGIN_FIXED_SHARE)
     diagnostics = "\n".join("- %s." % d for d in rule.MARGIN_DIAGNOSTICS + rule.DIAGNOSTICS)
@@ -655,7 +663,7 @@ def check_case_set(metric, rule_name, cases, case_set_version, env=None):
 
 
 def init(branch, slug, metric, direction, hypothesis, cases=None, runs=None,
-         case_set_version=None, cwd=".", env=None, rule_name=None):
+         case_set_version=None, cwd=".", env=None, rule_name=None, research=False):
     """Create the experiment; returns a summary dict. Raises InitError."""
     rule_name = rule.DEFAULT_RULE if rule_name is None else rule_name
     problem = design_problem(metric, rule_name, cases)
@@ -687,7 +695,7 @@ def init(branch, slug, metric, direction, hypothesis, cases=None, runs=None,
     folder = exps / name
     private = paths.private_experiment_dir(name, env)
     text = render_prereg(name, branch, metric, direction, hypothesis, cases, runs,
-                         case_set_version, rule_name=rule_name)
+                         case_set_version, rule_name=rule_name, research=research)
     rel = "%s/%s/%s" % (paths.EXPERIMENTS, name, PREREG)
 
     # The private root is shared by every branch and worktree: the twin
@@ -775,6 +783,8 @@ def configure(parser):
                         % (rule.N_CASES, rule.MARGIN_N_CASES, stats.MIN_CASES))
     parser.add_argument("--runs", type=_positive(rule.MIN_RUNS_PER_CASE, "--runs"), default=None,
                         help="runs per case per arm (default %d)" % rule.RUNS_PER_CASE)
+    parser.add_argument("--research", action="store_true",
+                        help="the cases have an extra corpus: show the research tool in the run line (#159)")
     parser.add_argument("--case-set-version", default=None, type=_case_set_version,
                         help="case-set version (rig set-version); left %s if omitted" % rule.PENDING_MARK)
 
@@ -788,7 +798,7 @@ def run(args):
     try:
         out = init(args.branch, args.slug, args.metric, args.direction, args.hypothesis,
                    cases=args.cases, runs=args.runs, case_set_version=args.case_set_version,
-                   rule_name=args.rule)
+                   rule_name=args.rule, research=args.research)
     except InitError as e:
         print("rig init: %s" % e, file=sys.stderr)
         return 1

@@ -13,7 +13,7 @@ import argparse
 import json
 import sys
 
-from rig import cases, caseset, check, experiment, keys, leak, paths, score, version
+from rig import cases, caseset, check, experiment, findable, keys, leak, paths, score, version
 
 EXIT_NOT_IMPLEMENTED = 3
 
@@ -265,6 +265,10 @@ def build_parser():
     p = sub.add_parser("check", help="run the case check script on a case (every rule of story 64)")
     check.configure(p)
     p.set_defaults(func=check.run)
+    p = sub.add_parser("findable", help="check a case's extra corpus and that its planted risk is "
+                                        "findable through the research tool (needs keys/<case>.risk.json)")
+    findable.configure(p)
+    p.set_defaults(func=findable.run)
     p = sub.add_parser("set-version", help="print the case-set version for cases/SET at MUNGER_CASES_REF")
     p.set_defaults(func=cmd_set_version)
     p = sub.add_parser("key", help="validate answer keys (key check <case>)")

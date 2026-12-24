@@ -224,6 +224,13 @@ def run_addition_log_file(run_dir):
     return Path(run_dir) / "addition-log.jsonl"
 
 
+def run_research_corpus_dir(run_dir):
+    """``research-corpus/`` in a run directory (#159): the case's extra corpus as of
+    the run's case commit, which the research server reads. Under the private root
+    (so under ``/Users``, hidden from the run's Read and Bash), never in the export."""
+    return Path(run_dir) / "research-corpus"
+
+
 def run_session_dir(run_dir):
     """``session/`` in a run directory: the persisted session collection (#27)
     copied, ``<session>.jsonl`` and ``subagents/``."""
