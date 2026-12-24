@@ -444,11 +444,14 @@ class _Checker:
             # The server opens files with universal newlines.
             text = "\n".join(self.read_text(self.env_path(rel)).replace("\r\n", "\n").split("\r"))
             try:
-                body = research_server.parse_document(text, name).body
+                doc = research_server.parse_document(text, name)
             except research_server.CorpusError as exc:
-                self.add("corpus_paragraph", rel, None, "cannot be parsed: %s" % exc)
+                # Without the "(got <line>)" tail: corpus text is never printed.
+                self.add("corpus_paragraph", rel, None, "cannot be parsed: %s" % str(exc).split(" (got ")[0])
                 continue
-            for passage in research_server.passages(body):
+            if doc.id != name[:-3]:  # load_corpus refuses it
+                self.add("corpus_paragraph", rel, None, "its id does not match the file name")
+            for passage in research_server.passages(doc.body):
                 words = len(passage.split())
                 if words > limit:
                     self.add("corpus_paragraph", rel, None,

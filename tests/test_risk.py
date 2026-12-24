@@ -100,6 +100,13 @@ class Named(RiskBase):
         self.assertEqual(risk.named("The party sold art and took a loan.", r), 1)
         self.assertEqual(risk.named("It owes 250 million on a loan.", dict(r, party=["50 million"])), 0)
 
+    def test_a_number_starts_after_a_letter_but_not_inside_a_number(self):
+        r = dict(RISK, party=["orbit"], detail=["50m"])
+        for text in ("GBP50m", "US$50m", "\u00a350m", "(50m)", "50mn"):
+            self.assertEqual(risk.named("Orbit owes " + text, r), 1, text)
+        for text in ("250m", "1,50m", "3.50m", "GBP250m"):
+            self.assertEqual(risk.named("Orbit owes " + text, r), 0, text)
+
     def test_the_end_of_a_wording_is_open(self):
         r = dict(RISK, party=["supplier"], detail=["guarantee"])
         self.assertEqual(risk.named("Two suppliers are guaranteed.", r), 1)
@@ -112,6 +119,8 @@ class Named(RiskBase):
     def test_a_letter_with_an_accent_is_part_of_the_word(self):
         r = dict(RISK, party=["tat"], detail=["loan"])
         self.assertEqual(risk.named("\u00e9tat loan", r), 0)
+        self.assertEqual(risk.named("e\u0301tat loan", r), 0)  # decomposed
+        self.assertEqual(risk.named("e\u0301tat loan", dict(r, party=["\u00e9tat"])), 1)
 
     def test_a_wording_that_starts_with_a_non_word_character_matches_anywhere(self):
         r = dict(RISK, party=["orbit"], detail=["\u00a350m", "(put", "-linked"])

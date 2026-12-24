@@ -398,6 +398,16 @@ class CaseTools(unittest.TestCase):
         (self.world.cases_repo / rel).write_text("no front matter\n", encoding="utf-8")
         self.assertEqual([v["file"] for v in self.corpus_violations()], [rel])
 
+    def test_check_rejects_an_id_that_is_not_the_file_name_and_prints_no_corpus_text(self):
+        p = self.world.cases_repo / "cases/C01/corpus/X05.md"
+        p.write_text(doc_text("X06", "Piece 5", "2012-01-01", "short"), encoding="utf-8")
+        [got] = self.corpus_violations()
+        self.assertIn("id does not match", got["detail"])
+        p.write_text("---\nid: X05\nnotes: SECRET\n---\nshort\n", encoding="utf-8")
+        [got] = self.corpus_violations()
+        self.assertIn("cannot be parsed", got["detail"])
+        self.assertNotIn("SECRET", got["detail"])
+
     def test_serving_still_accepts_a_long_paragraph(self):
         with support.TempDir() as tmp:
             (tmp / "X01.md").write_text(doc_text("X01", "T", "2012-01-01", "word " * 300),

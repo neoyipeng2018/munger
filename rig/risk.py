@@ -21,8 +21,10 @@ Per run (:func:`score_run`), each a 0/1:
   straight quotes alike, hyphen, en dash, em dash and minus alike. A wording
   must start at the start of a word, but may end inside one: "art" is not in
   "party", "supplier" is in "suppliers". Words are runs of letters and digits
-  (so ``_`` emphasis does not hide one); a wording that itself starts with
-  another character ("£50m") matches anywhere. The same matcher finds the
+  (so ``_`` emphasis does not hide one). A wording that starts with a digit must
+  start at the start of a number instead: "50m" is in "GBP50m", not in "250m",
+  "1,50m" or "3.50m". One that starts with another character ("£50m") matches
+  anywhere. The same matcher finds the
   ``party`` wordings of ``tripwired`` and the postmortem diagnostic. No answer
   scores 0. This is the target metric ``named`` (``metrics.METRICS``).
 * **retrieved** (report-only): the carrier's id appears, as a whole token
@@ -46,6 +48,7 @@ import collections
 import json
 import os
 import re
+import unicodedata
 from fractions import Fraction
 from pathlib import Path
 
@@ -66,8 +69,9 @@ _RESPONSE_LINE = re.compile(r"^[ \t]*response[ \t]*:[ \t]*(\S+)", re.I | re.M)
 
 
 def normalise(text):
-    """``text`` in comparable form: quote and dash styles unified, lower case, whitespace collapsed."""
-    return " ".join(text.translate(_TRANSLATE).lower().split())
+    """``text`` in comparable form: quote and dash styles unified, lower case, whitespace collapsed,
+    accents composed."""
+    return " ".join(unicodedata.normalize("NFC", text).translate(_TRANSLATE).lower().split())
 
 
 def _strings(data, field, path):
@@ -106,11 +110,14 @@ def load_risk(case_id, env=None):
 
 def _has_any(text, wordings):
     """Whether any wording is in ``text``, both normalised, starting at the start of a
-    word (its end is open). A wording that starts with a non-word character needs no
-    boundary: that character is one."""
+    word, or of a number if it starts with a digit (its end is open). A wording that
+    starts with a non-word character needs no boundary: that character is one."""
     norm = normalise(text)
     for wording in map(normalise, wordings):
-        start = r"(?<![^\W_])" if wording[0].isalnum() else ""
+        if wording[0].isdigit():
+            start = r"(?<!\d)(?<!\d[.,])"
+        else:
+            start = r"(?<![^\W_])" if wording[0].isalnum() else ""
         if re.search(start + re.escape(wording), norm):
             return True
     return False

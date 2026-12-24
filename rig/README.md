@@ -1198,7 +1198,7 @@ behaves byte-for-byte as before (no new record key, no new run-line option).
   paragraph over the server's `PASSAGE_WORDS` (200), naming the document and the word count: the server
   packs whole paragraphs, so a longer one comes back as one long passage. The check splits and counts with
   the server's own `passages`; the server and `load_corpus` do not refuse such a document. A document that
-  does not parse is reported under the same rule.
+  does not parse, or whose `id` is not its file name, is reported under the same rule.
 - **Hashes.** The corpus is inside the case tree hash (`cases/<id>` is a git tree), so a changed corpus
   changes `case_tree`, the case-set version and baseline reuse, and a key written against the old tree
   must be rewritten. `caseset.corpus_tree_hash(case, commit=)` (None without a corpus) is the git tree hash
@@ -1375,8 +1375,9 @@ Per run, in code:
   folded, whitespace collapsed, curly and straight quotes alike and hyphen,
   en dash, em dash and minus alike. A wording must start at the start of a
   word but may end inside one ("art" is not in "party", "supplier" is in
-  "suppliers"); one that itself starts with a character other than a letter
-  or digit matches anywhere (#170). The same matcher finds the `party`
+  "suppliers"); one that starts with a digit must start at the start of a
+  number ("50m" is in "GBP50m", not in "250m" or "3.50m"); one that starts
+  with any other character matches anywhere (#170). The same matcher finds the `party`
   wordings below. No answer scores 0.
 - **retrieved** (report-only): `carrier` is a whole token (letters, digits
   and `_` do not touch it; any case) in a result of
