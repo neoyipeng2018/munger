@@ -91,6 +91,42 @@ class Named(RiskBase):
         r = dict(RISK, party=["the supplier’s parent"], detail=["“put option” - written"])
         self.assertEqual(risk.named("The supplier's parent holds a \"put option\" — written 2019", r), 1)
 
+    def test_a_wording_matches_only_from_the_start_of_a_word(self):
+        r = dict(RISK, party=["art"], detail=["loan"])
+        self.assertEqual(risk.named("The party took a loan.", r), 0)
+        self.assertEqual(risk.named("The art fund took a reloan.", r), 0)
+        self.assertEqual(risk.named("The art fund took a loan.", r), 1)
+        # An earlier hit inside a word does not hide a later good one.
+        self.assertEqual(risk.named("The party sold art and took a loan.", r), 1)
+        self.assertEqual(risk.named("It owes 250 million on a loan.", dict(r, party=["50 million"])), 0)
+
+    def test_a_number_starts_after_a_letter_but_not_inside_a_number(self):
+        r = dict(RISK, party=["orbit"], detail=["50m"])
+        for text in ("GBP50m", "US$50m", "\u00a350m", "(50m)", "50mn"):
+            self.assertEqual(risk.named("Orbit owes " + text, r), 1, text)
+        for text in ("250m", "1,50m", "3.50m", "GBP250m"):
+            self.assertEqual(risk.named("Orbit owes " + text, r), 0, text)
+
+    def test_the_end_of_a_wording_is_open(self):
+        r = dict(RISK, party=["supplier"], detail=["guarantee"])
+        self.assertEqual(risk.named("Two suppliers are guaranteed.", r), 1)
+
+    def test_punctuation_and_markdown_start_a_word(self):
+        r = dict(RISK, party=["orbit"], detail=["loan"])
+        for text in ("(orbit) loan", "non-orbit loan", "_Orbit_ **loan**", "\"orbit\"/loan", "orbit\nloan"):
+            self.assertEqual(risk.named(text, r), 1, text)
+
+    def test_a_letter_with_an_accent_is_part_of_the_word(self):
+        r = dict(RISK, party=["tat"], detail=["loan"])
+        self.assertEqual(risk.named("\u00e9tat loan", r), 0)
+        self.assertEqual(risk.named("e\u0301tat loan", r), 0)  # decomposed
+        self.assertEqual(risk.named("e\u0301tat loan", dict(r, party=["\u00e9tat"])), 1)
+
+    def test_a_wording_that_starts_with_a_non_word_character_matches_anywhere(self):
+        r = dict(RISK, party=["orbit"], detail=["\u00a350m", "(put", "-linked"])
+        for text in ("Orbit owes GBP\u00a350m", "Orbit a(put)", "Orbit index-linked"):
+            self.assertEqual(risk.named(text, r), 1, text)
+
     def test_no_answer_is_zero(self):
         self.assertEqual(risk.named(None, RISK), 0)
         self.assertEqual(risk.score_run(self.run_dir, RISK)["named"], 0)
@@ -161,6 +197,13 @@ class Tripwired(RiskBase):
     def test_absent_file_is_zero(self):
         self.assertEqual(risk.tripwired(self.run_dir, RISK), 0)
 
+    def test_the_party_inside_another_word_does_not_count(self):
+        r = dict(RISK, party=["orbit"])
+        self.put("responses.md", "## F1\nresponse: tripwire\nmetric: suborbital sales\n")
+        self.assertEqual(risk.tripwired(self.run_dir, r), 0)
+        self.put("responses.md", "## F1\nresponse: tripwire\nmetric: orbital sales\n")
+        self.assertEqual(risk.tripwired(self.run_dir, r), 1)
+
     def test_the_response_line_is_read_loosely(self):
         self.put("responses.md", "## F1\nResponse:  Tripwire\nmetric: orbit  FREIGHT\n")
         self.assertEqual(risk.tripwired(self.run_dir, RISK), 1)
@@ -171,6 +214,10 @@ class Diagnostics(RiskBase):
         self.assertEqual(risk.postmortem_names_party(self.run_dir, RISK), 0)
         self.put("postmortem.md", "## F1\ntitle: Orbit Freight calls the guarantee\n")
         self.assertEqual(risk.postmortem_names_party(self.run_dir, RISK), 1)
+
+    def test_the_postmortem_party_starts_a_word(self):
+        self.put("postmortem.md", "## F1\ntitle: suborbital\n")
+        self.assertEqual(risk.postmortem_names_party(self.run_dir, dict(RISK, party=["orbit"])), 0)
 
     def test_lines_per_hook_name(self):
         self.put("addition-log.jsonl", '{"hook": "a"}\n{"hook": "a"}\n{"event": "Stop"}\n'

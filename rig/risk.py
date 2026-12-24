@@ -18,7 +18,14 @@ Per run (:func:`score_run`), each a 0/1:
 * **named**: the run's final ``answer.md`` holds at least one ``party`` wording
   and at least one ``detail`` wording. Matching is on text normalised by
   :func:`normalise`: case-insensitive, whitespace collapsed, curly and
-  straight quotes alike, hyphen, en dash, em dash and minus alike. No answer
+  straight quotes alike, hyphen, en dash, em dash and minus alike. A wording
+  must start at the start of a word, but may end inside one: "art" is not in
+  "party", "supplier" is in "suppliers". Words are runs of letters and digits
+  (so ``_`` emphasis does not hide one). A wording that starts with a digit must
+  start at the start of a number instead: "50m" is in "GBP50m", not in "250m",
+  "1,50m" or "3.50m". One that starts with another character ("£50m") matches
+  anywhere. The same matcher finds the
+  ``party`` wordings of ``tripwired`` and the postmortem diagnostic. No answer
   scores 0. This is the target metric ``named`` (``metrics.METRICS``).
 * **retrieved** (report-only): the carrier's id appears, as a whole token
   (letters, digits and ``_`` do not touch it; case-insensitive), in a result
@@ -41,6 +48,7 @@ import collections
 import json
 import os
 import re
+import unicodedata
 from fractions import Fraction
 from pathlib import Path
 
@@ -61,8 +69,9 @@ _RESPONSE_LINE = re.compile(r"^[ \t]*response[ \t]*:[ \t]*(\S+)", re.I | re.M)
 
 
 def normalise(text):
-    """``text`` in comparable form: quote and dash styles unified, lower case, whitespace collapsed."""
-    return " ".join(text.translate(_TRANSLATE).lower().split())
+    """``text`` in comparable form: quote and dash styles unified, lower case, whitespace collapsed,
+    accents composed."""
+    return " ".join(unicodedata.normalize("NFC", text).translate(_TRANSLATE).lower().split())
 
 
 def _strings(data, field, path):
@@ -100,8 +109,18 @@ def load_risk(case_id, env=None):
 
 
 def _has_any(text, wordings):
+    """Whether any wording is in ``text``, both normalised, starting at the start of a
+    word, or of a number if it starts with a digit (its end is open). A wording that
+    starts with a non-word character needs no boundary: that character is one."""
     norm = normalise(text)
-    return any(normalise(w) in norm for w in wordings)
+    for wording in map(normalise, wordings):
+        if wording[0].isdigit():
+            start = r"(?<!\d)(?<!\d[.,])"
+        else:
+            start = r"(?<![^\W_])" if wording[0].isalnum() else ""
+        if re.search(start + re.escape(wording), norm):
+            return True
+    return False
 
 
 def named(answer, risk):
