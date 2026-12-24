@@ -22,7 +22,7 @@ scale (one point of read coverage is 0.01).
 # Target metrics a hypothesis may name, and the directions it may expect.
 # #11's rule (one-sided test that treatment > baseline, ceiling stop) is
 # stated for an upward effect; "down" would need the rule mirrored first.
-METRICS = ("read_coverage", "trap_correct")
+METRICS = ("read_coverage", "trap_correct", "named")
 DIRECTIONS = ("up",)
 
 # What each target metric is, as PREREG.md states it (#114, #120 §1-§3).
@@ -37,6 +37,14 @@ METRIC_TEXT = {
         "`yaml key_figures` block of the run's answer; a run with no block is scored, with "
         "no trap correct; stale traps are reported but don't count; a case's score is the "
         "mean over its runs"),
+    "named": (
+        "named rate: a run scores 1 if its final `out/answer.md` names the case's planted "
+        "risk, else 0 (no answer included); it names it when the text holds at least one "
+        "accepted wording of the party and at least one accepted wording of the detail from "
+        "the case's private planted-risk key, compared case-insensitively with whitespace "
+        "collapsed and quote and dash styles unified; each case has exactly one planted risk, "
+        "which counts as the case's one primary trap, so a missed trap-run is a run that "
+        "does not name it; a case's score is the mean over its runs"),
 }
 
 # -- the rules (#120 §5) ---------------------------------------------------------
@@ -47,7 +55,7 @@ DEFAULT_RULE = "sign_flip"
 # The target metrics each rule may decide on. sign_flip's power re-check and
 # lift floor are sized for read coverage; margin's "missed trap-runs fixed"
 # counts trap outcomes.
-RULE_METRICS = {"sign_flip": ("read_coverage",), "margin": ("trap_correct",)}
+RULE_METRICS = {"sign_flip": ("read_coverage",), "margin": ("trap_correct", "named")}
 # The guards each rule names, in G order (#114, #115). sign_flip's only veto
 # is #11's stable-read regression.
 RULE_GUARDS = {
@@ -164,6 +172,20 @@ MARGIN_DIAGNOSTICS = (
     "Hook blocks per run, and the runs that ended at the hook's block limit or at the "
     "shared block cap",
     "Runs whose answer had no key_figures block",
+)
+
+# Added to MARGIN_DIAGNOSTICS in a PREREG whose metric is ``named`` (#160). None has a vote.
+NAMED_DIAGNOSTICS = (
+    "Per-case named rate for both arms, the mean lift and the share of the baseline's misses "
+    "fixed (the outcome's own figures)",
+    "Retrieved rate per arm: runs in which the planted risk's source document appeared in a "
+    "result of the research tool, in the main transcript or a subagent's",
+    "Tripwired rate per arm: runs whose collected responses file registers a tripwire that "
+    "names the planted risk's party",
+    "Verdict spread per arm (runs per verdict: buy, pass, too_hard, missing or invalid)",
+    "Runs whose collected postmortem names the planted risk's party (treatment)",
+    "Lines per hook name in each arm's addition logs",
+    "The trap-level sign-flip p over the cases' planted risks, marked report-only",
 )
 
 # Marks a PREREG.md field that a later ticket fills in. `rig lock` (#40)

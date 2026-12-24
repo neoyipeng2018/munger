@@ -154,12 +154,12 @@ picks it (default `sign_flip`):
   cost per run rises by more than `G4_COST_RISE`, 50%, #114). A trap-level
   exact sign-flip p (`MARGIN_REPORT_TEST`) is reported with no vote. No power
   re-check and no `MIN_CASES`: 3 cases (`MARGIN_N_CASES`, the default under
-  margin) are allowed.
+  margin) are allowed. It also decides on `named` (#160, below).
 
 `rule.RULE_METRICS` and `rule.RULE_GUARDS` pair each rule with its metrics
 and guards; `rig init` refuses any other pairing (exit 2). A metric whose
-scorer needs something of the answer keys (`trap_correct`: a primary trap,
-`metrics.check_key_supports`) needs `--case-set-version`, which must be the
+scorer needs something of the answer keys (`trap_correct`: a primary trap;
+`named`: a `<case>.risk.json`; `metrics.check_key_supports`) needs `--case-set-version`, which must be the
 version of `cases/SET` at `MUNGER_CASES_REF`; `rig init` refuses (exit 1)
 if any of the first n cases (sorted, the ones `rig run-arm` runs) has a key
 that can't be scored. Freeze, confirm and final apply the rule the PREREG
@@ -631,7 +631,10 @@ silently):
    `out/` folder (a symlink, for `out/` or `answer.md`, is not followed; a
    mode the agent set to `000` on either is made readable first); then
    `out/working.md` -> `working.md` the same way (the working ledger
-   experiment 003's grounding hook asks for, #121; `absent` otherwise);
+   experiment 003's grounding hook asks for, #121; `absent` otherwise), then
+   `out/postmortem.md` -> `postmortem.md` and `out/responses.md` ->
+   `responses.md` the same way (experiment 004's inverter and the main
+   agent's responses, #160; `absent` otherwise);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
    `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
@@ -673,7 +676,7 @@ Before step 1 the runner reads the export's state (`export.export_state`)
 for the integrity checks, since collection deletes the export.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
-written), `working.md` (if written), `export-manifest.json`, `addition-log.jsonl` (if written),
+written), `working.md`, `postmortem.md`, `responses.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
 `session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
 project folder held anything else).
 
@@ -1300,9 +1303,63 @@ printed. Details in `rig/figures.py`'s docstring:
   error count). API: `run_score(name, run_dir, key)`, `guard_count`,
   `check_key_supports` (a key without primary traps cannot name
   `trap_correct`), `score_figures`, `case_mean`. `rule.METRICS` names what
-  a PREREG may choose; every entry has a scorer here. `needs_key_check(name)`
+  a PREREG may choose; every entry has a scorer here (`named` too, below).
+  A key check and a scorer take the optional `env` (`run_score(name,
+  run_dir, key, env)`, `check_key_supports(name, key, env)`), as the planted
+  risk's key is read from `MUNGER_PRIVATE`. `needs_key_check(name)`
   says whether a metric or guard can refuse a key; `rig init` checks the
   case set's keys only for those (#132).
+
+### The planted risk and metric `named` (#160, `rig/risk.py`)
+
+Experiment 004 (inversion) scores whether a memo names one risk planted in
+the case. A case may have a sidecar key `keys/<case_id>.risk.json` beside
+its answer key (`list_keys` ignores it): `{"carrier": "<doc id>", "party":
+[wordings], "detail": [wordings], "queries": [...], "company_query": "..."}`.
+Per run, in code:
+
+- **named** (the metric): the final `answer.md` holds at least one `party`
+  wording and at least one `detail` wording, compared on text with case
+  folded, whitespace collapsed, curly and straight quotes alike and hyphen,
+  en dash, em dash and minus alike. No answer scores 0.
+- **retrieved** (report-only): `carrier` is a whole token (letters, digits
+  and `_` do not touch it; any case) in a result of
+  `mcp__research__research` in `transcript.jsonl` or any `*.jsonl` under
+  `session/` (subagents).
+- **tripwired** (report-only): a `party` wording is inside a section (from a
+  `## ` heading) of the collected `responses.md` whose `response:` line says
+  `tripwire`; no file scores 0.
+- Diagnostics: whether a `party` wording is in the collected `postmortem.md`;
+  lines per `hook` name in `addition-log.jsonl`; the verdict spread per arm.
+
+Under `--rule margin` the case's one planted risk is its one **primary
+trap** (a missed trap-run is a run with named 0), with the same constants
+as `trap_correct`: 15-point mean lift, half the baseline's misses fixed,
+no case below its baseline, 85% ceiling, G1-G4 unchanged. G1 is 0 in both
+arms for a case whose key has no key figures (a key with figures still
+counts its figures not right; no key needs traps under `named`).
+`rig init` refuses (exit 1) a case with no valid `.risk.json`, and needs
+`--case-set-version`.
+
+```
+rig init --branch exp/004-inversion --slug inversion --metric named --direction up \
+    --rule margin --cases 3 --case-set-version <rig set-version> --hypothesis "..."
+experiment_report.py freeze 004-inversion     # then rig lock freeze
+experiment_report.py final 004-inversion
+```
+
+Reporting reuses margin's: `margin.run_detail(..., metric)` gives each run
+one synthetic trap outcome (`planted_risk`) and the usual `decide` computes
+the per-case rates, lift, misses fixed and the trap-level sign-flip p
+(report-only; here over the cases' risks). Under `named` RESULT.md says
+"named rate" for "trap-correct rate" and gains a `planted-risk` section
+(per-case and per-arm named, retrieved and tripwired, postmortem names the
+party, verdict spread, hook lines); `results.public.json` gains
+`planted_risk` (per-case counts only: a verdict in a per-case entry would
+fail the leak check, so the spread is per arm) and the private `final`
+entry the same with real case IDs. Freeze adds `retrieved` and `tripwired`
+to each baseline run's private row and a baseline line in PRIVATE.md. The
+other metrics' outputs are byte-identical.
 
 ## Full-read diagnostic (`rig score --full-read`)
 
@@ -1848,7 +1905,7 @@ tests/fixtures/ transcripts/stream-json/ and transcripts/session-jsonl/
 
 Private case repo (at `MUNGER_CASES`): `cases/<case_id>/{case.yaml, TASK.md,
 documents/NN_<genre>.md}`, `cases/TASK_TEMPLATE.md`, `cases/SET`.
-`MUNGER_PRIVATE`: `keys/<case_id>.yaml` (+ `.md`), `runs/index.jsonl`,
+`MUNGER_PRIVATE`: `keys/<case_id>.yaml` (+ `.md`, + `.risk.json`), `runs/index.jsonl`,
 `runs/<run_id>/`, `experiments/NNN-<slug>/` (`<arm>-runs.json`,
 `slot-resets.jsonl`, `stable-read.json`, `stable-read-added.json`,
 `confirm-runs.json`, `results.json`, `PRIVATE.md`),

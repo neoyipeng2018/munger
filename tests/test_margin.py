@@ -284,6 +284,104 @@ class Win(MarginWorld):
                          ["0", "1/2"])
 
 
+def named_answer(hit, verdict="pass"):
+    text = "Orbit Freight carries an Undisclosed  Guarantee on the debt." if hit else "No concerns."
+    return "---\nverdict: %s\n---\n\n%s\n" % (verdict, text)
+
+
+class Named(MarginWorld):
+    """Metric ``named`` under margin (#160): each case has a risk key and its keys
+    carry no traps and no key figures, so G1 is 0 in both arms and nothing refuses.
+
+    Baseline: every run misses (rate 0, 6 missed trap-runs). Treatment: C01 and C02
+    name the risk twice, C03 once of twice: lift (1 + 1 + 1/2) / 3 = 5/6, 5 of 6
+    fixed, no case lower: a Win. The per-case primary trap is the planted risk."""
+
+    def setUp(self):
+        super(MarginWorld, self).setUp()
+        for c in THREE:
+            paths.risk_file(c, self.env).write_text(json.dumps({
+                "carrier": "X07", "party": ["Orbit Freight"],
+                "detail": ["undisclosed guarantee"], "queries": ["q"],
+                "company_query": "c"}), encoding="utf-8")
+
+    def experiment(self, cases=3, runs=2, lock=True):
+        self.git("checkout", "-q", "-b", BRANCH, "main")
+        self.commit_file(ADDITION, ADDITION_TEXT, push=False, message="addition")
+        res = self.rig("init", "--branch", BRANCH, "--slug", "read-before-stop",
+                       "--metric", "named", "--direction", "up", "--rule", "margin",
+                       "--cases", str(cases), "--hypothesis", HYPOTHESIS,
+                       "--case-set-version", self.csv)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        text = self.edit_prereg("runs_per_case: 5\n", "runs_per_case: %d\n" % runs)
+        self.commit_file(PREREG, text)
+        if lock:
+            self.ok_lock()
+        self.baseline_commit = self.git("rev-parse", "main")
+
+    def test_freeze_and_final_apply_margin_to_the_named_rate(self):
+        miss, hit = named_answer(False), named_answer(True)
+        self.experiment()
+        self.install_answers({c: [miss, miss] for c in THREE},
+                             {"C01": [hit], "C02": [hit], "C03": [hit, miss]})
+        self.ok_arm("baseline")
+        res = self.report("freeze", EXP)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        p = self.params()
+        self.assertEqual((p["metric"], p["rule"], p["baseline_mean"]), ("named", "margin", 0.0))
+        private = self.private_results()["freeze"]
+        self.assertEqual([(r["score"], r["retrieved"], r["tripwired"])
+                          for r in private["cases"]["C01"]["runs"]], [(0.0, 0, 0)] * 2)
+        self.assertIn("named rate", (self.repo / FREEZE).read_text(encoding="utf-8"))
+        self.commit_freeze((self.repo / FREEZE).read_text(encoding="utf-8"))
+        self.ok_lock("freeze")
+        self.ok_arm("treatment")
+        # One treatment run tripwired the party in its responses file.
+        run_dir = paths.run_dir(self.main_run("treatment", "C01", 1), self.env)
+        (run_dir / "responses.md").write_text(
+            "## F1\nresponse: tripwire\nmetric: orbit freight drawn\n", encoding="utf-8")
+        (run_dir / "postmortem.md").write_text("F1 orbit freight\n", encoding="utf-8")
+        self.ok_confirm()
+        res = self.ok_final()
+        pub, text = self.public(), self.result_md()
+
+        self.assertIn("Win", res.stdout)
+        self.assertIn("5 of 6 missed trap-runs fixed", res.stdout)
+        self.assertIn("named", res.stdout)
+        self.assert_public_keys_allowed(pub)
+        self.assertEqual((pub["outcome"], pub["metric"], pub["missed_trap_runs"], pub["fixed"]),
+                         ("Win", "named", {"baseline": 6, "treatment": 1}, 5))
+        self.assertAlmostEqual(pub["mean_lift"], 5 / 6)
+        self.assertEqual([(r["case"], r["baseline_mean"], r["treatment_mean"])
+                          for r in pub["cases"]], [("C01", 0.0, 1.0), ("C02", 0.0, 1.0),
+                                                   ("C03", 0.0, 0.5)])
+        guards = {g["guard"]: g for g in pub["guards"]}
+        self.assertEqual(guards["key_figure_errors"]["cases"],
+                         [{"case": c, "baseline": 0, "treatment": 0} for c in THREE])
+        self.assertEqual(pub["guards_fired"], [])
+        self.assertEqual(pub["trap_test"]["traps"], 3)
+        self.assertTrue(pub["trap_test"]["report_only"])
+        risk = pub["planted_risk"]
+        self.assertTrue(risk["report_only"])
+        self.assertEqual((risk["arms"]["baseline"]["named"], risk["arms"]["treatment"]["named"],
+                          risk["arms"]["treatment"]["tripwired"],
+                          risk["arms"]["treatment"]["postmortem_names_party"],
+                          risk["arms"]["baseline"]["tripwired"]), (0, 5, 1, 1, 0))
+        self.assertEqual(risk["arms"]["treatment"]["verdict_spread"],
+                         [{"verdict": "pass", "count": 6}])
+        self.assertEqual(risk["cases"][0]["treatment"]["tripwired"], 1)
+        self.assertTrue(pub["harness_coverage"].startswith(
+            "**Win**: +83.3 points of named rate, 5 of 6 baseline missed trap-runs fixed"))
+        self.assertIn("<!-- generated: planted-risk -->", text)
+        self.assertIn("## Planted risk", text)
+        self.assertIn("Mean lift in named rate", text)
+        self.assertNotIn("trap-correct", text)
+        for leaked in ("Orbit", "X07", "undisclosed"):
+            self.assertNotIn(leaked.lower(), text.lower())
+            self.assertNotIn(leaked.lower(), json.dumps(pub).lower())
+        self.assertEqual(self.final_results()["planted_risk"]["arms"]["treatment"]["named"], 5)
+
+
 class Vetoes(MarginWorld):
     # The treatment fixes every trap but fires all three vetoes:
     # - G1: C02's treatment answers G1_ERR twice: 2 errors against 0 (>= 2).

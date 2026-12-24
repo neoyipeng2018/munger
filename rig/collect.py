@@ -7,7 +7,9 @@ cleans up, in this order:
 1. ``out/answer.md`` -> ``answer.md`` (only a regular file; a symlink the
    agent left is never followed), then ``out/working.md`` -> ``working.md``
    the same way (the working ledger experiment 003's hook asks for, #121;
-   ``absent`` in most runs);
+   ``absent`` in most runs), then ``out/postmortem.md`` -> ``postmortem.md``
+   and ``out/responses.md`` -> ``responses.md`` (experiment 004's inverter
+   and the main agent's responses, #160; ``absent`` otherwise);
 2. ``ExportResult.manifest`` -> ``export-manifest.json`` (the same bytes the
    exporter wrote under the private root);
 3. the persisted session -> ``session/``: ``<session_id>.jsonl`` and the
@@ -26,8 +28,8 @@ cleans up, in this order:
    (``export.remove_export`` deletes it, so this comes first);
 6. ``export.remove_export``, which clears user file flags (e.g. an immutable
    ``out/answer.md``) before deleting. Skipped (an error) if the answer, the
-   working ledger or the addition log could not be copied, as the export
-   holds the only copy.
+   working ledger, the postmortem, the responses or the addition log could
+   not be copied, as the export holds the only copy.
 
 Every other step is attempted even if an earlier one failed. A failure is never
 silent: it is listed in ``record.json``'s ``collection.errors`` and the
@@ -227,6 +229,22 @@ def _copy_working(exp, run_dir):
     return _copy_regular(out / "working.md", paths.run_working_file(run_dir))
 
 
+def _copy_postmortem(exp, run_dir):
+    """``out/postmortem.md``: the inverter's failure modes (#160)."""
+    out = _out_dir(exp)
+    if isinstance(out, str):
+        return out
+    return _copy_regular(out / "postmortem.md", paths.run_postmortem_file(run_dir))
+
+
+def _copy_responses(exp, run_dir):
+    """``out/responses.md``: the main agent's response to each failure mode (#160)."""
+    out = _out_dir(exp)
+    if isinstance(out, str):
+        return out
+    return _copy_regular(out / "responses.md", paths.run_responses_file(run_dir))
+
+
 def _write_manifest(result, run_dir):
     data = json.dumps(result.manifest, indent=2, sort_keys=True) + "\n"
     (run_dir / EXPORT_MANIFEST).write_text(data, encoding="utf-8")
@@ -309,7 +327,8 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
     ``errors``, one message per failed step (empty if all went well).
     """
     exp = result.path
-    out = {"answer": None, "working": None, "export_manifest": False, "session": None, "purge": None,
+    out = {"answer": None, "working": None, "postmortem": None, "responses": None,
+           "export_manifest": False, "session": None, "purge": None,
            "addition_log": None, "export_removed": False, "errors": []}
 
     def step(name, fn):
@@ -321,6 +340,8 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
 
     out["answer"] = step("answer", lambda: _copy_answer(exp, run_dir))
     out["working"] = step("working", lambda: _copy_working(exp, run_dir))
+    out["postmortem"] = step("postmortem", lambda: _copy_postmortem(exp, run_dir))
+    out["responses"] = step("responses", lambda: _copy_responses(exp, run_dir))
     out["export_manifest"] = bool(step("export_manifest", lambda: _write_manifest(result, run_dir)))
     out["session"] = step("session", lambda: _copy_session(exp, session_id, run_dir, env))
     if out["session"] is not None:
@@ -338,6 +359,10 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
         out["errors"].append("export_removed: skipped, the answer was not copied")
     elif out["working"] is None:
         out["errors"].append("export_removed: skipped, the working ledger was not copied")
+    elif out["postmortem"] is None:
+        out["errors"].append("export_removed: skipped, the postmortem was not copied")
+    elif out["responses"] is None:
+        out["errors"].append("export_removed: skipped, the responses file was not copied")
     elif out["addition_log"] is None:
         out["errors"].append("export_removed: skipped, the addition log was not copied")
     else:

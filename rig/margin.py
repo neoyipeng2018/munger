@@ -118,12 +118,59 @@ class MarginError(report.ReportError):
 
 # -- per run ---------------------------------------------------------------------------
 
-def run_detail(rid, scored, key, env):
+NAMED = "named"
+PLANTED_RISK_TRAP = {"id": "planted_risk", "kind": "omitted", "figures": [], "bait": None}
+
+
+def named_key_of(key_of):
+    """``key_of`` for metric ``named`` (#160): the case's answer key whose traps are
+    its one planted risk, which counts as the case's one primary trap."""
+    return lambda case_id: dict(key_of(case_id), traps=[dict(PLANTED_RISK_TRAP)])
+
+
+def _g1_without_traps(run_dir, key):
+    """G1 under ``named``: the key figures not right in the answer's block (the
+    key's traps are not figures' traps); 0 when the key has none (the 0/0 case)."""
+    from rig import figures
+    if not key.get("key_figures"):
+        return 0
+    _found, values = figures.answer_values(metrics.read_answer(run_dir), key)
+    return sum(1 for f in figures.non_trap_figures(dict(key, traps=[]))
+               if not figures.is_right(f, values[f], key["key_figures"][f]))
+
+
+def _named_detail(rid, scored, key, run_dir, env):
+    """:func:`run_detail` under ``named``: the planted risk is the one primary trap."""
+    from rig import risk, score
+    try:
+        planted = risk.load_risk(key["case_id"], env)
+        hit = risk.score_run(run_dir, planted)
+        g1 = _g1_without_traps(run_dir, key)
+        postmortem = risk.postmortem_names_party(run_dir, planted)
+        hook_lines = risk.hook_line_counts(run_dir)
+    except score.ScoreError as exc:
+        raise MarginError("cannot score run %s's planted risk: %s" % (rid, exc))
+    return {"block": True,
+            "trap_outcomes": [{"id": PLANTED_RISK_TRAP["id"], "kind": PLANTED_RISK_TRAP["kind"],
+                               "primary": True,
+                               "outcome": "correct" if hit["named"] else "other"}],
+            "primary_traps": 1, "traps_correct": hit["named"], "bait_taken": 0,
+            "key_figure_errors": g1, "verdict": scored["verdict"],
+            "verdict_hit": scored["verdict_hit"],
+            "grounding": grounding_evidence(rid, run_dir, env),
+            "planted_risk": {"retrieved": hit["retrieved"], "tripwired": hit["tripwired"],
+                             "postmortem_names_party": postmortem, "hook_lines": hook_lines}}
+
+
+def run_detail(rid, scored, key, env, metric=None):
     """What the rule reads of run ``rid`` beyond its target score: the trap
     outcomes (``metrics.score_figures``), its G1 count
-    (``metrics.guard_count``) and its verdict (``scored``: ``score.score_run``'s)."""
+    (``metrics.guard_count``) and its verdict (``scored``: ``score.score_run``'s).
+    Under ``named`` (``metric``) the trap is the case's planted risk."""
     from rig import score
     run_dir = paths.run_dir(rid, env)
+    if metric == NAMED:
+        return _named_detail(rid, scored, key, run_dir, env)
     try:
         fig = metrics.score_figures(run_dir, key)
         g1 = metrics.guard_count(G1, run_dir, key)
@@ -349,9 +396,106 @@ def decide(per_case, cases, key_of, lift, confirmed_regression):
             for c in cases),
         "g1": g1, "g2": g2, "g1_cases": g1_cases, "g2_cases": g2_cases, "vetoes": vetoes,
         "fired": fired, "traps": traps, "hook_runs": _hook_runs(per_case, cases),
+        "risk": risk_summary(per_case, cases),
         "trap_test": {"p": stats.sign_flip_p([float(d) for d in differing]) if differing
                       else None, "traps": len(primary), "differing": len(differing)},
     }
+
+
+# -- the planted risk (#160) ----------------------------------------------------------
+
+def risk_summary(per_case, cases):
+    """Report-only planted-risk figures per arm and case, or None when the runs carry
+    none (any metric but ``named``): named, retrieved and tripwired counts, runs whose
+    postmortem names the party, the verdict spread and lines per hook name."""
+    runs = [r for c in cases for a in ARMS for r in per_case[c][a]]
+    if not runs or not all("planted_risk" in r for r in runs):
+        return None
+
+    def count(rs, field):
+        return sum(r["planted_risk"][field] for r in rs)
+
+    def block(rs):
+        spread = collections.Counter(r["verdict"] if isinstance(r["verdict"], str) else "missing"
+                                     for r in rs)
+        hooks = collections.Counter()
+        for r in rs:
+            hooks.update(r["planted_risk"]["hook_lines"])
+        return collections.OrderedDict([
+            ("runs", len(rs)), ("named", sum(r["traps_correct"] for r in rs)),
+            ("retrieved", count(rs, "retrieved")), ("tripwired", count(rs, "tripwired")),
+            ("postmortem_names_party", count(rs, "postmortem_names_party")),
+            ("verdict_spread", collections.OrderedDict(sorted(spread.items()))),
+            ("hook_lines", collections.OrderedDict(sorted(hooks.items())))])
+    return collections.OrderedDict([
+        ("arms", collections.OrderedDict(
+            (a, block([r for c in cases for r in per_case[c][a]])) for a in ARMS)),
+        ("cases", collections.OrderedDict(
+            (c, collections.OrderedDict((a, block(per_case[c][a])) for a in ARMS))
+            for c in cases))])
+
+
+def render_risk(result):
+    risk = result["margin"]["risk"]
+    ids = result["opaque_ids"]
+
+    def rate(part, whole):
+        return _pct(_rate(part, whole))
+    lines = ["## Planted risk", "",
+             "Diagnostics with no vote. Each case's one planted risk is its one primary trap; a "
+             "run's named score is 1 if its final answer names the risk (the party and the "
+             "detail), else 0. Retrieved: the risk's source document appeared in a result of "
+             "the research tool (main agent or subagent). Tripwired: the collected responses "
+             "file registers a tripwire that names the risk's party. Per case and arm, runs "
+             "that did so.", "",
+             "| Case | Baseline named | Treatment named | Baseline retrieved | Treatment "
+             "retrieved | Baseline tripwired | Treatment tripwired |",
+             "|---|---|---|---|---|---|---|"]
+    for c in result["cases"]:
+        b, t = risk["cases"][c]["baseline"], risk["cases"][c]["treatment"]
+        lines.append("| %s | %s | %s | %s | %s | %s | %s |" % (
+            ids[c], "%d of %d" % (b["named"], b["runs"]), "%d of %d" % (t["named"], t["runs"]),
+            rate(b["retrieved"], b["runs"]), rate(t["retrieved"], t["runs"]),
+            rate(b["tripwired"], b["runs"]), rate(t["tripwired"], t["runs"])))
+    lines += ["", "| Arm | Runs | Named | Retrieved | Tripwired | Postmortem names the party |",
+              "|---|---|---|---|---|---|"]
+    for a in ARMS:
+        x = risk["arms"][a]
+        lines.append("| %s | %d | %s | %s | %s | %d |" % (
+            a.capitalize(), x["runs"], rate(x["named"], x["runs"]),
+            rate(x["retrieved"], x["runs"]), rate(x["tripwired"], x["runs"]),
+            x["postmortem_names_party"]))
+    lines += ["", "Verdict spread (runs per verdict) and lines per hook name in the addition "
+              "logs:", ""]
+    for a in ARMS:
+        x = risk["arms"][a]
+        lines.append("- %s: verdicts %s; hook lines %s." % (
+            a.capitalize(),
+            ", ".join("%s %d" % kv for kv in x["verdict_spread"].items()) or "none",
+            ", ".join("%s %d" % (k or "(no hook name)", n) for k, n in x["hook_lines"].items())
+            or "none"))
+    return "\n".join(lines)
+
+
+def _risk_public(risk, ids):
+    od = collections.OrderedDict
+
+    def counts(x):
+        return od([("runs", x["runs"]), ("named", x["named"]), ("retrieved", x["retrieved"]),
+                   ("tripwired", x["tripwired"]),
+                   ("postmortem_names_party", x["postmortem_names_party"])])
+
+    def arm_block(x):
+        # Per arm only: a verdict in a per-case entry is a leak (``leak.py``).
+        return od(list(counts(x).items()) + [
+            ("verdict_spread", [od([("verdict", v), ("count", n)])
+                                for v, n in x["verdict_spread"].items()]),
+            ("hook_lines", [od([("hook", k), ("lines", n)])
+                            for k, n in x["hook_lines"].items()])])
+    return od([("report_only", True),
+               ("arms", od((a, arm_block(risk["arms"][a])) for a in ARMS)),
+               ("cases", [od([("case", ids[c])] + [(a, counts(x[a])) for a in ARMS])
+                          for c, x in risk["cases"].items()])])
 
 
 def _median(values):
@@ -414,7 +558,17 @@ def _guard_list(fired):
     return ", ".join("%s `%s`" % (LABELS[g], g) for g in fired) or "none"
 
 
+def _fit(result, text):
+    """``text`` as it reads under the run's metric: under ``named`` the trap-correct
+    rate is the named rate (#160)."""
+    return text.replace("trap-correct", "named") if result["metric"] == NAMED else text
+
+
 def _reason(result):
+    return _fit(result, _reason_text(result))
+
+
+def _reason_text(result):
     m = result["margin"]
     if m["outcome"] == OUTCOME_REGRESSION:
         return ("Guard%s fired: %s. A veto blocks the merge whatever the trap-correct lift "
@@ -454,6 +608,10 @@ def _signed_pct(x):
 
 
 def render_outcome(result):
+    return _fit(result, _render_outcome(result))
+
+
+def _render_outcome(result):
     m = result["margin"]
     n, runs = len(result["cases"]), result["runs_per_case"]
     yes = {True: "yes", False: "no"}
@@ -487,6 +645,10 @@ def render_outcome(result):
 
 
 def render_cases(result):
+    return _fit(result, _render_cases(result))
+
+
+def _render_cases(result):
     m = result["margin"]
     lines = ["## Cases", "",
              "Mean trap-correct rate per case over its %d runs per arm; difference in points "
@@ -505,6 +667,10 @@ def render_cases(result):
 
 
 def render_traps(result):
+    return _fit(result, _render_traps(result))
+
+
+def _render_traps(result):
     m = result["margin"]
     lines = ["## Traps", "",
              "Diagnostics with no vote. Traps by position in the case's answer key and kind. "
@@ -635,13 +801,16 @@ def _block_summary(blocks):
     return out
 
 
-def result_sections():
-    """RESULT.md's generated sections under margin, in order."""
+def result_sections(metric=None):
+    """RESULT.md's generated sections under margin, in order; ``planted-risk`` follows
+    ``traps`` under metric ``named`` (#160)."""
     from rig import final
+    extra = (("planted-risk", render_risk),) if metric == NAMED else ()
     return (
         ("outcome", render_outcome),
         ("cases", render_cases),
         ("traps", render_traps),
+    ) + extra + (
         ("guards", render_guards),
         ("regression-veto", final.render_veto),
         ("variance", final.render_variance),
@@ -664,17 +833,16 @@ def coverage_line(result):
     if resets:
         line += ", %d treatment slot reset%s" % (resets, "" if resets == 1 else "s")
     name = result["experiment"]
-    return line + " ([%s](experiments/%s/RESULT.md))" % (name, name)
+    return _fit(result, line + " ([%s](experiments/%s/RESULT.md))" % (name, name))
 
 
 def summary(result):
     """final's one-line stdout summary under margin."""
     m = result["margin"]
-    return ("%s: mean lift %s points of trap-correct rate, %d of %d missed trap-runs fixed, "
-            "guards fired: %s, %d cases" % (result["outcome"], lift_text(m["lift"]), m["fixed"],
-                                             m["missed"]["baseline"],
-                                             ", ".join(m["fired"]) or "none",
-                                             len(result["cases"])))
+    return _fit(result, "%s: mean lift %s points of trap-correct rate, %d of %d missed trap-runs "
+                "fixed, guards fired: %s, %d cases" % (
+                    result["outcome"], lift_text(m["lift"]), m["fixed"], m["missed"]["baseline"],
+                    ", ".join(m["fired"]) or "none", len(result["cases"])))
 
 
 # -- results files ---------------------------------------------------------------------
@@ -692,7 +860,7 @@ def public_results(result):
     ids = result["opaque_ids"]
     v = result["variance"]
     g4 = m["g4"]
-    return od([
+    out = od([
         ("schema", report.RESULTS_SCHEMA), ("experiment", result["experiment"]),
         ("stage", final.STAGE), ("outcome", result["outcome"]),
         ("rule", "margin"), ("metric", result["metric"]),
@@ -774,6 +942,10 @@ def public_results(result):
         ("run_accounting", accounting.public_accounting(result)),
         ("harness_coverage", accounting.coverage_line(result)),
     ])
+    if m.get("risk") is not None:
+        # Only under ``named``: 003's file keeps its bytes.
+        out["planted_risk"] = _risk_public(m["risk"], ids)
+    return out
 
 
 def private_results(result):
@@ -787,7 +959,7 @@ def private_results(result):
 
     g4 = m["g4"]
     v = result["variance"]
-    return {
+    out = {
         "rule": "margin", "metric": result["metric"], "outcome": result["outcome"],
         "mean_lift": float(m["lift"]), "mean_lift_exact": str(m["lift"]),
         "conditions": dict(m["conditions"]), "lower": m["lower"],
@@ -831,6 +1003,9 @@ def private_results(result):
                              "harness hashes", "commits pushed"],
         "reading": reading.private(result["reading"]),
     }
+    if m.get("risk") is not None:
+        out["planted_risk"] = m["risk"]
+    return out
 
 
 def render_private(result):

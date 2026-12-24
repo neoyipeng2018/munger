@@ -418,7 +418,7 @@ def _target(metric, rid, key, env):
     an exact Fraction."""
     from rig import metrics, score
     try:
-        return metrics.run_score(metric, paths.run_dir(rid, env), key)
+        return metrics.run_score(metric, paths.run_dir(rid, env), key, env)
     except score.ScoreError as exc:
         raise FinalError("cannot score run %s on %s: %s" % (rid, metric, exc))
 
@@ -512,7 +512,7 @@ def compute(name, repo, env=None):
                                  "reports_unread": s["reports_unread"],
                                  "exact": _target(prereg["metric"], rid, key, env)})
                 if is_margin:
-                    arm_runs[-1].update(margin.run_detail(rid, s, key, env))
+                    arm_runs[-1].update(margin.run_detail(rid, s, key, env, prereg["metric"]))
                 if a == "baseline":
                     arm_runs[-1].update(source=g["baseline"][(c, k)]["source"],
                                         experiment=g["baseline"][(c, k)]["experiment"])
@@ -524,7 +524,10 @@ def compute(name, repo, env=None):
     diffs = [per_case[c]["difference"] for c in cases]
     lift = _mean(diffs)
     if is_margin:
-        decision = margin.decide(per_case, cases, g["checker"].key, lift, confirmed_regression)
+        key_of = g["checker"].key
+        if prereg["metric"] == margin.NAMED:
+            key_of = margin.named_key_of(key_of)
+        decision = margin.decide(per_case, cases, key_of, lift, confirmed_regression)
         outcome = decision["outcome"]
         sign_flip = {}
     else:
@@ -744,7 +747,7 @@ def result_sections(result):
     """RESULT.md's generated sections for ``result``'s rule."""
     if result["rule"] == "margin":
         from rig import margin
-        return margin.result_sections()
+        return margin.result_sections(result["metric"])
     return RESULT_SECTIONS
 
 
