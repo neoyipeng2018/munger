@@ -213,6 +213,21 @@ def run_working_file(run_dir):
     return Path(run_dir) / "working.md"
 
 
+def run_postmortem_file(run_dir):
+    """``postmortem.md`` (the inverter's ``out/postmortem.md``, collected) in a run directory."""
+    return Path(run_dir) / "postmortem.md"
+
+
+def run_responses_file(run_dir):
+    """``responses.md`` (the agent's ``out/responses.md``, collected) in a run directory."""
+    return Path(run_dir) / "responses.md"
+
+
+def risk_file(case_id, env=None):
+    """``<case_id>.risk.json``, a case's planted-risk key (#160), beside its answer key."""
+    return keys_dir(env) / ("%s.risk.json" % case_id)
+
+
 def run_stderr_file(run_dir):
     """``stderr.log`` (claude's stderr) in a run directory."""
     return Path(run_dir) / "stderr.log"

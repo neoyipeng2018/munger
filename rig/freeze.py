@@ -292,7 +292,7 @@ def compute(name, repo, env=None):
         try:
             s = score.score_run(run_dir, env=env)
             # The target metric, through the seam (#120 §1): an exact Fraction.
-            target = metrics.run_score(prereg["metric"], run_dir, key_of[case_id])
+            target = metrics.run_score(prereg["metric"], run_dir, key_of[case_id], env)
         except score.ScoreError as exc:
             raise FreezeError("cannot score %s: %s" % (what, exc))
         row = {"run_id": rid, "run_number": run_number, "source": src["source"],
@@ -303,6 +303,14 @@ def compute(name, repo, env=None):
                "reports_read": s["reports_read"], "reports_unread": s["reports_unread"]}
         if margin:
             row["score"] = float(target)
+        if prereg["metric"] == "named":
+            # Report-only (#160): the planted risk's retrieval and tripwire, per run.
+            from rig import risk
+            try:
+                extra = risk.score_run(run_dir, risk.load_risk(case_id, env))
+            except score.ScoreError as exc:
+                raise FreezeError("cannot score %s: %s" % (what, exc))
+            row["retrieved"], row["tripwired"] = extra["retrieved"], extra["tripwired"]
         exact[(case_id, run_number)] = target
         runs[case_id].append(row)
         sources.append({"run_id": rid, "source": src["source"],
@@ -501,7 +509,8 @@ def _runs_list(params):
 
 def _metric_name(metric):
     """How the prose names a target metric."""
-    return {"read_coverage": "read coverage", "trap_correct": "trap-correct rate"}.get(
+    return {"read_coverage": "read coverage", "trap_correct": "trap-correct rate",
+            "named": "named rate"}.get(
         metric, "`%s`" % metric)
 
 
@@ -728,6 +737,15 @@ def private_results(result, params=None):
     return out
 
 
+def _named_baseline_line(result):
+    """The baseline's report-only planted-risk rates (#160): retrieved and tripwired, over its runs."""
+    rows = [r for c in result["cases"] for r in result["runs"][c]]
+    n = len(rows)
+    return ("Baseline planted risk, report-only: retrieved in %d of %d runs, tripwired in %d of "
+            "%d runs." % (sum(r["retrieved"] for r in rows), n,
+                          sum(r["tripwired"] for r in rows), n))
+
+
 def _render_margin_private(result, params):
     ids = report.opaque_ids(result["cases"])
     lines = ["## Freeze", "",
@@ -741,6 +759,8 @@ def _render_margin_private(result, params):
                                           _pct(r["read_coverage"]))
                           for r in result["runs"][c])
         lines.append("| %s | %s | %s | %s |" % (c, ids[c], _pct(result["case_means"][c]), cells))
+    if result["prereg"]["metric"] == "named":
+        lines += ["", _named_baseline_line(result)]
     if result["at_ceiling"]:
         lines += ["", "Outcome: **%s**." % OUTCOME_CEILING]
         return "\n".join(lines)

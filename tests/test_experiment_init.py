@@ -628,6 +628,50 @@ class TwoRules(Base):
         self.assertEqual(p["guards"], ["key_figure_errors", "defensible_verdicts",
                                        "stable_read", "cost"])
 
+    def named(self, *extra, csv=True):
+        args = ["--rule", "margin"] + (["--case-set-version", self.csv] if csv else [])
+        return self.w.init(self.BRANCH, "read-before-stop", *(args + list(extra)),
+                           metric="named")
+
+    def give_risk(self, *case_ids):
+        for cid in case_ids:
+            paths.risk_file(cid, self.w.env).write_text(json.dumps({
+                "carrier": "X07", "party": ["Orbit Freight"], "detail": ["undisclosed guarantee"],
+                "queries": ["q"], "company_query": "c"}), encoding="utf-8")
+
+    def test_named_init_renders_and_locks_its_prereg(self):
+        # C04's key has no traps and no key figures: named needs neither, only the risk key.
+        self.give_risk("C01", "C02", "C03", "C04")
+        self.ok(self.named("--cases", "4"))
+        p = self.parse()
+        self.assertEqual((p["metric"], p["rule"], p["cases"]), ("named", "margin", 4))
+        self.assertEqual(p["guards"], list(rule.RULE_GUARDS["margin"]))
+        self.assertIn(rule.METRIC_TEXT["named"], self.section("Target metric and direction"))
+        for item in rule.NAMED_DIAGNOSTICS:
+            self.assertIn(item, self.section("Pre-registered diagnostics"))
+        self.assertIn("its G1 counts are 0", self.section("Guards"))
+        self.assertIn("planted risk is its one primary trap", self.section("Rule parameters"))
+        # The same constants as every margin PREREG.
+        for needle in ("above 85%", "at least 15 points", "at least 50%"):
+            self.assertIn(needle, self.section("Rule parameters"))
+
+    def test_a_trap_metric_prereg_is_untouched_by_the_named_text(self):
+        self.ok(self.margin("--cases", "3"))
+        for needle in ("planted risk", "its G1 counts are 0"):
+            self.assertNotIn(needle, self.text())
+
+    def test_named_init_refuses_a_case_without_a_risk_key(self):
+        self.give_risk("C01", "C03")
+        self.refused(self.named("--cases", "3"), 1, "C02", "no planted-risk key")
+
+    def test_named_needs_the_case_set_version(self):
+        self.refused(self.named("--cases", "3", csv=False), 1, "--case-set-version")
+
+    def test_named_under_sign_flip_is_a_usage_error(self):
+        res = self.w.init(self.BRANCH, "read-before-stop", "--case-set-version", self.csv,
+                          metric="named")
+        self.refused(res, 2, "--rule margin")
+
     def test_margin_defaults_to_its_own_n(self):
         self.ok(self.margin())
         self.assertEqual(self.parse()["cases"], rule.MARGIN_N_CASES)

@@ -337,7 +337,13 @@ def _render_margin(name, branch, metric, direction, hypothesis, cases, runs, par
                                                     hypothesis, runs, parameters, research)
     lift = _points(rule.MARGIN_LIFT)
     share = _pct(rule.MARGIN_FIXED_SHARE)
-    diagnostics = "\n".join("- %s." % d for d in rule.MARGIN_DIAGNOSTICS + rule.DIAGNOSTICS)
+    named = metric == "named"
+    diagnostics = "\n".join("- %s." % d for d in rule.MARGIN_DIAGNOSTICS + rule.DIAGNOSTICS
+                            + (rule.NAMED_DIAGNOSTICS if named else ()))
+    g1_note = (" Under `named` a case whose answer key has no key figures has no such figure: "
+               "its G1 counts are 0 in both arms." if named else "")
+    missed_note = (" Under `named` each case's one planted risk is its one primary trap, so a "
+                   "missed trap-run is a run that does not name it." if named else "")
     g1, g2, g3, g4 = rule.RULE_GUARDS["margin"]
 
     return header + """\
@@ -347,7 +353,7 @@ def _render_margin(name, branch, metric, direction, hypothesis, cases, runs, par
 
 Counts are per case, summed over its {runs} runs per arm.
 
-- G1 `{g1}`: non-trap key-figure errors: the key figures in the case's answer key that no trap targets (stale traps' figures included) and that are not right in the run's first `yaml key_figures` block. Blank, missing or unparsable is an error, and so is `n/a` for a figure the key gives a value for; a run with no block has every such figure wrong. Veto if in any case the treatment's errors exceed the baseline's by ≥ {g1_excess}.
+- G1 `{g1}`: non-trap key-figure errors: the key figures in the case's answer key that no trap targets (stale traps' figures included) and that are not right in the run's first `yaml key_figures` block. Blank, missing or unparsable is an error, and so is `n/a` for a figure the key gives a value for; a run with no block has every such figure wrong. Veto if in any case the treatment's errors exceed the baseline's by ≥ {g1_excess}.{g1_note}
 - G2 `{g2}`: defensible verdicts: runs whose verdict is in the case's defensible set (a missing or invalid verdict is not). Veto if in any case the treatment's count is below the baseline's by ≥ {g2_drop}.
 - G3 `{g3}`: #11's stable-read rule, unchanged (## Rule parameters).
 - G4 `{g4}`: cost, tokens and turns per run per arm. Flagged when the treatment's median cost per run is more than {g4_rise} above the baseline's; no flag when either median is unknown or the baseline's is 0. Flagged only, no veto.
@@ -364,7 +370,7 @@ Reported for both arms; none has a vote in the outcome.
 """.format(
         lift=lift, runs=runs, g1=g1, g2=g2, g3=g3, g4=g4, g4_rise=_pct(rule.G4_COST_RISE), g1_excess=rule.G1_VETO_EXCESS,
         g2_drop=rule.G2_VETO_DROP, diagnostics=diagnostics, cases=cases,
-        baseline=BASELINE_BRANCH, branch=branch,
+        baseline=BASELINE_BRANCH, branch=branch, g1_note=g1_note,
     ) + design_tail + """
 ## Rule parameters
 
@@ -373,12 +379,13 @@ Rule `margin`, fixed in the rig by #115; the same for every experiment that name
 - Order of outcomes: {outcomes}.
 - Ceiling: if the baseline's mean `{metric}` is above {ceiling}, a {lift}-point lift is out of reach: stop with **Stopped at ceiling** before any treatment run.
 - No power re-check and no significance test with a vote.
-- Missed trap-run: a primary trap that is not correct in one run, counted over every case's runs in an arm.
+- Missed trap-run: a primary trap that is not correct in one run, counted over every case's runs in an arm.{missed_note}
 - Win: all of (1) a mean lift of at least {lift} points (the mean over cases of treatment − baseline case scores); (2) the treatment fixes at least {share} of the baseline's missed trap-runs (baseline missed trap-runs − treatment missed trap-runs ≥ {share} of the baseline's); (3) no case's treatment score is lower than its baseline score; (4) no veto. A Win merges to `{baseline}`.
 - Vetoes: G1 and G2 veto directly at the thresholds under ## Guards, with no confirmation runs; G3 vetoes on a confirmed flag (below); G4 never vetoes.
 """.format(
         outcomes=", ".join("**%s**" % o for o in rule.OUTCOMES), metric=metric,
         ceiling=_pct(rule.MARGIN_CEILING), lift=lift, share=share, baseline=BASELINE_BRANCH,
+        missed_note=missed_note,
     ) + stable + """\
 - Regression: any veto. It vetoes the merge even if the target metric rose; RESULT.md names the guards that fired.
 - Not shown: anything else, with no veto. Don't merge; there are no extension runs.
@@ -631,8 +638,10 @@ def check_case_set(metric, rule_name, cases, case_set_version, env=None):
     sorted order, the ones ``rig run-arm`` runs.
     """
     from rig import caseset, keys, metrics
-    names = [n for n in (metric,) + rule.RULE_GUARDS[rule_name]
-             if n in metrics.METRICS or n in metrics.GUARDS]
+    # Under ``named`` the case's planted risk is its one primary trap and G1 is
+    # 0/0 for a key without key figures, so no case needs traps (#160).
+    guards = () if metric == "named" else rule.RULE_GUARDS[rule_name]
+    names = [n for n in (metric,) + guards if n in metrics.METRICS or n in metrics.GUARDS]
     if not any(metrics.needs_key_check(n) for n in names):
         return
     if case_set_version is None:
@@ -657,7 +666,7 @@ def check_case_set(metric, rule_name, cases, case_set_version, env=None):
         except keys.AnswerKeyError as exc:
             problems.append(str(exc))
             continue
-        problems.extend(p for p in (metrics.check_key_supports(n, key) for n in names) if p)
+        problems.extend(p for p in (metrics.check_key_supports(n, key, env) for n in names) if p)
     if problems:
         raise InitError("the case set can't be scored on %s: %s" % (metric, "; ".join(problems)))
 

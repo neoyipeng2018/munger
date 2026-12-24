@@ -180,6 +180,11 @@ PUBLIC_JSON_KEYS = frozenset({
     # hook's limit and at the shared cap. Never a figure name, value or message
     "grounding_hook", "not_caught", "caught_fixed", "caught_not_fixed", "no_hook_log",
     "runs_with_hook_log", "at_hook_limit", "at_shared_cap",
+    # the planted-risk metric ``named`` (#160): per arm, runs that retrieved the
+    # risk's source, tripwired it, had a postmortem naming its party, the
+    # verdict spread and lines per hook name. Never a party, detail or document id
+    "planted_risk", "retrieved", "tripwired", "postmortem_names_party", "verdict_spread",
+    "verdict", "hook_lines", "lines",
 })
 VERDICT_SET_KEYS = frozenset({"defensible_verdicts", "verdict_set", "verdicts", "hiding_report"})
 CASE_MAP_KEYS = frozenset({"cases", "by_case"})
