@@ -425,18 +425,20 @@ class HarnessFilesTest(unittest.TestCase):
 
     def test_only_the_hook_files(self):
         self.assertEqual(self.harness_files(),
-                         [".claude/hooks/read_before_stop.py", ".claude/settings.json"])
+                         [".claude/agents/inverter.md", ".claude/hooks/inversion.py",
+                          ".claude/hooks/read_before_stop.py", ".claude/settings.json"])
         for name in ("CLAUDE.md", "AGENTS.md"):
             self.assertFalse(os.path.exists(os.path.join(REPO, name)), name)
 
     def test_command_uses_project_dir_and_system_python(self):
         with open(SETTINGS) as f:
             settings = json.load(f)
-        self.assertEqual(list(settings), ["hooks"])
-        self.assertEqual(list(settings["hooks"]), ["Stop"])
-        command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
-        self.assertTrue(command.startswith("/usr/bin/python3 "), command)
-        self.assertIn("$CLAUDE_PROJECT_DIR/.claude/hooks/read_before_stop.py", command)
+        self.assertEqual(sorted(settings), ["hooks", "sandbox"])  # experiment 004: hooks + sandbox denyWrite
+        self.assertEqual(sorted(settings["hooks"]), ["PreToolUse", "SessionStart", "Stop", "SubagentStop"])
+        [group] = settings["hooks"]["Stop"]
+        [hook] = group["hooks"]  # the kept Stop hook is unchanged
+        self.assertTrue(hook["command"].startswith("/usr/bin/python3 "), hook["command"])
+        self.assertIn("$CLAUDE_PROJECT_DIR/.claude/hooks/read_before_stop.py", hook["command"])
 
     def test_no_home_or_private_paths(self):
         for rel in self.harness_files():

@@ -9,7 +9,7 @@ The rows are grouped by **stage**: where in judging a verdict goes wrong. Each s
 | Reading | reports that matter are never read | read coverage |
 | Grounding | a key figure is not tied to a read passage about the same company, metric and period (trap bait taken) | trap-correct rate |
 | Calculation | a derived key figure is wrong though its inputs were available | non-trap key-figure errors, down (guard G1's count; it also counts stale-trap figures) |
-| Reasoning | the lenses, the price-implied expectation or inversion are skipped | must-notice items hit (*not yet scored by the rig*) |
+| Reasoning | the lenses, the price-implied expectation or inversion are skipped | named rate (a planted risk named in the answer) for rows with an extra corpus; must-notice items hit for the rest (*not yet scored by the rig*) |
 | Verdict | the verdict is not defensible or not in the required form | defensible-verdict rate |
 
 ## Status
@@ -39,6 +39,7 @@ See **Integrity** in CONTEXT.md.
 | Hook: block a tool call | Gate | Deny reads of the answer key and deny web access |
 | Permission allow/deny lists | Gate | Same integrity rules as above, enforced through settings |
 | Sandboxing | Gate | No network, writes allowed only under `out/` |
+| Research tool | Tools | A case with an extra corpus gets the `research` tool in every arm, so the arms differ only in the addition |
 
 ## Reading → read coverage
 
@@ -70,13 +71,14 @@ See **Integrity** in CONTEXT.md.
 
 ## Reasoning → must-notice items
 
-**Not queued** until the rig scores must-notice answer items.
+Rows other than the inverter are **not queued** until the rig scores must-notice answer items. The inverter row was scored on the planted-risk named rate instead.
 
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
 | CLAUDE.md / AGENTS.md | Context | Analysis guidance: apply the lenses, state what the price implies, invert | Candidate | |
 | Skills | Context | One skill per lens (Munger/Buffett, Greenblatt/Spitznagel) | Candidate | |
 | Subagents per lens | Orchestration | One subagent per lens, with a synthesis step | Candidate | |
+| Inverter subagent before the memo | Orchestration + Gate | Fresh-context `inverter` subagent with Read, Write and research writes a sourced postmortem before the memo; a SubagentStop check rejects vague or unsourced failure modes; a PreToolUse gate holds the memo until each serious failure mode has a sourced rebuttal or a tripwire | Win (compensating), Exp 004 | **Win**: +40.0 points of named rate, 6 of 12 baseline missed trap-runs fixed, guards fired: none, n = 3 cases x 5 runs per arm, 3 treatment slot resets ([004-inversion](experiments/004-inversion/RESULT.md)) |
 | Reviewer subagent | Feedback | Inversion/red-team reviewer that argues against the draft verdict | Candidate | |
 | Cross-case lessons file | Memory | Lessons from earlier cases. Score it only on a held-out split to avoid contamination | Candidate | |
 

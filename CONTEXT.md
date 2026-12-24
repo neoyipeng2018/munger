@@ -49,7 +49,19 @@
 **Inverter**: a subagent that starts with a fresh context, before the final answer is written, assumes the investment has already failed, and explains why. It sees the case (its reports, share price and as-of date) and can use the research tool, but sees nothing of the main agent's work: not its working ledger, its draft or its leanings.
 _Avoid_: red team, reviewer (those argue against an answer already written)
 
-**Postmortem**: the inverter's written account, set three years after the case's date, of how the investment failed. Each way it failed must be traceable to a passage the inverter itself was shown.
+**Postmortem**: the inverter's written account, set three years after the case's date, of how the investment failed: 3 to 6 **failure modes**, at least 1 serious. Each failure mode in it must be **sourced**.
+
+**Failure mode**: one way the investment failed, as told in the postmortem, with five fields: the mechanism (how it fails), the trigger (what would start it), the quoted passage or passages it rests on (`source`), an estimate of the damage and the assumption behind it, and whether it is serious. The mechanism must share a specific with a quoted passage (a number, a date, or a name other than the company's own); one that doesn't is **vague**. The inverter sets *serious*: on its own it would cost at least a fifth of a year's operating profit, or permanently impair the business.
+
+**Sourced** (of a failure mode): each passage it quotes appeared, word for word, in what the inverter itself was shown from the document it cites, and every number in the title and the mechanism (calendar years aside) is in one of those passages. The trigger and the estimate are forecasts and need no source. Weaker than **grounded**: it shows that the passage is real, not that the passage supports the story.
+
+**Binding failure mode**: a serious failure mode that passed the postmortem check. One that still fails when the inverter reaches its block limit stays in the file but does not bind. The memo may not be written until each binding failure mode has a response.
+
+**Responses file**: `out/responses.md`, written by the main agent: one section per binding failure mode, giving a **sourced rebuttal** or a **tripwire**. Not scored: only the memo is, so each serious failure mode and its response must be carried into the memo.
+
+**Sourced rebuttal**: a response that quotes, word for word, a passage the main agent itself read or retrieved, with a line on why it defeats the failure mode. Weaker than a real rebuttal: a real quote that does not rebut still passes.
+
+**Tripwire**: a response that registers what will be watched (a metric, a threshold and where and when it would show) instead of rebutting. The metric and threshold must share a name, number or date with the failure mode; "monitor competition" does not count. The tripwire register is the set of tripwires in the responses file.
 
 **Grounding trap**: a temptation planted in a case so that taking the bait puts a wrong value into one named key figure: a figure the dossier omits (correct answer `n/a`), or one that appears for another company, metric or period. A **stale trap** (a figure a later report supersedes) is a grounding trap's secondary kind: the bait is grounded but out of date.
 
