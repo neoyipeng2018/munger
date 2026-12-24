@@ -886,6 +886,25 @@ class SettingsTest(unittest.TestCase):
             self.assertIn(needle, text)
 
 
+class ExporterStaticCheckTest(unittest.TestCase):
+    """The exporter refuses a harness file that can reach the home or private folders (rig/paths.py)."""
+
+    def test_no_harness_file_trips_the_forbidden_strings_or_patterns(self):
+        import sys
+        sys.path.insert(0, REPO)
+        from rig import paths
+        patterns = paths.forbidden_harness_patterns()
+        strings = paths.forbidden_harness_strings({"HOME": "/Users/someone", "MUNGER_PRIVATE": "/Users/someone/munger-private"})
+        for base, _dirs, names in os.walk(HARNESS):
+            for name in names:
+                with open(os.path.join(base, name), "rb") as f:
+                    data = f.read()
+                for desc, rx in patterns:
+                    self.assertIsNone(rx.search(data), (name, desc))
+                for forbidden in strings:
+                    self.assertNotIn(forbidden.lower().encode(), data.lower(), (name, forbidden))
+
+
 class InterpreterIsolationTest(World):
     def test_module_planted_beside_the_hook_is_not_imported(self):
         with open(os.path.join(self.export, ".claude", "hooks", "json.py"), "w") as f:

@@ -637,7 +637,7 @@ def resolve(project_dir, cwd, file_path):
     if not isinstance(file_path, str) or not file_path:
         return None
     base = cwd if isinstance(cwd, str) and cwd else project_dir
-    return os.path.realpath(os.path.join(base, os.path.expanduser(file_path)))
+    return os.path.realpath(os.path.join(base, file_path))
 
 
 def run_paths(event):
