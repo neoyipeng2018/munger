@@ -547,6 +547,18 @@ class PostmortemCheckTest(World):
         proc, result = self.check(pm)
         self.assertIsNone(result, proc.stderr)
 
+    def test_a_hyphenated_name_shares_its_capitalised_part(self):
+        # pilot: "EU-level approval" in the mechanism and "approval at EU level" in the quote share "EU"
+        text = "# A\n\nHarbour cranes used at the quay are subject to approval at EU level, and the review period narrowed the range.\n"
+        DOCS["eu.md"] = text
+        self.addCleanup(DOCS.pop, "eu.md")
+        self.write("documents/eu.md", text)
+        pm = mode(1, mechanism="Quay cranes need EU-level approval, so a slow review stalls supply.",
+                  sources=('eu.md | "Harbour cranes used at the quay are subject to approval at EU level, and the review period narrowed the range."',)) \
+            + mode(2, **NORVIK) + mode(3, **PENSION)
+        proc, result = self.check(pm, reads=("eu.md", "2018_annual_report.md", "2019_notes.md"))
+        self.assertIsNone(result, proc.stderr)
+
     def test_message_lists_only_failures_and_caps_at_fifteen_lines(self):
         many = "".join(mode(i, title="T%d" % i, mechanism="x", trigger="", estimate="", severity="serious") for i in range(1, 7))
         lines = self.blocked_by(many)

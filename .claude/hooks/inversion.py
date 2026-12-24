@@ -355,6 +355,14 @@ def split_specifics(text, company):
             mid.add(base)
         elif w[0].isupper() and base not in STOP:
             (init if initial else mid).add(base)
+        # a hyphenated compound ("EU-level") also carries each capitalised part ("eu")
+        if "-" in w:
+            for k, part in enumerate(w.split("-")):
+                pb = re.sub(r"(?:'s|\u2019s)$", "", part).lower()
+                if len(pb) < 2 or pb in company or not part[0].isalpha() or not part[0].isupper() or pb in STOP:
+                    continue
+                if pb in MONTHS or pb != base:
+                    (init if initial and k == 0 else mid).add(pb)
     return nums, mid, init
 
 
