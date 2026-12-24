@@ -49,6 +49,8 @@ def case_or_key_files(files):
 KEPT_HARNESS_FILES = {
     ".claude/settings.json",                  # experiment 001, read-before-stop (#106)
     ".claude/hooks/read_before_stop.py",
+    ".claude/agents/inverter.md",             # experiment 004, inversion (#165)
+    ".claude/hooks/inversion.py",
 }
 
 
