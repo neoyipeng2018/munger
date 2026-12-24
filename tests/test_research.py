@@ -13,10 +13,11 @@ import json
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import support
 
-from rig import cases, caseset, experiment, rule, research_server, runline
+from rig import cases, caseset, experiment, rule, research_server, runline, runner
 
 from test_run import RunBase
 
@@ -242,6 +243,19 @@ class Runner(RunBase):
         self.env = self.world.env
         support.install_fake_claude(self.env, self.record)
 
+    def deny(self, *folders):
+        """The run line denies ``folders`` too, as it denies ``/Users`` for a real private root.
+        In this process only: no variable or option lets a real run do this."""
+        patcher = mock.patch.object(runline, "denied_roots",
+                                    return_value=runline.denied_roots() + tuple(map(str, folders)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_corpus_case(self):
+        """Run C03 in this process, with the temp private root among the denied folders."""
+        self.deny(self.world.private)
+        return runner.run("C03", "main", repo=str(self.repo), env=self.env).run_dir
+
     def record_of(self, run_dir):
         return json.loads((run_dir / "record.json").read_text(encoding="utf-8"))
 
@@ -253,7 +267,7 @@ class Runner(RunBase):
         self.assertFalse((run_dir / "research-corpus").exists())
 
     def test_a_case_with_a_corpus_serves_it_from_the_run_directory(self):
-        run_dir = self.ok_run(case="C03")
+        run_dir = self.run_corpus_case()
         rec = self.record_of(run_dir)
         corpus_dir = run_dir / "research-corpus"
         self.assertEqual(sorted(p.name for p in corpus_dir.iterdir()),
@@ -273,13 +287,13 @@ class Runner(RunBase):
             self.assertTrue(name.startswith("documents/") or name == "TASK.md", name)
 
     def test_the_corpus_is_part_of_the_case_tree_and_has_its_own_hash(self):
-        first = self.record_of(self.ok_run(case="C03"))
+        first = self.record_of(self.run_corpus_case())
         repo = self.world.cases_repo
         p = repo / "cases/C03/corpus/X01.md"
         p.write_text(p.read_text(encoding="utf-8") + "\nOne more sentence.\n", encoding="utf-8")
         support.git(repo, "add", "-A", env=self.env)
         support.git(repo, "commit", "-q", "-m", "change corpus", env=self.env)
-        second = self.record_of(self.ok_run(case="C03"))
+        second = self.record_of(self.run_corpus_case())
         self.assertNotEqual(first["research"]["corpus_hash"], second["research"]["corpus_hash"])
         self.assertNotEqual(first["case_tree"], second["case_tree"])
 
@@ -288,12 +302,52 @@ class Runner(RunBase):
         (repo / "cases/C03/corpus/X05.md").write_text("no front matter\n", encoding="utf-8")
         support.git(repo, "add", "-A", env=self.env)
         support.git(repo, "commit", "-q", "-m", "break corpus", env=self.env)
-        self.assert_refused(self.rig_run(case="C03"), "cannot serve the corpus")
+        with self.assertRaisesRegex(runner.RunError, "cannot serve the corpus"):
+            self.run_corpus_case()
+        self.assert_nothing_ran()
+
+    def assert_nothing_ran(self):
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.run_dirs(), [])
         self.assertEqual(self.exports(), [])
+
+    def test_a_corpus_run_is_refused_when_the_private_root_is_not_denied(self):
+        # The world's private root is a temp folder, which the real run line does not deny.
+        # The self-test bypass install_fake_claude sets must not lift this.
+        self.assertTrue(self.env[support.SELFTEST_BYPASS])
+        self.assert_refused(self.rig_run(case="C03"), "private root", "/Users", "MUNGER_PRIVATE")
+        self.assertEqual(self.exports(), [])
+
+    def test_the_private_root_check_follows_symlinks(self):
+        denied, outside = self.tmp / "denied", self.tmp / "outside"
+        (denied / "private").mkdir(parents=True)
+        outside.mkdir()
+        (denied / "link-out").symlink_to(outside)
+        (self.tmp / "link-in").symlink_to(denied / "private")
+        self.deny(denied)
+
+        def check(root):
+            runner.check_private_root(dict(self.env, MUNGER_PRIVATE=str(root)))
+        check(denied / "private")
+        check(denied / "private" / "not-yet-created")
+        check(self.tmp / "link-in")
+        for root in (outside, denied / "link-out", denied / "link-out" / "sub",
+                     self.tmp / "denied-sibling"):
+            with self.assertRaises(runner.RunError, msg=str(root)):
+                check(root)
+        # The corpus copy goes in runs/: a link there leads out just the same.
+        (denied / "private" / "runs").symlink_to(outside)
+        with self.assertRaises(runner.RunError):
+            check(denied / "private")
+
+    def test_the_denied_folder_is_users(self):
+        runner.check_private_root(dict(self.env, MUNGER_PRIVATE="/Users/no-such-user/private"))
+        with self.assertRaises(runner.RunError):
+            runner.check_private_root(dict(self.env, MUNGER_PRIVATE="/UsersX/private"))
 
     def test_validity_expects_the_research_server_in_init(self):
         # The fake's init lists no research server, so a research run is not clean.
-        rec = self.record_of(self.ok_run(case="C03"))
+        rec = self.record_of(self.run_corpus_case())
         self.assertIn("init_mcp_servers", json.dumps(rec["validity"]))
         self.assertIn("init_tools", json.dumps(rec["validity"]))
 
@@ -312,6 +366,43 @@ class CaseTools(unittest.TestCase):
             self.assertIn("violations", res.stdout)
             self.assertNotIn("task_render", res.stdout)
             self.assertNotIn("corpus", res.stdout)
+
+    def corpus_violations(self, *extra):
+        out = json.loads(self.world.rig("check", "C01", "--json", *extra).stdout)
+        return [v for v in out if v["rule"] == "corpus_paragraph"]
+
+    def test_check_rejects_a_corpus_paragraph_over_the_passage_size(self):
+        limit = research_server.PASSAGE_WORDS
+        rel = "cases/C01/corpus/X05.md"
+        p = self.world.cases_repo / rel
+
+        def write(*paras):
+            p.write_text(doc_text("X05", "Piece 5", "2012-01-01", "\n\n".join(paras)),
+                         encoding="utf-8")
+        write("short one", "word " * limit, "short two")  # at the limit, amid others
+        self.assertEqual(self.corpus_violations(), [])
+        # Line breaks do not end a paragraph; the neighbours are not counted with it.
+        write("short one", "word\n" * (limit + 1), "short two", "word " * (limit + 50))
+        got = self.corpus_violations()
+        self.assertEqual([v["file"] for v in got], [rel, rel])
+        details = " ".join(v["detail"] for v in got)
+        self.assertIn("%d words" % (limit + 1), details)
+        self.assertIn("%d words" % (limit + 50), details)
+        self.assertNotIn("word word", details)  # corpus text is never printed
+        self.assertEqual(self.corpus_violations("--ref"), [])  # not committed
+        support.git(self.world.cases_repo, "commit", "-qam", "long", env=self.world.env)
+        self.assertEqual(self.corpus_violations("--ref"), got)
+
+    def test_check_rejects_a_corpus_document_it_cannot_measure(self):
+        rel = "cases/C01/corpus/X05.md"
+        (self.world.cases_repo / rel).write_text("no front matter\n", encoding="utf-8")
+        self.assertEqual([v["file"] for v in self.corpus_violations()], [rel])
+
+    def test_serving_still_accepts_a_long_paragraph(self):
+        with support.TempDir() as tmp:
+            (tmp / "X01.md").write_text(doc_text("X01", "T", "2012-01-01", "word " * 300),
+                                        encoding="utf-8")
+            self.assertEqual(len(research_server.load_corpus(tmp)), 1)
 
     def test_task_wording_changes_only_with_a_corpus(self):
         plain, with_corpus = support.TASK_TEMPLATE, cases.render_task(

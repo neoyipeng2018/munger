@@ -37,6 +37,10 @@ Steps, each refusing (:class:`RunError`, nothing invoked) on failure:
    version at the export's one case commit (``commit=result.case_commit``),
    the harness hash and RUNNER_VERSION (the export is deleted on failure);
    an experiment run's case-set version must be PREREG's (#40);
+6a. **private-root check**, only for a case with an extra corpus (#159, #170): the
+   private root, symlinks followed, must be under a folder the run line
+   denies (``/Users``). The corpus is copied into the run directory, and
+   that denial is all that hides the copy from the agent;
 7. create the run directory ``$MUNGER_PRIVATE/runs/<run_id>/``, ``run_id =
    r<UTC yyyymmddTHHMMSSZ>-<8 hex>`` (#20's format).
 
@@ -140,14 +144,36 @@ def full_commit(repo, commit, env=None):
     return commit
 
 
+def _denied_root_of(path):
+    """The folder the run line denies (``runline.denied_roots``) that ``path`` is or is
+    under, or None. ``path`` is compared as written."""
+    for denied in runline.denied_roots():
+        if str(path) == denied or str(path).startswith(denied.rstrip("/") + "/"):
+            return denied
+    return None
+
+
+def check_private_root(env=None):
+    """Refuse unless the private root and its ``runs/`` (either may be a symlink), with
+    symlinks followed, are under a folder the run line denies: a corpus copied there
+    is otherwise readable by the agent. Only runs with a corpus need this."""
+    for path in (paths.private_root(env), paths.runs_dir(env)):
+        real = os.path.realpath(str(path))
+        if _denied_root_of(real) is None:
+            raise RunError("the case has an extra corpus, and its copy under the private root "
+                           "would be readable by the agent: %s (really %s) is not under %s, "
+                           "which the run line denies; point %s at a folder there"
+                           % (path, real, " or ".join(runline.denied_roots()), paths.PRIVATE))
+
+
 def check_export_root(env=None):
     """Create the export root if missing; refuse a symlinked, foreign or shared one."""
     root = paths.export_root(env)
-    for denied in runline.denied_roots():
-        if str(root) == denied or str(root).startswith(denied.rstrip("/") + "/"):
-            raise RunError("the export root %s is under %s, which the run line denies to the "
-                           "file tools and the sandbox; point %s elsewhere (default %s)"
-                           % (root, denied, paths.EXPORT_ROOT, paths.DEFAULTS[paths.EXPORT_ROOT]))
+    denied = _denied_root_of(root)
+    if denied is not None:
+        raise RunError("the export root %s is under %s, which the run line denies to the "
+                       "file tools and the sandbox; point %s elsewhere (default %s)"
+                       % (root, denied, paths.EXPORT_ROOT, paths.DEFAULTS[paths.EXPORT_ROOT]))
     if not os.path.lexists(str(root)):
         try:
             os.makedirs(str(root), 0o755)
@@ -477,6 +503,8 @@ def run(case_id, branch=None, repo=None, env=None, timeout=RUN_TIMEOUT_SECONDS, 
             lock.check_case_set_version(experiment, fixed["case_set_version"], env)
         except lock.LockError as exc:
             raise RunError(str(exc))
+        if fixed["corpus_hash"] is not None:
+            check_private_root(env)
         run_id, run_dir = _new_run_dir(env)
         try:
             research_corpus = _setup_research(result, fixed, run_dir, env)

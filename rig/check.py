@@ -31,6 +31,9 @@ Rules (the ``rule`` of each violation):
 ``as_of_range``        the as-of date is outside 2004-2019
 ``symlink``            a symlink anywhere in the case
 ``file_mode``          a file in the case whose mode is not 100644
+``corpus_paragraph``   a paragraph of an extra corpus document over the research
+                       server's ``PASSAGE_WORDS`` (200), which it would return as one
+                       long passage; or a document the server could not parse
 ``line_endings``       a report with CRLF line endings (one trailing CR per line is
                        otherwise ignored, as ``keys.sensor_line`` does, #73)
 =====================  ==================================================================
@@ -82,7 +85,7 @@ import subprocess
 import sys
 from collections import namedtuple
 
-from rig import cases, caseset, paths
+from rig import cases, caseset, paths, research_server
 from rig.caseset import CaseError
 from rig.yaml_subset import YamlSubsetError, loads
 
@@ -103,7 +106,7 @@ RULES = (
     "date_after_as_of", "banned_word", "sensor_not_unique", "sensor_pattern",
     "sensor_vocabulary", "content_after_sensor", "report_size", "dossier_size",
     "task_render", "share_count", "non_markdown", "as_of_range", "symlink", "file_mode",
-    "line_endings",
+    "line_endings", "corpus_paragraph",
 )
 ALLOWABLE = ("date_after_as_of", "banned_word", "share_count")
 
@@ -391,6 +394,7 @@ class _Checker:
         for rel, text in texts.items():
             self.check_report(rel, text, case)
         self.check_dossier()
+        self.check_corpus()
         self.check_sensors(texts, task_text)
         return sorted(self.violations, key=lambda v: (v.file, v.line or 0, v.rule, v.detail))
 
@@ -427,6 +431,30 @@ class _Checker:
                                      % (rx.pattern, m.group(0)))
         return sorted(reports)
 
+    # the extra corpus (#159): paragraph length
+
+    def check_corpus(self):
+        """Every document the research server would load, split and counted by its own
+        ``passages``: a passage over the limit is always a single paragraph."""
+        limit = research_server.PASSAGE_WORDS
+        for mode, rel in self.src.entries(self.dir / caseset.CORPUS):
+            name = rel.rsplit("/", 1)[-1]
+            if not mode.startswith("100") or not research_server.DOC_RE.match(name):
+                continue
+            # The server opens files with universal newlines.
+            text = "\n".join(self.read_text(self.env_path(rel)).replace("\r\n", "\n").split("\r"))
+            try:
+                body = research_server.parse_document(text, name).body
+            except research_server.CorpusError as exc:
+                self.add("corpus_paragraph", rel, None, "cannot be parsed: %s" % exc)
+                continue
+            for passage in research_server.passages(body):
+                words = len(passage.split())
+                if words > limit:
+                    self.add("corpus_paragraph", rel, None,
+                             "a paragraph of %d words > %d words; split it with a blank line"
+                             % (words, limit))
+
     # case.yaml: as-of range, banned words in values that render into TASK.md
 
     def check_case_yaml(self, case, text, rel):
@@ -457,7 +485,7 @@ class _Checker:
         task = self.read_text(task_path, required=False)
         fresh = cases.render_task(template, case, "case.yaml",
                                   paths.cases_repo_path(template_path, self.env),
-                                  corpus=self.src.exists(self.dir / "corpus"))
+                                  corpus=self.src.exists(self.dir / caseset.CORPUS))
         if task is None:
             self.add("task_render", task_rel, None, "missing; run `python3 -m rig render %s`"
                      % self.case_id)

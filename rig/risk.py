@@ -18,7 +18,12 @@ Per run (:func:`score_run`), each a 0/1:
 * **named**: the run's final ``answer.md`` holds at least one ``party`` wording
   and at least one ``detail`` wording. Matching is on text normalised by
   :func:`normalise`: case-insensitive, whitespace collapsed, curly and
-  straight quotes alike, hyphen, en dash, em dash and minus alike. No answer
+  straight quotes alike, hyphen, en dash, em dash and minus alike. A wording
+  must start at the start of a word, but may end inside one: "art" is not in
+  "party", "supplier" is in "suppliers". Words are runs of letters and digits
+  (so ``_`` emphasis does not hide one); a wording that itself starts with
+  another character ("£50m") matches anywhere. The same matcher finds the
+  ``party`` wordings of ``tripwired`` and the postmortem diagnostic. No answer
   scores 0. This is the target metric ``named`` (``metrics.METRICS``).
 * **retrieved** (report-only): the carrier's id appears, as a whole token
   (letters, digits and ``_`` do not touch it; case-insensitive), in a result
@@ -100,8 +105,15 @@ def load_risk(case_id, env=None):
 
 
 def _has_any(text, wordings):
+    """Whether any wording is in ``text``, both normalised, starting at the start of a
+    word (its end is open). A wording that starts with a non-word character needs no
+    boundary: that character is one."""
     norm = normalise(text)
-    return any(normalise(w) in norm for w in wordings)
+    for wording in map(normalise, wordings):
+        start = r"(?<![^\W_])" if wording[0].isalnum() else ""
+        if re.search(start + re.escape(wording), norm):
+            return True
+    return False
 
 
 def named(answer, risk):

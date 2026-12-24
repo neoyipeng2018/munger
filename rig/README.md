@@ -1192,8 +1192,13 @@ in the case repo, each with YAML front matter holding exactly `id` (the file ste
 sensors. A case has a corpus exactly when `cases/<id>/corpus/` exists at the ref; a case without one
 behaves byte-for-byte as before (no new record key, no new run-line option).
 
-- **Never exported.** The exporter copies `TASK.md` and `documents/` only. `rig check` ignores the corpus
-  (its rules read `documents/`), and the check rule `task_render` expects the corpus wording below.
+- **Never exported.** The exporter copies `TASK.md` and `documents/` only. The `rig check`
+  rules for reports read `documents/` only; `task_render` expects the corpus wording below.
+- **Paragraph length** (#170). `rig check` rejects (`corpus_paragraph`) a corpus document with a
+  paragraph over the server's `PASSAGE_WORDS` (200), naming the document and the word count: the server
+  packs whole paragraphs, so a longer one comes back as one long passage. The check splits and counts with
+  the server's own `passages`; the server and `load_corpus` do not refuse such a document. A document that
+  does not parse is reported under the same rule.
 - **Hashes.** The corpus is inside the case tree hash (`cases/<id>` is a git tree), so a changed corpus
   changes `case_tree`, the case-set version and baseline reuse, and a key written against the old tree
   must be rewritten. `caseset.corpus_tree_hash(case, commit=)` (None without a corpus) is the git tree hash
@@ -1215,7 +1220,10 @@ behaves byte-for-byte as before (no new record key, no new run-line option).
   The runner copies the corpus at the export's case commit into `<run dir>/research-corpus/` (under the
   private root, so under `/Users`: the sandbox and the `Read(//Users/**)` deny hide it and the server
   code from the agent; never in the export), checks it loads, and passes that folder to the server. A
-  malformed corpus refuses the run. The record gains `research: {served, corpus_hash, corpus_dir, server,
+  malformed corpus refuses the run. So does a private root (or its `runs/`) that, symlinks followed, is not
+  under a folder the run line denies (`runline.denied_roots()`, i.e. `/Users`; `runner.check_private_root`,
+  #170): nothing else hides the copy. Runs without a corpus are not checked, and there is no bypass (tests
+  patch `denied_roots` in process). The record gains `research: {served, corpus_hash, corpus_dir, server,
   tool}`; validity then expects `mcp__research__research` in the init tools and exactly one connected
   `research` server in `mcp_servers`. `rig init --research` renders the run line with the wiring in PREREG
   (placeholders `{RESEARCH_SERVER}` and `{RESEARCH_CORPUS}`).
@@ -1365,7 +1373,11 @@ Per run, in code:
 - **named** (the metric): the final `answer.md` holds at least one `party`
   wording and at least one `detail` wording, compared on text with case
   folded, whitespace collapsed, curly and straight quotes alike and hyphen,
-  en dash, em dash and minus alike. No answer scores 0.
+  en dash, em dash and minus alike. A wording must start at the start of a
+  word but may end inside one ("art" is not in "party", "supplier" is in
+  "suppliers"); one that itself starts with a character other than a letter
+  or digit matches anywhere (#170). The same matcher finds the `party`
+  wordings below. No answer scores 0.
 - **retrieved** (report-only): `carrier` is a whole token (letters, digits
   and `_` do not touch it; any case) in a result of
   `mcp__research__research` in `transcript.jsonl` or any `*.jsonl` under
