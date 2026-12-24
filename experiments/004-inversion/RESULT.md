@@ -4,19 +4,32 @@ Generated sections are rewritten by `scripts/experiment_report.py`; everything o
 
 ## Interpretation
 
-_To be written._
+The addition raised the planted-risk named rate from 3/15 to 9/15 runs. It moved two of the three cases (C02 from 2/5 to 4/5, C03 from 0/5 to 4/5) and left C01 flat at 1/5 in both arms. Retrieval of the risk's carrying document rose from 26.7% to 86.7%, and the tripwire register held the risk in 66.7% of treatment runs. Defensible verdicts went from 12/15 to 14/15, so inversion did not push the verdicts negative, and no guard fired. Median cost rose 9.9%.
+
+The likely path: the inverter, told to search outside parties the dossier names, retrieves the document that carries the risk far more often than the main agent does on its own (both arms had the research tool, and the baseline main agent used it 12 to 30 times per run). The memo gate then holds the memo until each serious failure mode has a sourced rebuttal or a tripwire, so the main agent has to answer what the inverter found, and the answer reaches the memo. The numbers fit this path but do not isolate it: the experiment tested the inverter and both hooks together.
+
+Caveats:
+
+- Three cases with one planted risk each. One case did not move at all.
+- The 50% misses-fixed condition was met with nothing to spare (6 of 12).
+- The sign-flip p = 0.25 is report-only and carries no vote. It covers only 3 traps.
+- The inverter brief was strengthened after the pilot outcomes were seen (disclosed in PREREG).
+- Named counts a risk that is named and then dismissed, so a wrong rebuttal still scores.
+- The design decisions on #145 and #146 were made by Claude under the owner's delegation.
+- The build and the run were done by subagents in one session; the addition branch was not independently reviewed.
+- 9 infra-failed treatment attempts were retired after the account's usage limit (3 slot resets).
 
 ## Next step
 
-_To be written._
+Run the addition on the owner's Greenblatt-style shortlist of live names, with the research tool backed by real web search. That run is out of scope here. Also replicate on more cases, with more than one planted risk type, to see whether the flat case is a property of that case or of the addition.
 
 ## Merge line
 
-_To be written._
+Merge as a Win, tagged compensating.
 
 ## Kept-addition tag
 
-_To be written._
+**Compensating.** Sonnet at medium effort does not, unprompted, search the outside parties a dossier names, even with a research tool in hand. The inverter and the memo gate make it. Re-test it on newer models or higher effort before relying on it.
 
 <!-- generated: outcome -->
 ## Outcome
