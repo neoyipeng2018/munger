@@ -217,8 +217,10 @@ def handle(request, backend):
     elif method == "tools/list":
         result = {"tools": [_tool()]}
     elif method == "tools/call":
-        params = request.get("params") or {}
-        query = (params.get("arguments") or {}).get("query")
+        params = request.get("params")
+        params = params if isinstance(params, dict) else {}
+        arguments = params.get("arguments")
+        query = arguments.get("query") if isinstance(arguments, dict) else None
         if params.get("name") != TOOL_NAME or not isinstance(query, str):
             result = {"content": [{"type": "text",
                                    "text": "research takes one string argument, query."}],
@@ -244,6 +246,11 @@ def serve(backend, stdin=None, stdout=None):
         except ValueError:
             response = {"jsonrpc": "2.0", "id": None,
                         "error": {"code": -32700, "message": "parse error"}}
+        except Exception:  # a bad request must never end the server mid-run
+            rid = request.get("id") if isinstance(request, dict) else None
+            response = None if rid is None else {
+                "jsonrpc": "2.0", "id": rid,
+                "error": {"code": -32603, "message": "internal error"}}
         if response is not None:
             stdout.write(json.dumps(response) + "\n")
             stdout.flush()
@@ -259,6 +266,11 @@ def main(argv=None):
     except (CorpusError, OSError) as exc:
         print("research server: %s" % exc, file=sys.stderr)
         return 1
+    for stream in (sys.stdin, sys.stdout):  # undecodable bytes must not end the server
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     serve(backend)
     return 0
 

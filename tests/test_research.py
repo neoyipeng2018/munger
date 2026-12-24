@@ -166,6 +166,24 @@ class Protocol(unittest.TestCase):
         self.assertTrue(out[3]["result"]["isError"])
         self.assertEqual(out[4]["error"]["code"], -32601)
 
+    def test_bad_input_does_not_end_the_server(self):
+        with support.TempDir() as tmp:
+            for name, text in corpus_files().items():
+                (tmp / name).write_text(text, encoding="utf-8")
+            proc = subprocess.run(
+                [runline.RESEARCH_PYTHON, "-I", SERVER, str(tmp)], capture_output=True,
+                input=(b"not json\n[1,2]\n\"str\"\n\xff\xfe\n"
+                       b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[1]}\n'
+                       b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"arguments":"x"}}\n'
+                       b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"research",'
+                       b'"arguments":{"query":["a"]}}}\n'
+                       b'{"jsonrpc":"2.0","id":4,"method":"ping"}\n'), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = [json.loads(line) for line in proc.stdout.decode().splitlines()]
+        self.assertEqual(out[-1], {"jsonrpc": "2.0", "id": 4, "result": {}})
+        for r in out[-4:-1]:
+            self.assertTrue(r["result"]["isError"])
+
     def test_a_bad_corpus_stops_the_server(self):
         with support.TempDir() as tmp:
             (tmp / "X01.md").write_text("no front matter", encoding="utf-8")
@@ -290,6 +308,9 @@ class CaseTools(unittest.TestCase):
     def test_check_passes_with_a_corpus(self):
         for extra in ((), ("--ref",)):
             res = self.world.rig("check", "C01", *extra)
+            # Synthetic cases fail other rules (size, banned words); only the corpus-related ones matter.
+            self.assertIn("violations", res.stdout)
+            self.assertNotIn("task_render", res.stdout)
             self.assertNotIn("corpus", res.stdout)
 
     def test_task_wording_changes_only_with_a_corpus(self):
@@ -323,6 +344,9 @@ class CaseTools(unittest.TestCase):
         self.assertEqual(len(list(files)), 25)
         res = self.world.rig("export", "C01", "--sha", "HEAD")
         self.assertNotIn("X07", res.stdout)
+        for p in self.world.export_root.rglob("*"):
+            self.assertNotIn("corpus", p.relative_to(self.world.export_root).parts)
+            self.assertNotRegex(p.name, r"^X\d\d\.md$")
 
 
 class Findable(unittest.TestCase):
