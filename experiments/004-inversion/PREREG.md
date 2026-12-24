@@ -79,6 +79,41 @@ Reported for both arms; none has a vote in the outcome.
 - n: 3 cases × 5 runs per case per arm (baseline on `main`, treatment on `exp/004-inversion`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 - Case-set version: `case_set_version` in ## Parameters above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
 
+## Harness addition
+
+What `exp/004-inversion` adds to `main` (all under `.claude/`, plus the tests in `tests/hook/test_inversion.py`):
+
+- **The inverter** (`.claude/agents/inverter.md`): a subagent with the tools Read, Write and `research`. It is told to assume it is three years on and the investment has failed, and to write `out/postmortem.md`: 3 to 6 failure modes in a fixed format (mechanism, trigger, a quoted source passage, an estimate, and a severity, at least one serious). Its brief is fixed by a hook from the case facts alone (company, as-of date, price, shares, the file names), so the main agent's own thesis never reaches it. Its brief tells it, before writing, to search outside publications with the `research` tool about the parties the documents name (major customers, suppliers, former subsidiaries and guaranteed parties, lenders, regulators, approval or licensing regimes), with several different plain queries, and to carry on with the documents alone if it has no such tool. There is no quota and no case-specific wording.
+- **Path limits:** the inverter may read only under `documents/` and may write only `out/postmortem.md`. The main agent may not write that file.
+- **Postmortem check:** when the inverter stops, a hook checks the postmortem (format, quotes copied from what it read or from a research result, numbers traceable to quotes, a named party in each mechanism, at least one serious mode). It sends problems back at most 3 times, then lets the stop through and logs what still fails.
+- **Memo gate:** before the main agent writes `out/answer.md`, a hook requires `out/responses.md`, which answers each failure mode of the postmortem (a tripwire the memo will watch, or a rebuttal quoting evidence). It denies the write at most 3 times for a missing or thin responses file and at most 5 times in all, then lets the write through and logs it.
+- **SessionStart order hint:** a short note that the order is documents, inverter, responses, then the memo, including the responses format.
+- **Responses file:** `out/responses.md` is collected with the run and read after the run (the tripwired diagnostic).
+- The kept read-before-stop hook from experiment 001 stays on the branch.
+
+Known limits of the addition (from #144 and #145): the postmortem check tests that quotes are real, not that a failure mode is the right one; the research tool searches a private extra corpus of 25 short documents per case, so what the inverter can find is bounded by that corpus; and the memo gate checks that responses exist and are not empty, not that they are sound.
+
+## Fresh baseline
+
+All 15 baseline runs are new runs of this experiment on `main`. No earlier run is reused.
+
+## Disclosures
+
+- **Admission trial:** 12 baseline shakedown runs on `main` before this file was written. The planted risk was named in 1 of 3 runs on the first case; on the second case in 3 of 3, then 3 of 3 again after one hardening of that case (it was admitted anyway: it has no room to improve, so any lift must come from the other two); and in 0 of 3 on the third, where the risk's source document was never returned in 78 research calls although the scripted findability check passes. One baseline run on the third case gave a verdict outside the defensible set.
+- **Hook build probes:** 3 runs on the source cases while the hooks were built.
+- **Pilot:** 4 treatment runs on the three cases. The planted risk was named in 0 of 4 and retrieved in 1 of 4. One false postmortem block came from a bug matching hyphenated names; it was fixed after the pilot. **The inverter brief change described above (plainly instructing a research pass) was made after seeing these pilot outcomes**, because in the pilot the inverter used `research` 0 to 2 times per launch while the design (#144) says the fixed prompt tells it to look beyond the dossier. It is the one change informed by outcome data. The research-quote path of the postmortem check and the memo gate's rebuttal path were never exercised in a live run. One more paid smoke run of the final branch was made on one case to confirm the run is valid and the hooks fire; only validity and hook behaviour were looked at.
+- **No reuse:** none of the runs above is reused as a baseline or treatment run of this experiment.
+- **Tripwired is loose:** the `tripwired` diagnostic counts any tripwire section of the responses file that mentions the planted risk's party, so it can be 1 without the risk having been retrieved.
+- **Who decided:** the decisions on #145 and #146 (rule, guards, target) were made by Claude under the owner's delegation.
+- **Who built and ran it:** the experiment was built and run by subagents in one session. The rig changes (#166, #167) were independently reviewed; the addition branch was not.
+- **Case content:** the cases are fictional and private. The planted risks, their wording and the key values stay private.
+
+## Known gaps
+
+- **Naming is not agreeing.** An answer that names the planted risk and then wrongly dismisses it still counts as named.
+- **Substring matching.** The accepted wordings of the party and the detail are matched as substrings, so a mention in an unrelated sense counts.
+- **One planted risk per case, three cases.** The result covers these three cases only.
+
 ## Run line
 
 The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
