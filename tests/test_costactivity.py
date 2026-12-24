@@ -489,6 +489,52 @@ class CheckBaseline(unittest.TestCase):
         self.assertEqual(costactivity.check_baseline(treat, [("b1", run(stop(1)))]),
                          ([sig, named], [("b1", sig)], []))
 
+    def test_the_four_experiment_shapes(self):
+        """#164: which unnamed lines are main's kept hook is decided by the
+        treatment's named hooks, not by their event kind."""
+        def run(*entries):
+            return [dict(e) for e in entries]
+        kept = named_line(None)
+
+        def line(event, hook):
+            return dict(named_line(hook), event=event)
+        sig = ("hook", "Stop")
+        # 004: named non-Stop hooks beside the kept unnamed Stop hook; the baseline
+        # carries only the kept hook, which passes.
+        t004 = [("t1", run(stop(1), kept, line("PreToolUse", "inverter_prompt"),
+                           line("SubagentStop", "memo_gate")))]
+        mech, firings, shared = costactivity.check_baseline(
+            t004, [("b1", run(stop(1), kept, stop(2), kept))])
+        self.assertEqual((firings, shared), ([], [sig]))
+        self.assertEqual(mech, [("hook", "PreToolUse", "inverter_prompt"),
+                                ("hook", "SubagentStop", "memo_gate")])
+        # Still contamination: a named hook of the treatment, a hook that fired
+        # without logging, an unnamed line of a kind the treatment names, a name
+        # that can't be read.
+        self.assertEqual(costactivity.check_baseline(
+            t004, [("b1", run(line("PreToolUse", "inverter_prompt")))])[1],
+            [("b1", ("hook", "PreToolUse", "inverter_prompt"))])
+        self.assertEqual(costactivity.check_baseline(
+            t004, [("b1", run(stop(1), kept, stop(2)))])[1], [("b1", sig)])
+        self.assertEqual(costactivity.check_baseline(
+            t004, [("b1", run(line("PreToolUse", None)))])[1],
+            [("b1", ("hook", "PreToolUse"))])
+        unknown = {x: v for x, v in line("PreToolUse", "x").items() if x != "hook"}
+        self.assertEqual(costactivity.check_baseline(t004, [("b1", run(unknown))])[1],
+                         [("b1", ("hook", "PreToolUse"))])
+        # 001: unnamed treatment hook, plain baseline: any firing refuses.
+        t001 = [("t1", run(stop(1), kept))]
+        self.assertEqual(costactivity.check_baseline(t001, [("b1", run(stop(1), kept))])[1],
+                         [("b1", sig)] * 2)
+        self.assertEqual(costactivity.check_baseline(t001, [("b1", run())])[1], [])
+        # 003: the kept hook and the named hook share the Stop kind.
+        t003 = [("t1", run(stop(1), kept, stop(2), named_line(GROUNDING)))]
+        self.assertEqual(costactivity.check_baseline(t003, [("b1", run(stop(1), kept))]),
+                         ([("hook", "Stop", GROUNDING)], [], [sig]))
+        self.assertEqual(costactivity.check_baseline(
+            t003, [("b1", run(named_line(GROUNDING)))])[1],
+            [("b1", ("hook", "Stop", GROUNDING))])
+
     def test_names_come_from_the_raw_log_by_position(self):
         act = [stop(1), logged([]), subagent_call(2), logged([])]
         with tempfile.TemporaryDirectory() as tmp:

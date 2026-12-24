@@ -1895,17 +1895,19 @@ which addition a branch carries.
   `(mechanism, event, hook)`; the name is read back from the run's
   `addition-log.jsonl` (telemetry drops it), matched to the activity's
   addition-log entries by position, or unknown if the file doesn't match.
-  When the treatment's logs show a kind (`(mechanism, event)`) both named
-  and unnamed (read-before-stop, kept on main since 001, writes no `hook`),
-  the unnamed signature of that kind (stream firings included) is taken as a
-  hook both harnesses carry and left out of the mechanism (published as
-  `shared_unnamed`); the named one stays in. So main's kept hook firing in
-  the baseline passes, while a baseline line naming the treatment's hook,
-  or a baseline addition-log line of that kind whose name can't be read,
-  refuses. A treatment logging only unnamed lines (001) or only named ones
-  keeps the `(mechanism, event)` check unchanged. Limits: a hook main keeps
-  that logs nothing isn't recognised as shared (refuses); an unnamed hook
-  the treatment adds beside its named one of the same kind isn't checked.
+  When the treatment's logs show any named line, its unnamed lines
+  (read-before-stop, kept on main since 001, writes no `hook`) are another
+  hook both harnesses carry, whatever their event kind (#164: 004's named
+  hooks are PreToolUse, SubagentStop and SessionStart, the kept hook is
+  Stop): the unnamed signature of each such kind (stream firings included) is
+  left out of the mechanism (published as `shared_unnamed`); the named ones
+  stay in. So main's kept hook firing in the baseline passes, while a
+  baseline line naming the treatment's hook, or a baseline addition-log line
+  of a kind the treatment names whose name can't be read, refuses. A
+  treatment logging no named line (001) keeps the `(mechanism, event)` check
+  unchanged. Limits: a hook main keeps that logs nothing isn't recognised as
+  shared (refuses); an unnamed hook the treatment adds beside its named ones
+  isn't checked.
 - **What the firings named, and what was read afterwards.** `items` are
   matched to the run's reports by file name (last path component); others
   are only counted. Each report named is taken at its first naming in a
