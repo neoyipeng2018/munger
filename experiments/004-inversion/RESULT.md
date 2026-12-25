@@ -6,7 +6,7 @@ Generated sections are rewritten by `scripts/experiment_report.py`; everything o
 
 The addition raised the planted-risk named rate from 3/15 to 9/15 runs. It moved two of the three cases (C02 from 2/5 to 4/5, C03 from 0/5 to 4/5) and left C01 flat at 1/5 in both arms. Retrieval of the risk's carrying document rose from 26.7% to 86.7%, and the tripwire register held the risk in 66.7% of treatment runs. Defensible verdicts went from 12/15 to 14/15, so inversion did not push the verdicts negative, and no guard fired. Median cost rose 9.9%.
 
-The likely path: the inverter, told to search outside parties the dossier names, retrieves the document that carries the risk far more often than the main agent does on its own (both arms had the research tool, and the baseline main agent used it 12 to 30 times per run). The memo gate then holds the memo until each serious failure mode has a sourced rebuttal or a tripwire, so the main agent has to answer what the inverter found, and the answer reaches the memo. The numbers fit this path but do not isolate it: the experiment tested the inverter and both hooks together.
+The likely path: the inverter, told to search outside parties the dossier names, retrieves the document that carries the risk far more often than the main agent does on its own (both arms had the research tool, and the baseline main agent used it 3 to 11 times per run in the 15 scored baseline runs). The memo gate then holds the memo until each serious failure mode has a sourced rebuttal or a tripwire, so the main agent has to answer what the inverter found, and the answer reaches the memo. The numbers fit this path but do not isolate it: the experiment tested the inverter and both hooks together.
 
 Caveats:
 
@@ -21,7 +21,7 @@ Caveats:
 - Named counts a risk that is named and then dismissed, so a wrong rebuttal still scores.
 - The design decisions on #145 and #146 were made by Claude under the owner's delegation.
 - The build and the run were done by subagents in one session. The addition branch was reviewed independently only after the result was written (review comment on PR #169); the harness was frozen and merges as tested.
-- The baseline main agent's research-call counts (12 to 30 per run) come from private run telemetry and are not in `results.public.json`.
+- The baseline main agent's research-call counts (3 to 11 per run over the 15 scored baseline runs, median 6) come from private run telemetry and are not in `results.public.json`. An earlier version of this file said 12 to 30: that figure came from the admission trial, not the scored runs, and was three times too high because each call was counted once per transcript copy. PREREG.md's "78 research calls" for the third case's admission runs carries the same triple count (26 calls); the pre-registration is left as locked.
 - 9 infra-failed treatment attempts were retired after the account's usage limit (3 slot resets).
 
 ## Next step
