@@ -389,6 +389,12 @@ class Named(MarginWorld):
                           {"hook": "paymap_check", "lines": 2}])
         self.assertIn("| Treatment | 6 | 83.3% | 0.0% | 16.7% | 1 | 2 | 1 |", text)
         self.assertIn("paycheck_gate 1, paymap_check 2", text)
+        # Per case the retrieved and tripwired cells are counts: a row of four "0.0%" cells
+        # reads to the public leak check as eight consecutive words of a table of zeros.
+        case_rows = [l for l in text.splitlines() if re.match(r"\| C\d+ \| \d+ of \d+ \|", l)]
+        self.assertTrue(case_rows)
+        for row in case_rows:
+            self.assertRegex(row, r"^\| C\d+( \| \d+ of \d+){6} \|$")
         self.assertEqual(risk["arms"]["treatment"]["verdict_spread"],
                          [{"verdict": "pass", "count": 6}])
         self.assertEqual(risk["cases"][0]["treatment"]["tripwired"], 1)
