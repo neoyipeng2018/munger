@@ -1,7 +1,7 @@
 {
   "sandbox": {
     "filesystem": {
-      "denyWrite": ["./out/postmortem.md", "./out/answer.md"]
+      "denyWrite": ["./out/postmortem.md", "./out/answer.md", "./out/paymap.md"]
     }
   },
   "hooks": {
@@ -11,6 +11,15 @@
           {
             "type": "command",
             "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" hint",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" order",
             "timeout": 30
           }
         ]
@@ -46,6 +55,36 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" brief",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" limits",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" paychecks",
+            "timeout": 120
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -55,6 +94,16 @@
           {
             "type": "command",
             "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" check",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "incentives",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" paymap",
             "timeout": 60
           }
         ]
