@@ -634,7 +634,10 @@ silently):
    experiment 003's grounding hook asks for, #121; `absent` otherwise), then
    `out/postmortem.md` -> `postmortem.md` and `out/responses.md` ->
    `responses.md` the same way (experiment 004's inverter and the main
-   agent's responses, #160; `absent` otherwise);
+   agent's responses, #160; `absent` otherwise), then `out/paymap.md` ->
+   `paymap.md` and `out/paychecks.md` -> `paychecks.md` the same way
+   (experiment 006's incentives subagent and the main agent's checks, #181;
+   `absent` otherwise);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
    `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
@@ -662,8 +665,9 @@ silently):
 6. `export.remove_export`: clears **user file flags** first (`chflags uchg`
    or `uappnd` on `out/`, `out/answer.md`, anything in the export; no
    symlink followed), then modes, then deletes, and raises if anything is
-   left. Skipped (an error) if the answer, the working ledger or the
-   addition log could not be copied: the export holds the only copy;
+   left. Skipped (an error) if the answer, the working ledger, the
+   postmortem, the responses, the pay map, the paychecks or the addition log
+   could not be copied: the export holds the only copy;
 7. `record.json` is completed from the transcript (telemetry and activity:
    *Telemetry and activity* below), and one line is appended
    to `runs/index.jsonl` (locked append). The line is appended even if
@@ -676,7 +680,7 @@ Before step 1 the runner reads the export's state (`export.export_state`)
 for the integrity checks, since collection deletes the export.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
-written), `working.md`, `postmortem.md`, `responses.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
+written), `working.md`, `postmortem.md`, `responses.md`, `paymap.md`, `paychecks.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
 `session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
 project folder held anything else).
 
@@ -709,7 +713,7 @@ and the index line, and is recorded in `error`.
 | `export`, `session_id`, `session_dir`, `addition_log` | where the run lived (all deleted by now) |
 | `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
-| `collection`, `collected_at` | what each step did (`answer`, `working`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
+| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `stall_seconds`, `stalled` | the stall threshold in force (`runner.STALL_MINUTES` × 60 unless `--stall-seconds`) and whether the run was killed for a stall (#29) |
 | `validity`, `disposition` | #29 (*Validity* below): `{schema, checks, flags, classified_at}` and `valid` / `unclean` / `infra_failed` (`null` only if the classifier itself failed, a `validity:` collection error) |
 | `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
@@ -1387,7 +1391,21 @@ Per run, in code:
   `## ` heading) of the collected `responses.md` whose `response:` line says
   `tripwire`; no file scores 0.
 - Diagnostics: whether a `party` wording is in the collected `postmortem.md`;
-  lines per `hook` name in `addition-log.jsonl`; the verdict spread per arm.
+  whether one is in the collected `paymap.md` ("Pay map names the party",
+  #181); whether an entry of the collected `paychecks.md` whose finding is
+  `confirmed` holds a `party` or `detail` wording ("Paycheck confirmed",
+  #181); lines per `hook` name in `addition-log.jsonl` (any name: 006's
+  `incentives_prompt`, `incentives_paths`, `paymap_check`, `paycheck_gate`
+  and `incentives_hint` need no change); the verdict spread per arm. An
+  absent file scores 0. `paychecks.md` is read by the rules of 006's own
+  gate (`.claude/hooks/incentives.py`, restated in `rig/risk.py`, not
+  imported): an entry opens at a heading of any level whose text is `P<n>`
+  or `<n>.`; its `finding` line may be a list item or bold; the finding is
+  confirmed when it starts with the word `confirmed` (`confirmed.`,
+  `confirmed, see note 12`). The two pay figures (table columns and JSON
+  keys) are emitted only when at least one scored run's `record.json`
+  `collection` has the `paymap` key, so experiment 004's `final` output is
+  as it was.
 
 Under `--rule margin` the case's one planted risk is its one **primary
 trap** (a missed trap-run is a run with named 0), with the same constants
@@ -1411,7 +1429,7 @@ the per-case rates, lift, misses fixed and the trap-level sign-flip p
 (report-only; here over the cases' risks). Under `named` RESULT.md says
 "named rate" for "trap-correct rate" and gains a `planted-risk` section
 (per-case and per-arm named, retrieved and tripwired, postmortem names the
-party, verdict spread, hook lines); `results.public.json` gains
+party, pay map names the party, paycheck confirmed, verdict spread, hook lines); `results.public.json` gains
 `planted_risk` (per-case counts only: a verdict in a per-case entry would
 fail the leak check, so the spread is per arm) and the private `final`
 entry the same with real case IDs. Freeze adds `retrieved` and `tripwired`
