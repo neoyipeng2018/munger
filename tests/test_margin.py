@@ -341,6 +341,18 @@ class Named(MarginWorld):
         (run_dir / "responses.md").write_text(
             "## F1\nresponse: tripwire\nmetric: orbit freight drawn\n", encoding="utf-8")
         (run_dir / "postmortem.md").write_text("F1 orbit freight\n", encoding="utf-8")
+        # Two treatment runs' pay maps name the party; one confirms it in its paychecks,
+        # the other refutes it (#181). The new hook names are counted like any other.
+        (run_dir / "paymap.md").write_text("## P1\nmetric: Orbit Freight\n", encoding="utf-8")
+        (run_dir / "paychecks.md").write_text(
+            "## P1\nfinding: confirmed\nnote: undisclosed guarantee\n", encoding="utf-8")
+        (run_dir / "addition-log.jsonl").write_text(
+            '{"hook": "paymap_check"}\n{"hook": "paycheck_gate"}\n{"hook": "paymap_check"}\n',
+            encoding="utf-8")
+        other = paths.run_dir(self.main_run("treatment", "C02", 1), self.env)
+        (other / "paymap.md").write_text("## P1\nmetric: Orbit Freight\n", encoding="utf-8")
+        (other / "paychecks.md").write_text(
+            "## P1\nfinding: refuted\nnote: Orbit Freight\n", encoding="utf-8")
         self.ok_confirm()
         res = self.ok_final()
         pub, text = self.public(), self.result_md()
@@ -367,6 +379,16 @@ class Named(MarginWorld):
                           risk["arms"]["treatment"]["tripwired"],
                           risk["arms"]["treatment"]["postmortem_names_party"],
                           risk["arms"]["baseline"]["tripwired"]), (0, 5, 1, 1, 0))
+        self.assertEqual([(risk["arms"][a]["paymap_names_party"],
+                           risk["arms"][a]["paycheck_confirmed"])
+                          for a in ("baseline", "treatment")], [(0, 0), (2, 1)])
+        self.assertEqual((risk["cases"][0]["treatment"]["paymap_names_party"],
+                          risk["cases"][1]["treatment"]["paycheck_confirmed"]), (1, 0))
+        self.assertEqual(risk["arms"]["treatment"]["hook_lines"],
+                         [{"hook": "paycheck_gate", "lines": 1},
+                          {"hook": "paymap_check", "lines": 2}])
+        self.assertIn("| Treatment | 6 | 83.3% | 0.0% | 16.7% | 1 | 2 | 1 |", text)
+        self.assertIn("paycheck_gate 1, paymap_check 2", text)
         self.assertEqual(risk["arms"]["treatment"]["verdict_spread"],
                          [{"verdict": "pass", "count": 6}])
         self.assertEqual(risk["cases"][0]["treatment"]["tripwired"], 1)

@@ -219,6 +219,25 @@ class Diagnostics(RiskBase):
         self.put("postmortem.md", "## F1\ntitle: suborbital\n")
         self.assertEqual(risk.postmortem_names_party(self.run_dir, dict(RISK, party=["orbit"])), 0)
 
+    def test_the_pay_map_names_the_party(self):
+        self.assertEqual(risk.paymap_names_party(self.run_dir, RISK), 0)
+        self.put("paymap.md", "## P1\nmetric: an undisclosed guarantee\n")
+        self.assertEqual(risk.paymap_names_party(self.run_dir, RISK), 0)
+        self.put("paymap.md", "## P1\nmetric: orbit  FREIGHT volume\n")
+        self.assertEqual(risk.paymap_names_party(self.run_dir, RISK), 1)
+
+    def test_a_confirmed_paycheck_names_the_party_or_the_detail(self):
+        self.assertEqual(risk.paycheck_confirmed(self.run_dir, RISK), 0)
+        for finding, body, want in (
+                ("confirmed", "Orbit Freight volume", 1),
+                ("**Confirmed**", "an undisclosed guarantee", 1),
+                ("refuted", "Orbit Freight volume", 0),
+                ("not found", "Orbit Freight volume", 0),
+                ("confirmed", "something else", 0)):
+            self.put("paychecks.md", "## P1\nfinding: confirmed\nnote: other\n\n"
+                                     "## P2\nfinding: %s\nnote: %s\n" % (finding, body))
+            self.assertEqual(risk.paycheck_confirmed(self.run_dir, RISK), want, (finding, body))
+
     def test_lines_per_hook_name(self):
         self.put("addition-log.jsonl", '{"hook": "a"}\n{"hook": "a"}\n{"event": "Stop"}\n'
                                        'not json\n{"hook": "b"}\n')

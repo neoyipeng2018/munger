@@ -185,6 +185,9 @@ PUBLIC_JSON_KEYS = frozenset({
     # verdict spread and lines per hook name. Never a party, detail or document id
     "planted_risk", "retrieved", "tripwired", "postmortem_names_party", "verdict_spread",
     "verdict", "hook_lines", "lines",
+    # the same for experiment 006 (#181): runs whose pay map names the party and
+    # runs with a confirmed paycheck that names the risk. Counts only
+    "paymap_names_party", "paycheck_confirmed",
 })
 VERDICT_SET_KEYS = frozenset({"defensible_verdicts", "verdict_set", "verdicts", "hiding_report"})
 CASE_MAP_KEYS = frozenset({"cases", "by_case"})

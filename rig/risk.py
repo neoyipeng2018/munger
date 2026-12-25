@@ -37,9 +37,12 @@ Per run (:func:`score_run`), each a 0/1:
   ``tripwire``. A section runs from a ``## `` heading to the next one. No
   ``responses.md`` scores 0.
 
-Plus two cheap diagnostics, :func:`postmortem_names_party` (a ``party`` wording
-in the collected ``postmortem.md``) and :func:`hook_line_counts` (lines per
-``hook`` name in the addition log).
+Plus cheap diagnostics: :func:`postmortem_names_party` (a ``party`` wording
+in the collected ``postmortem.md``), :func:`paymap_names_party` (the same of
+the collected ``paymap.md``, #181), :func:`paycheck_confirmed` (a ``party`` or
+``detail`` wording inside a section of the collected ``paychecks.md`` whose
+``finding:`` line says ``confirmed``, #181) and :func:`hook_line_counts`
+(lines per ``hook`` name in the addition log).
 
 Errors raise ``score.ScoreError``.
 """
@@ -66,6 +69,7 @@ _TRANSLATE = str.maketrans({
 })
 _SECTION_HEAD = re.compile(r"^##[ \t]+\S", re.M)
 _RESPONSE_LINE = re.compile(r"^[ \t]*response[ \t]*:[ \t]*(\S+)", re.I | re.M)
+_FINDING_LINE = re.compile(r"^[ \t]*finding[ \t]*:[ \t]*(\S+)", re.I | re.M)
 
 
 def normalise(text):
@@ -189,16 +193,22 @@ def retrieved(run_dir, risk):
     return 0
 
 
-def tripwire_sections(text):
-    """The sections of a ``responses.md`` text whose ``response:`` line says ``tripwire``."""
+def _sections(text, line, value):
+    """The sections (from a ``## `` heading to the next) of ``text`` whose first
+    ``line`` match (``<field>: <word>``) says ``value``."""
     heads = [m.start() for m in _SECTION_HEAD.finditer(text)]
     sections = [text[a:b] for a, b in zip(heads, heads[1:] + [len(text)])]
     out = []
     for sec in sections:
-        m = _RESPONSE_LINE.search(sec)
-        if m and m.group(1).strip("`*_ ").lower() == "tripwire":
+        m = line.search(sec)
+        if m and m.group(1).strip("`*_ ").lower() == value:
             out.append(sec)
     return out
+
+
+def tripwire_sections(text):
+    """The sections of a ``responses.md`` text whose ``response:`` line says ``tripwire``."""
+    return _sections(text, _RESPONSE_LINE, "tripwire")
 
 
 def tripwired(run_dir, risk):
@@ -213,6 +223,22 @@ def postmortem_names_party(run_dir, risk):
     """1 if a ``party`` wording is in the run's collected ``postmortem.md``, else 0 (also when absent)."""
     text = _read_text(paths.run_postmortem_file(run_dir))
     return 0 if text is None else int(_has_any(text, risk["party"]))
+
+
+def paymap_names_party(run_dir, risk):
+    """1 if a ``party`` wording is in the run's collected ``paymap.md``, else 0 (also when absent)."""
+    text = _read_text(paths.run_paymap_file(run_dir))
+    return 0 if text is None else int(_has_any(text, risk["party"]))
+
+
+def paycheck_confirmed(run_dir, risk):
+    """1 if a ``party`` or ``detail`` wording is inside a section of the run's collected
+    ``paychecks.md`` whose ``finding:`` line says ``confirmed``, else 0 (also when absent)."""
+    text = _read_text(paths.run_paychecks_file(run_dir))
+    if text is None:
+        return 0
+    wordings = list(risk["party"]) + list(risk["detail"])
+    return int(any(_has_any(sec, wordings) for sec in _sections(text, _FINDING_LINE, "confirmed")))
 
 
 def hook_line_counts(run_dir):
