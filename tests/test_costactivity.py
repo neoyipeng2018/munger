@@ -505,6 +505,33 @@ class SharedNamedHooks(unittest.TestCase):
         self.assertEqual(self.check(BASELINE_006 + [hook_line("PreToolUse", "inverter_paths")])
                          ["firings"], [])
 
+    def test_stream_firings_are_counted_against_shared_lines_except_pretooluse(self):
+        # 004's PreToolUse hooks fire on every tool call and log only some.
+        self.assertEqual(self.check(BASELINE_006 + [fired("PreToolUse")] * 50)["firings"], [])
+        # Its SessionStart and SubagentStop hooks log every firing: one more stream
+        # firing than lines naming a shared hook is a hook that fired without logging.
+        for event, hook in (("SessionStart", "order_hint"), ("SubagentStop", "postmortem_check")):
+            kind = ("hook", event)
+            self.assertEqual(self.check(BASELINE_006 + [fired(event)])["firings"],
+                             [("b1", kind)])
+            self.assertEqual(self.check(BASELINE_006 + [fired(event)] * 3)["firings"],
+                             [("b1", kind)] * 3)
+            # A firing with its line passes, and so does a line without a firing.
+            self.assertEqual(self.check(
+                BASELINE_006 + [fired(event), hook_line(event, hook)] * 2)["firings"], [])
+            self.assertEqual(self.check(BASELINE_006 + [hook_line(event, hook)])["firings"], [])
+            # Another event's lines don't cover it, and each run is counted alone.
+            self.assertEqual(self.check(BASELINE_006 + [
+                fired(event), hook_line("PreToolUse", "memo_gate")])["firings"], [("b1", kind)])
+            out = costactivity.check_arms(
+                [("t1", TREATMENT_006)],
+                [("b1", BASELINE_006 + [hook_line(event, hook)]),
+                 ("b2", BASELINE_006 + [fired(event)])], HARNESS_006)
+            self.assertEqual(out["firings"], [("b2", kind)])
+        # The treatment's own firings are never counted.
+        self.assertEqual(self.check(BASELINE_006, treatment=TREATMENT_006 + [
+            fired("SessionStart")] * 4)["firings"], [])
+
     def test_without_the_harness_006s_baseline_refuses_as_before(self):
         # Fail closed: the logs alone never make a named hook shared.
         for harness in (None, {"names": frozenset(), "events": frozenset(), "not_shared": {}}):
@@ -545,27 +572,45 @@ class SharedNamedHooks(unittest.TestCase):
 
     def test_004s_shape_is_unchanged(self):
         # 004's baseline is main before the inverter: its harness carries only the
-        # unnamed kept hook, so nothing is shared by name and the result is #164's.
+        # unnamed kept hook, so nothing is shared by name and the result is #164's,
+        # written out here as it was before #187.
         nothing = {"names": frozenset(), "events": frozenset(), "not_shared": {}}
         treatment = [stop(1), named_line(None), fired("SessionStart", 0),
                      hook_line("SessionStart", "order_hint"), fired("PreToolUse"),
                      hook_line("PreToolUse", "inverter_prompt"), fired("SubagentStop"),
                      hook_line("SubagentStop", "postmortem_check")]
-        baselines = ([stop(1), named_line(None), stop(2), named_line(None)],
-                     [stop(1), named_line(None), hook_line("PreToolUse", "inverter_prompt")],
-                     [fired("PreToolUse")], [stop(1)], [hook_line("PreToolUse", None)])
-        for baseline in baselines:
-            before = self.check(baseline, None, treatment)
-            self.assertEqual(self.check(baseline, nothing, treatment), before)
-            self.assertEqual((before["shared_named"], before["shared_stream"]), ([], []))
-        self.assertEqual(self.check(baselines[0], nothing, treatment)["firings"], [])
-        self.assertEqual(len(self.check(baselines[1], nothing, treatment)["firings"]), 1)
-        self.assertEqual(costactivity.check_baseline(
-            [("t1", treatment)], [("b1", baselines[0])], nothing),
-            ([("hook", "PreToolUse"), ("hook", "PreToolUse", "inverter_prompt"),
-              ("hook", "SessionStart"), ("hook", "SessionStart", "order_hint"),
-              ("hook", "SubagentStop"), ("hook", "SubagentStop", "postmortem_check")],
-             [], [("hook", "Stop")]))
+        mechanism = [("hook", "PreToolUse"), ("hook", "PreToolUse", "inverter_prompt"),
+                     ("hook", "SessionStart"), ("hook", "SessionStart", "order_hint"),
+                     ("hook", "SubagentStop"), ("hook", "SubagentStop", "postmortem_check")]
+        pre, kept = ("hook", "PreToolUse"), ("hook", "Stop")
+        unknown = {k: v for k, v in hook_line("PreToolUse", "x").items() if k != "hook"}
+        cases = (
+            # Main's kept hook alone, each firing logged: passes.
+            ([stop(1), named_line(None), stop(2), named_line(None)], []),
+            ([], []),
+            # The treatment's named hook, its stream firing, an unnamed or unreadable
+            # line of a kind it names, a kept-hook firing without its line.
+            ([stop(1), named_line(None), hook_line("PreToolUse", "inverter_prompt")],
+             [pre + ("inverter_prompt",)]),
+            ([fired("PreToolUse")], [pre]),
+            ([fired("SessionStart"), fired("SubagentStop")],
+             [("hook", "SessionStart"), ("hook", "SubagentStop")]),
+            ([hook_line("PreToolUse", None)], [pre]),
+            ([unknown], [pre]),
+            ([hook_line("PreToolUse", "another")], [pre + ("another",)]),
+            ([stop(1)], [kept]),
+            ([stop(1), named_line(None), stop(2)], [kept]),
+        )
+        for baseline, firings in cases:
+            for harness in (None, nothing):
+                with self.subTest(baseline=baseline, harness=harness):
+                    self.assertEqual(self.check(baseline, harness, treatment), {
+                        "mechanism": mechanism, "firings": [("b1", s) for s in firings],
+                        "shared": [kept], "shared_named": [], "shared_stream": []})
+                    self.assertEqual(
+                        costactivity.check_baseline([("t1", treatment)], [("b1", baseline)],
+                                                    harness),
+                        (mechanism, [("b1", s) for s in firings], [kept]))
 
 
 def hook_script(names, key="hook"):
@@ -638,8 +683,14 @@ class SharedHooks(unittest.TestCase):
     def test_006_the_baselines_named_hooks_are_shared_and_the_treatments_are_not(self):
         got = self.shared(self.commit(self.main_with_inverter()),
                           self.commit(self.with_incentives()))
-        self.assertTrue(set(INVERTER_HOOKS) <= got["names"])
-        self.assertFalse(set(INCENTIVES_HOOKS) & got["names"])
+        # Exactly these: the script's other identifier literals ("hook", "event",
+        # "PreToolUse", ...) are in the treatment's new files too.
+        self.assertEqual(got["names"], frozenset(INVERTER_HOOKS))
+        # Against itself nothing is the treatment's own, so every identifier
+        # literal of the script is shared, not only its hooks' names.
+        base = self.commit(self.main_with_inverter())
+        self.assertEqual(self.shared(base, base)["names"], frozenset(
+            INVERTER_HOOKS + ("hook", "event", "PreToolUse", "RIG_ADDITION_LOG", "a")))
         self.assertEqual(got["events"], {"PreToolUse", "SessionStart", "SubagentStop"})
         self.assertFalse(set(INVERTER_HOOKS) & set(got["not_shared"]))
         # With the check: 006's shape passes on what the commits say.
@@ -681,21 +732,48 @@ class SharedHooks(unittest.TestCase):
 
     def test_a_name_the_treatments_own_files_carry_is_not_shared(self):
         base = self.commit(self.main_with_inverter())
+        script = hook_script(INCENTIVES_HOOKS)
+        inline = json.loads(settings(KEPT, *(INVERSION + INCENTIVES)))
+        inline["hooks"]["PreToolUse"].append({"matcher": "*", "hooks": [{
+            "type": "command",
+            "command": "echo '{\"event\": \"PreToolUse\", \"hook\": \"memo_gate\"}' "
+                       ">> \"$RIG_ADDITION_LOG\""}]})
         for name, changed in (
-                ("a new script", {"hooks/incentives.py": hook_script(
+                ("a literal of a new script", {"hooks/incentives.py": hook_script(
                     INCENTIVES_HOOKS + ("memo_gate",))}),
-                ("an inline command", {"settings.json": settings(KEPT, *INVERSION).replace(
-                    '"timeout": 30', '"timeout": 30, "env": "memo_gate"', 1)})):
+                ("a preformatted line", {"hooks/incentives.py": script + (
+                    "open(os.environ['RIG_ADDITION_LOG'], 'a').write("
+                    "'{\"event\": \"PreToolUse\", \"hook\": \"memo_gate\"}\\n')\n")}),
+                ("a bytes literal", {"hooks/incentives.py": script + "NAME = b'memo_gate'\n"}),
+                ("a name spelt with an escape", {
+                    "hooks/incentives.py": script + "NAME = 'memo\\x5fgate'\n"}),
+                ("glued to a hyphen in a shell script", {
+                    "hooks/extra.sh": "echo x-memo_gate >> \"$RIG_ADDITION_LOG\"\n"}),
+                ("an inline command in the settings", {"settings.json": json.dumps(inline)}),
+                ("a word of an agent file", {"agents/incentives.md": "Log as memo_gate.\n"})):
             with self.subTest(name):
                 got = self.shared(base, self.commit(self.with_incentives(**changed)))
-                self.assertNotIn("memo_gate", got["names"])
+                self.assertEqual(got["names"], frozenset(INVERTER_HOOKS) - {"memo_gate"})
                 self.assertIn("also carries the name", got["not_shared"]["memo_gate"])
+        # A longer word holding the name is another word (006's "memo_gate_first").
+        got = self.shared(base, self.commit(self.with_incentives(**{
+            "hooks/incentives.py": script + "REASON = 'memo_gate_first'\n"})))
+        self.assertEqual(got["names"], frozenset(INVERTER_HOOKS))
+
+    def test_a_name_with_a_hyphen_is_not_shared(self):
+        # The word scan can't find it whole, so it is never taken as shared.
+        files = self.main_with_inverter()
+        files["hooks/inversion.py"] = hook_script(INVERTER_HOOKS + ("memo-gate",))
+        base = self.commit(files)
+        self.assertEqual(self.shared(base, base)["names"] & {"memo-gate", "memo_gate"},
+                         {"memo_gate"})
 
     def test_a_harness_that_cannot_be_read_raises(self):
         base = self.commit(self.main_with_inverter())
         treat = self.commit(self.with_incentives())
         bad_python = self.commit(self.with_incentives(**{"hooks/incentives.py": "def (:\n"}))
         bad_json = self.commit(self.with_incentives(**{"settings.json": "{"}))
+        deep_json = self.commit(self.with_incentives(**{"settings.json": "[" * 100000}))
         tree = support.git(self.repo, "rev-parse", treat + "^{tree}", env=self.env)
         with tempfile.TemporaryDirectory() as tmp:
             for name, args, needle in (
@@ -707,7 +785,8 @@ class SharedHooks(unittest.TestCase):
                     ("not a repository", (tmp, base, treat), "git ls-tree failed"),
                     ("a script that is not Python", (self.repo, base, bad_python),
                      "can't be parsed as Python"),
-                    ("settings that are not JSON", (self.repo, base, bad_json), "is not JSON")):
+                    ("settings that are not JSON", (self.repo, base, bad_json), "is not JSON"),
+                    ("settings nested too deeply", (self.repo, base, deep_json), "is not JSON")):
                 with self.subTest(name), self.assertRaises(costactivity.HarnessError) as ctx:
                     costactivity.shared_hooks(*args, env=self.env)
                 self.assertIn(needle, str(ctx.exception))

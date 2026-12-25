@@ -1952,18 +1952,28 @@ which addition a branch carries.
     log lines; read-before-stop doesn't, and stays under #164's rule), and
     that the treatment's commit holds as the same blob under the same hook
     entries (event, matcher, the whole hook object).
-  - A **shared name** is an identifier-like string literal of a shared
-    script that no harness file the treatment adds or changes also carries
-    (a string literal of a changed `.py` file; a word of any other changed
-    file). A hook can only log a name its script holds as a string, unless
-    it builds the name at run time, and then the name isn't found and isn't
-    shared. The names are not read from the `log(...)` calls: both scripts
-    also log a name from a variable (`log(name, ...)` in `main`).
+  - A **shared name** is a string literal of a shared script that is a
+    plain identifier (letters, digits, `_`) and that no harness file the
+    treatment adds or changes also carries: as a word anywhere in the
+    file's text, whatever the file's type (a preformatted log line, a
+    `bytes` literal and a shell script all count), or as a string literal
+    of a changed `.py` file. A hook can only log a name its script holds as
+    a string, unless it builds the name at run time, and then the name
+    isn't found and isn't shared. The names are not read from the
+    `log(...)` calls: both scripts also log a name from a variable
+    (`log(name, ...)` in `main`). So the set is wider than the hooks' names:
+    every other identifier literal of the shared script that the
+    treatment's files don't carry is shared too (26 names for 006, five of
+    them hooks), which matters only if a line named itself so.
   - In both arms, a line naming a shared name is set aside (`shared_named`),
     and so are the stream firings of the events a shared script is wired to
-    (`shared_stream`): the stream names no hook, and 004's PreToolUse hooks
-    fire on every tool call and log only some, so stream firings can't be
-    counted against log lines as the kept hook's are.
+    (`shared_stream`): the stream names no hook. For `PreToolUse` they are
+    set aside whatever their number, since 004's PreToolUse hooks fire on
+    every tool call and log only some. For every other event the count rule
+    holds per baseline run, as it does for the kept hook: the run's stream
+    firings of the event must not exceed its lines naming a shared hook for
+    that event (004's SessionStart and SubagentStop hooks log every
+    firing); more is a hook that fired without logging, and refuses.
   - Still refused: a named hook only the treatment's harness carries; a
     hook whose script or wiring differs between the commits (the refusal
     names the script and says how); a baseline log line of a shared-stream
@@ -1978,11 +1988,23 @@ which addition a branch carries.
     scored run logged a named line, so 001 runs no git here, and 004 (whose
     baseline carries only the unnamed kept hook) gets an empty shared set:
     same refusals, same output.
-  - Limits: a treatment hook that fires in the baseline on a shared-stream
-    event without logging isn't seen (its named line is); a changed file
-    that builds a shared name at run time isn't seen; a shared hook that
-    isn't a Python script named by path in the settings isn't recognised
-    (refuses).
+  - Limits:
+    - Which events are exempt from the count rule is the constant
+      `costactivity.UNCOUNTED_EVENTS` (`PreToolUse`), not read from the
+      harness: whether a script logs every firing can't be told from its
+      source. A shared hook on another event that doesn't log every firing
+      refuses; a treatment hook that fires in the baseline on PreToolUse
+      without logging isn't seen (its named line is).
+    - A changed file that builds a shared name at run time isn't seen.
+    - A shared hook that isn't a Python script named by its full path in
+      the settings isn't recognised (refuses).
+    - Wirings the check can't see, each of which lets treatment-only code
+      log under a shared name: a second settings entry that reaches a
+      shared script by a relative path or through a wrapper script; hooks
+      in an agent's frontmatter; a hook script outside `.claude` (only
+      `.claude` is read); a new script that imports a shared one and logs
+      through it. 006 has none of these (its `incentives.py` does run
+      `inversion.py gate`, against a temporary copy of the log).
 - **What the firings named, and what was read afterwards.** `items` are
   matched to the run's reports by file name (last path component); others
   are only counted. Each report named is taken at its first naming in a

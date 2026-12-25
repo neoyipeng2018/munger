@@ -77,17 +77,27 @@ under ``.claude`` that a hook ``command`` in the baseline's
 ``settings.json`` (or ``settings.local.json``) names by its path, whose
 source has the string literal ``"hook"`` (it names its log lines), and that
 the treatment's commit holds byte for byte (same blob) under the same hook
-entries (event, matcher and the whole hook object). A **shared name** is an
-identifier-like string literal of a shared script that no harness file the
-treatment adds or changes also carries (a string literal of a changed
-``.py`` file, or a word of any other changed file). A log line can only name
+entries (event, matcher and the whole hook object). A **shared name** is a
+string literal of a shared script that is a plain identifier (letters,
+digits, ``_``) and that no harness file the treatment adds or changes also
+carries: as a word anywhere in the file's text, whatever its type (so a
+preformatted log line, a ``bytes`` literal or a shell script count), or as
+a string literal of a changed ``.py`` file. A log line can only name
 itself with a string its script holds, so the literals are a superset of the
-script's names; a name the script builds at run time is not found, and is
-not shared. In both arms a line naming a shared name is set aside
-(``shared_named``), and so are the stream firings of the events a shared
-script is wired to (``shared_stream``): the stream never names a hook, and
-004's hooks fire on every tool call without logging, so those firings cannot
-be counted against log lines. Everything else is checked as before: a named
+script's names (every other identifier literal of the script is shared too,
+which matters only if a line were to name itself so); a name the script
+builds at run time is not found, and is not shared. In both arms a line
+naming a shared name is set aside (``shared_named``), and so are the stream
+firings of the events a shared script is wired to (``shared_stream``): the
+stream never names a hook. For ``PreToolUse`` (``UNCOUNTED_EVENTS``) they
+are set aside whatever their number: 004's PreToolUse hooks fire on every
+tool call and log only some. For every other event the count rule holds per
+baseline run: its stream firings must not exceed the run's lines naming a
+shared name for that event (004's SessionStart and SubagentStop hooks log
+every firing); more is a hook that fired without logging, and refuses.
+Whether a script logs every firing cannot be read from the harness, so
+``UNCOUNTED_EVENTS`` is a constant here: a shared hook on another event
+that does not log every firing refuses. Everything else is checked as before: a named
 hook only the treatment's harness carries, a hook whose script or wiring
 differs between the commits, a baseline log line of a shared-stream kind
 with no name or an unreadable one, and all of #149/#164's refusals. A
@@ -96,10 +106,14 @@ lines keeps #164's rule. If the harness cannot be read (no git, a commit
 this clone lacks, a ``settings.json`` or hook script that does not parse),
 nothing is shared and the check is the one above; a refusal then says why.
 The harness is read only when some scored run logged a named line. Limits: a
-treatment hook that fires in the baseline on a shared-stream event without
-logging a line is not seen; nor is a changed file that builds a shared name
-at run time; a shared hook that is not a Python script named by path in
-``settings.json`` is not recognised (the check refuses).
+treatment hook that fires in the baseline on PreToolUse without logging a
+line is not seen; nor is a changed file that builds a shared name at run
+time; a shared hook that is not a Python script named by path in
+``settings.json`` is not recognised (the check refuses). Wirings the check
+cannot see, each of which lets treatment-only code log under a shared name:
+a second entry that reaches a shared script by a relative path or through a
+wrapper; hooks in an agent's frontmatter; a hook script outside ``.claude``;
+a new script that imports a shared one and logs through it.
 
 **What the firings named** (story 27). An entry's ``items`` are matched to
 the run's reports by file name (the item's last path component equal to a
@@ -154,7 +168,11 @@ SUBAGENT = "subagent"
 SOURCES = ("stream", "addition_log")
 ACTIONS = telemetry.ACTIONS + (telemetry.NO_RESPONSE, telemetry.TOOL_ERROR)
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
-_WORD = re.compile(r"[A-Za-z0-9_-]+")
+_WORD = re.compile(r"[A-Za-z0-9_]+")
+_PLAIN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")  # a name _WORD can find whole
+# Shared hooks' events whose stream firings are not counted against log lines: 004's
+# PreToolUse hooks fire on every tool call and log only some (#187).
+UNCOUNTED_EVENTS = ("PreToolUse",)
 HARNESS_DIR = ".claude"
 SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
 HOOK_KEY = "hook"  # the addition-log key a hook names itself with
@@ -334,8 +352,9 @@ def _wiring(files, commit):
             continue
         try:
             data = json.loads(files[settings][1].decode("utf-8"))
-        except ValueError as exc:
-            raise HarnessError("%s at %s is not JSON: %s" % (settings, commit, exc))
+        except (ValueError, RecursionError) as exc:
+            raise HarnessError("%s at %s is not JSON: %s" % (settings, commit, exc or
+                                                             type(exc).__name__))
         hooks = data.get("hooks") if isinstance(data, dict) else None
         for event, groups in (hooks.items() if isinstance(hooks, dict) else ()):
             for group in (groups if isinstance(groups, list) else ()):
@@ -375,21 +394,23 @@ def shared_hooks(repo, baseline_commit, treatment_commit, env=None):
     base = _harness_files(repo, baseline_commit, env)
     treat = _harness_files(repo, treatment_commit, env)
     base_wired, treat_wired = _wiring(base, baseline_commit), _wiring(treat, treatment_commit)
-    # What the treatment adds or changes: any name it carries may be its own.
-    own_literals, own_words, own_files = set(), set(), []
+    # What the treatment adds or changes: any name it carries may be its own. Every
+    # word of the file's whole text, whatever its type (a preformatted log line, a
+    # bytes literal, a shell script), and a changed script's string literals too (a
+    # name spelt with escapes).
+    own_literals, own_words = set(), set()
     for path in sorted(treat):
         if path in base and base[path][0] == treat[path][0]:
             continue
-        own_files.append(path)
+        own_words |= set(_WORD.findall(treat[path][1].decode("utf-8", "replace")))
         if path.endswith(".py"):
             own_literals |= _literals(path, treat[path][1], treatment_commit)
-        else:
-            own_words |= set(_WORD.findall(treat[path][1].decode("utf-8", "replace")))
     names, events, not_shared = set(), set(), {}
     for path in sorted(base_wired):
         if not path.endswith(".py"):
             continue
-        literals = {x for x in _literals(path, base[path][1], baseline_commit) if _NAME.match(x)}
+        literals = {x for x in _literals(path, base[path][1], baseline_commit)
+                    if _PLAIN_NAME.match(x)}
         if HOOK_KEY not in literals:
             continue  # it names no log line (read-before-stop): #164's rule covers it
         if path not in treat:
@@ -586,8 +607,12 @@ def check_arms(treatment, baseline, harness=None):
     either arm, of lines naming a hook the baseline's harness carries
     (``harness["names"]``); ``shared_stream``: the ``(mechanism, event)`` of
     the treatment's stream firings set aside because such a hook's script is
-    wired to that event (``harness["events"]``). Both are empty without
-    ``harness``, and then nothing differs from #164's check."""
+    wired to that event (``harness["events"]``). Of those, only
+    ``UNCOUNTED_EVENTS``' are set aside whatever their number: for any other
+    event a baseline run's stream firings beyond its lines naming a shared
+    hook for that event are firings (a hook that fired without logging). Both
+    lists are empty without ``harness``, and then nothing differs from #164's
+    check."""
     names = harness["names"] if harness else frozenset()
     events = harness["events"] if harness else frozenset()
     shown, unnamed, logged_kinds, carried = set(), set(), set(), set()
@@ -626,6 +651,7 @@ def check_arms(treatment, baseline, harness=None):
                 continue
             if len(s) > 2 and s[2] in names:
                 carried.add(s)
+                logged[s[:2]] += 1  # counted against the kind's stream firings below
                 continue
             if s in mechanism or (s in named and e.get("source") == "addition_log"
                                   and ("hook" not in e
@@ -639,6 +665,9 @@ def check_arms(treatment, baseline, harness=None):
                 # The baseline's hooks of this kind name their lines, so a line with no
                 # name, or an unreadable one, is not theirs (#187).
                 firings.append((rid, s))
+            elif s in stream_shared:
+                if s[1] not in UNCOUNTED_EVENTS:
+                    streams[s] += 1
             elif s in shared:
                 if e.get("source") == "stream":
                     streams[s] += 1
@@ -647,7 +676,9 @@ def check_arms(treatment, baseline, harness=None):
         for kind in sorted(streams, key=lambda k: tuple(str(x) for x in k)):
             # Main's kept hook logs every firing, so a shared kind's stream firings
             # beyond its unnamed log lines are a hook that fired without logging,
-            # which may be the treatment's (review of #150).
+            # which may be the treatment's (review of #150). The same for the
+            # baseline's named hooks, against the lines naming them, on every event
+            # but UNCOUNTED_EVENTS (review of #188).
             firings.extend([(rid, kind)] * max(0, streams[kind] - logged[kind]))
     key = lambda s: tuple(str(x) for x in s)
     return {"mechanism": sorted(mechanism, key=key), "firings": firings,
