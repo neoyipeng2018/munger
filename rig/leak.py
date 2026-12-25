@@ -165,6 +165,9 @@ PUBLIC_JSON_KEYS = frozenset({
     # the baseline check's named hooks (#149): an identifier-like hook name, and
     # the kinds whose unnamed firings both arms' harnesses share
     "hook", "shared_unnamed",
+    # hooks the baseline's own harness carries, by name, and the event kinds of
+    # their stream firings (#187)
+    "shared_named", "shared_stream",
     # rule margin (#115, #133): the win test, traps by opaque case ID, position in
     # the answer key and kind (never a figure or bait value), the guards G1-G4
     # and the hook evidence
