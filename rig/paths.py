@@ -223,6 +223,16 @@ def run_responses_file(run_dir):
     return Path(run_dir) / "responses.md"
 
 
+def run_paymap_file(run_dir):
+    """``paymap.md`` (the incentives subagent's ``out/paymap.md``, collected) in a run directory."""
+    return Path(run_dir) / "paymap.md"
+
+
+def run_paychecks_file(run_dir):
+    """``paychecks.md`` (the agent's ``out/paychecks.md``, collected) in a run directory."""
+    return Path(run_dir) / "paychecks.md"
+
+
 def risk_file(case_id, env=None):
     """``<case_id>.risk.json``, a case's planted-risk key (#160), beside its answer key."""
     return keys_dir(env) / ("%s.risk.json" % case_id)

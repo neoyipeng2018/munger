@@ -400,6 +400,33 @@ class AnswerHandling(RecordBase):
         self.assertEqual(rec["collection"]["errors"], [])
         self.assertFalse(os.path.lexists(rec["export"]))
 
+    def test_paymap_and_paychecks_are_absent_or_copied(self):
+        # Experiment 006's incentives subagent and the main agent's checks (#181).
+        run_dir, rec = self.full_run()
+        for name in ("paymap", "paychecks"):
+            self.assertFalse((run_dir / (name + ".md")).exists())
+            self.assertEqual(rec["collection"][name], "absent")
+        self.assertEqual(rec["collection"]["errors"], [])
+        run_dir, rec = self.full_run(write={"out/paymap.md": "pm\n", "out/paychecks.md": "pc\n"})
+        self.assertEqual((run_dir / "paymap.md").read_text(encoding="utf-8"), "pm\n")
+        self.assertEqual((run_dir / "paychecks.md").read_text(encoding="utf-8"), "pc\n")
+        self.assertEqual((rec["collection"]["paymap"], rec["collection"]["paychecks"]),
+                         ("copied", "copied"))
+        self.assertEqual(rec["collection"]["errors"], [])
+        self.assertFalse(os.path.lexists(rec["export"]))
+
+    def test_a_symlinked_paymap_is_not_followed(self):
+        secret = self.tmp / "elsewhere.txt"
+        secret.write_text("not the agent's to give\n", encoding="utf-8")
+        run_dir, rec = self.full_run(write={"out/paymap.md": "x\n"},
+                                     symlink={"out/paymap.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "paymap.md")))
+        self.assertEqual(rec["collection"]["paymap"], "not a regular file")
+        run_dir, rec = self.full_run(write={"out/paychecks.md": "x\n"},
+                                     symlink={"out/paychecks.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "paychecks.md")))
+        self.assertEqual(rec["collection"]["paychecks"], "not a regular file")
+
     def test_a_symlinked_postmortem_is_not_followed(self):
         secret = self.tmp / "elsewhere.txt"
         secret.write_text("not the agent's to give\n", encoding="utf-8")
@@ -587,6 +614,28 @@ class UncollectedAnswerKeepsTheExport(RecordBase):
         self.assertTrue(any(e.startswith("responses:") for e in res.errors), res.errors)
         self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
         self.assertEqual((res.export.path / "out" / "responses.md").read_text(encoding="utf-8"), "rs\n")
+
+    def test_a_failed_paymap_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/paymap.md": "pm\n"})
+        with mock.patch.object(collect, "_copy_paymap", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("paymap:") for e in res.errors), res.errors)
+        self.assertIn("export_removed: skipped, the pay map was not copied", res.errors)
+        self.assertEqual((res.export.path / "out" / "paymap.md").read_text(encoding="utf-8"), "pm\n")
+
+    def test_a_failed_paychecks_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/paychecks.md": "pc\n"})
+        with mock.patch.object(collect, "_copy_paychecks", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("paychecks:") for e in res.errors), res.errors)
+        self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
+        self.assertEqual((res.export.path / "out" / "paychecks.md").read_text(encoding="utf-8"), "pc\n")
 
     def test_a_failed_working_ledger_copy_keeps_the_export(self):
         from rig import collect, export, runner

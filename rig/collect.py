@@ -9,7 +9,10 @@ cleans up, in this order:
    the same way (the working ledger experiment 003's hook asks for, #121;
    ``absent`` in most runs), then ``out/postmortem.md`` -> ``postmortem.md``
    and ``out/responses.md`` -> ``responses.md`` (experiment 004's inverter
-   and the main agent's responses, #160; ``absent`` otherwise);
+   and the main agent's responses, #160; ``absent`` otherwise), then
+   ``out/paymap.md`` -> ``paymap.md`` and ``out/paychecks.md`` ->
+   ``paychecks.md`` (experiment 006's incentives subagent and the main
+   agent's checks, #181; ``absent`` otherwise);
 2. ``ExportResult.manifest`` -> ``export-manifest.json`` (the same bytes the
    exporter wrote under the private root);
 3. the persisted session -> ``session/``: ``<session_id>.jsonl`` and the
@@ -28,8 +31,8 @@ cleans up, in this order:
    (``export.remove_export`` deletes it, so this comes first);
 6. ``export.remove_export``, which clears user file flags (e.g. an immutable
    ``out/answer.md``) before deleting. Skipped (an error) if the answer, the
-   working ledger, the postmortem, the responses or the addition log could
-   not be copied, as the export holds the only copy.
+   working ledger, the postmortem, the responses, the pay map, the paychecks
+   or the addition log could not be copied, as the export holds the only copy.
 
 Every other step is attempted even if an earlier one failed. A failure is never
 silent: it is listed in ``record.json``'s ``collection.errors`` and the
@@ -245,6 +248,22 @@ def _copy_responses(exp, run_dir):
     return _copy_regular(out / "responses.md", paths.run_responses_file(run_dir))
 
 
+def _copy_paymap(exp, run_dir):
+    """``out/paymap.md``: the incentives subagent's pay map (#181)."""
+    out = _out_dir(exp)
+    if isinstance(out, str):
+        return out
+    return _copy_regular(out / "paymap.md", paths.run_paymap_file(run_dir))
+
+
+def _copy_paychecks(exp, run_dir):
+    """``out/paychecks.md``: the main agent's check of each pay-map item (#181)."""
+    out = _out_dir(exp)
+    if isinstance(out, str):
+        return out
+    return _copy_regular(out / "paychecks.md", paths.run_paychecks_file(run_dir))
+
+
 def _write_manifest(result, run_dir):
     data = json.dumps(result.manifest, indent=2, sort_keys=True) + "\n"
     (run_dir / EXPORT_MANIFEST).write_text(data, encoding="utf-8")
@@ -328,6 +347,7 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
     """
     exp = result.path
     out = {"answer": None, "working": None, "postmortem": None, "responses": None,
+           "paymap": None, "paychecks": None,
            "export_manifest": False, "session": None, "purge": None,
            "addition_log": None, "export_removed": False, "errors": []}
 
@@ -342,6 +362,8 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
     out["working"] = step("working", lambda: _copy_working(exp, run_dir))
     out["postmortem"] = step("postmortem", lambda: _copy_postmortem(exp, run_dir))
     out["responses"] = step("responses", lambda: _copy_responses(exp, run_dir))
+    out["paymap"] = step("paymap", lambda: _copy_paymap(exp, run_dir))
+    out["paychecks"] = step("paychecks", lambda: _copy_paychecks(exp, run_dir))
     out["export_manifest"] = bool(step("export_manifest", lambda: _write_manifest(result, run_dir)))
     out["session"] = step("session", lambda: _copy_session(exp, session_id, run_dir, env))
     if out["session"] is not None:
@@ -363,6 +385,10 @@ def collect(result, run_dir, session_id, claude, run_env, env=None):
         out["errors"].append("export_removed: skipped, the postmortem was not copied")
     elif out["responses"] is None:
         out["errors"].append("export_removed: skipped, the responses file was not copied")
+    elif out["paymap"] is None:
+        out["errors"].append("export_removed: skipped, the pay map was not copied")
+    elif out["paychecks"] is None:
+        out["errors"].append("export_removed: skipped, the paychecks file was not copied")
     elif out["addition_log"] is None:
         out["errors"].append("export_removed: skipped, the addition log was not copied")
     else:
