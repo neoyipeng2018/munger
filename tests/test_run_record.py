@@ -422,6 +422,10 @@ class AnswerHandling(RecordBase):
                                      symlink={"out/paymap.md": str(secret)})
         self.assertFalse(os.path.lexists(str(run_dir / "paymap.md")))
         self.assertEqual(rec["collection"]["paymap"], "not a regular file")
+        run_dir, rec = self.full_run(write={"out/paychecks.md": "x\n"},
+                                     symlink={"out/paychecks.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "paychecks.md")))
+        self.assertEqual(rec["collection"]["paychecks"], "not a regular file")
 
     def test_a_symlinked_postmortem_is_not_followed(self):
         secret = self.tmp / "elsewhere.txt"
@@ -610,6 +614,17 @@ class UncollectedAnswerKeepsTheExport(RecordBase):
         self.assertTrue(any(e.startswith("responses:") for e in res.errors), res.errors)
         self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
         self.assertEqual((res.export.path / "out" / "responses.md").read_text(encoding="utf-8"), "rs\n")
+
+    def test_a_failed_paymap_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/paymap.md": "pm\n"})
+        with mock.patch.object(collect, "_copy_paymap", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("paymap:") for e in res.errors), res.errors)
+        self.assertIn("export_removed: skipped, the pay map was not copied", res.errors)
+        self.assertEqual((res.export.path / "out" / "paymap.md").read_text(encoding="utf-8"), "pm\n")
 
     def test_a_failed_paychecks_copy_keeps_the_export(self):
         from rig import collect, export, runner

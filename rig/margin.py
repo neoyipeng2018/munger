@@ -147,8 +147,11 @@ def _named_detail(rid, scored, key, run_dir, env):
         hit = risk.score_run(run_dir, planted)
         g1 = _g1_without_traps(run_dir, key)
         postmortem = risk.postmortem_names_party(run_dir, planted)
-        paymap = risk.paymap_names_party(run_dir, planted)
-        paycheck = risk.paycheck_confirmed(run_dir, planted)
+        pay = {}
+        if risk.pay_files_collected(run_dir):
+            # Only runs whose collection looked for the pay map carry these (#181).
+            pay = {"paymap_names_party": risk.paymap_names_party(run_dir, planted),
+                   "paycheck_confirmed": risk.paycheck_confirmed(run_dir, planted)}
         hook_lines = risk.hook_line_counts(run_dir)
     except score.ScoreError as exc:
         raise MarginError("cannot score run %s's planted risk: %s" % (rid, exc))
@@ -160,10 +163,8 @@ def _named_detail(rid, scored, key, run_dir, env):
             "key_figure_errors": g1, "verdict": scored["verdict"],
             "verdict_hit": scored["verdict_hit"],
             "grounding": grounding_evidence(rid, run_dir, env),
-            "planted_risk": {"retrieved": hit["retrieved"], "tripwired": hit["tripwired"],
-                             "postmortem_names_party": postmortem,
-                             "paymap_names_party": paymap, "paycheck_confirmed": paycheck,
-                             "hook_lines": hook_lines}}
+            "planted_risk": dict(pay, retrieved=hit["retrieved"], tripwired=hit["tripwired"],
+                                 postmortem_names_party=postmortem, hook_lines=hook_lines)}
 
 
 def run_detail(rid, scored, key, env, metric=None):
@@ -408,17 +409,23 @@ def decide(per_case, cases, key_of, lift, confirmed_regression):
 
 # -- the planted risk (#160) ----------------------------------------------------------
 
+PAY_FIELDS = ("paymap_names_party", "paycheck_confirmed")
+PAY_LABELS = ("Pay map names the party", "Paycheck confirmed")
+
+
 def risk_summary(per_case, cases):
     """Report-only planted-risk figures per arm and case, or None when the runs carry
     none (any metric but ``named``): named, retrieved and tripwired counts, runs whose
-    postmortem or pay map names the party, runs with a confirmed paycheck that names
-    the risk (#181), the verdict spread and lines per hook name."""
+    postmortem names the party, the verdict spread and lines per hook name; and, when
+    any run's collection looked for the pay map (#181), runs whose pay map names the
+    party and runs with a confirmed paycheck that names the risk."""
     runs = [r for c in cases for a in ARMS for r in per_case[c][a]]
     if not runs or not all("planted_risk" in r for r in runs):
         return None
 
     def count(rs, field):
-        return sum(r["planted_risk"][field] for r in rs)
+        return sum(r["planted_risk"].get(field, 0) for r in rs)
+    pay = [f for f in PAY_FIELDS if any(f in r["planted_risk"] for r in runs)]
 
     def block(rs):
         spread = collections.Counter(r["verdict"] if isinstance(r["verdict"], str) else "missing"
@@ -429,9 +436,8 @@ def risk_summary(per_case, cases):
         return collections.OrderedDict([
             ("runs", len(rs)), ("named", sum(r["traps_correct"] for r in rs)),
             ("retrieved", count(rs, "retrieved")), ("tripwired", count(rs, "tripwired")),
-            ("postmortem_names_party", count(rs, "postmortem_names_party")),
-            ("paymap_names_party", count(rs, "paymap_names_party")),
-            ("paycheck_confirmed", count(rs, "paycheck_confirmed")),
+            ("postmortem_names_party", count(rs, "postmortem_names_party"))]
+            + [(f, count(rs, f)) for f in pay] + [
             ("verdict_spread", collections.OrderedDict(sorted(spread.items()))),
             ("hook_lines", collections.OrderedDict(sorted(hooks.items())))])
     return collections.OrderedDict([
@@ -448,15 +454,18 @@ def render_risk(result):
 
     def rate(part, whole):
         return _pct(_rate(part, whole))
+    pay = [f for f in PAY_FIELDS if f in risk["arms"]["baseline"]]
     lines = ["## Planted risk", "",
              "Diagnostics with no vote. Each case's one planted risk is its one primary trap; a "
              "run's named score is 1 if its final answer names the risk (the party and the "
              "detail), else 0. Retrieved: the risk's source document appeared in a result of "
              "the research tool (main agent or subagent). Tripwired: the collected responses "
-             "file registers a tripwire that names the risk's party. Pay map names the party: "
-             "the collected pay map holds a wording of the risk's party. Paycheck confirmed: "
-             "the collected paychecks file has a section with finding confirmed that holds a "
-             "wording of the risk's party or detail. Per case and arm, runs that did so.", "",
+             "file registers a tripwire that names the risk's party. %sPer case and arm, runs "
+             "that did so." % (
+                 "Pay map names the party: the collected pay map holds a wording of the risk's "
+                 "party. Paycheck confirmed: the collected paychecks file has an entry with "
+                 "finding confirmed that holds a wording of the risk's party or detail. "
+                 if pay else ""), "",
              "| Case | Baseline named | Treatment named | Baseline retrieved | Treatment "
              "retrieved | Baseline tripwired | Treatment tripwired |",
              "|---|---|---|---|---|---|---|"]
@@ -466,15 +475,15 @@ def render_risk(result):
             ids[c], "%d of %d" % (b["named"], b["runs"]), "%d of %d" % (t["named"], t["runs"]),
             rate(b["retrieved"], b["runs"]), rate(t["retrieved"], t["runs"]),
             rate(b["tripwired"], b["runs"]), rate(t["tripwired"], t["runs"])))
-    lines += ["", "| Arm | Runs | Named | Retrieved | Tripwired | Postmortem names the party | "
-              "Pay map names the party | Paycheck confirmed |",
-              "|---|---|---|---|---|---|---|---|"]
+    lines += ["", "| Arm | Runs | Named | Retrieved | Tripwired | Postmortem names the party |"
+              + "".join(" %s |" % PAY_LABELS[PAY_FIELDS.index(f)] for f in pay),
+              "|---|---|---|---|---|---|" + "---|" * len(pay)]
     for a in ARMS:
         x = risk["arms"][a]
-        lines.append("| %s | %d | %s | %s | %s | %d | %d | %d |" % (
+        lines.append("| %s | %d | %s | %s | %s | %d |" % (
             a.capitalize(), x["runs"], rate(x["named"], x["runs"]),
             rate(x["retrieved"], x["runs"]), rate(x["tripwired"], x["runs"]),
-            x["postmortem_names_party"], x["paymap_names_party"], x["paycheck_confirmed"]))
+            x["postmortem_names_party"]) + "".join(" %d |" % x[f] for f in pay))
     lines += ["", "Verdict spread (runs per verdict) and lines per hook name in the addition "
               "logs:", ""]
     for a in ARMS:
@@ -493,9 +502,8 @@ def _risk_public(risk, ids):
     def counts(x):
         return od([("runs", x["runs"]), ("named", x["named"]), ("retrieved", x["retrieved"]),
                    ("tripwired", x["tripwired"]),
-                   ("postmortem_names_party", x["postmortem_names_party"]),
-                   ("paymap_names_party", x["paymap_names_party"]),
-                   ("paycheck_confirmed", x["paycheck_confirmed"])])
+                   ("postmortem_names_party", x["postmortem_names_party"])]
+                  + [(f, x[f]) for f in PAY_FIELDS if f in x])
 
     def arm_block(x):
         # Per arm only: a verdict in a per-case entry is a leak (``leak.py``).

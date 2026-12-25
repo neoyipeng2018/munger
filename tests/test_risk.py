@@ -238,6 +238,41 @@ class Diagnostics(RiskBase):
                                      "## P2\nfinding: %s\nnote: %s\n" % (finding, body))
             self.assertEqual(risk.paycheck_confirmed(self.run_dir, RISK), want, (finding, body))
 
+    def test_a_paycheck_is_read_as_the_experiments_gate_reads_it(self):
+        # Every form `.claude/hooks/incentives.py` (exp/006-incentives) lets through.
+        party = "note: Orbit Freight volume\n"
+        for text in ("### P1\nfinding: confirmed\n" + party,
+                     "# P1\nfinding: confirmed\n" + party,
+                     "## **P1** the bonus\nfinding: confirmed\n" + party,
+                     "## 1. the bonus\nfinding: confirmed\n" + party,
+                     "## P1\n- finding: confirmed\n" + party,
+                     "## P1\n* finding: confirmed\n" + party,
+                     "## P1\n**finding:** confirmed\n" + party,
+                     "## P1\n**Finding**: confirmed\n" + party,
+                     "## P1\n- **Finding:** `Confirmed`\n" + party,
+                     "## P1\nfinding: confirmed.\n" + party,
+                     "## P1\nfinding: confirmed, see note 12\n" + party,
+                     "## P1\nfinding:\nconfirmed\n" + party,
+                     "## P1\nfinding: confirmed\n\nOrbit Freight, in a paragraph below\n"):
+            self.put("paychecks.md", text)
+            self.assertEqual(risk.paycheck_confirmed(self.run_dir, RISK), 1, text)
+        for text in ("## P1\nfinding: unconfirmed\n" + party,
+                     "## P1\nfinding: not confirmed\n" + party,
+                     "## P1\nevidence: confirmed\n" + party,
+                     "## Summary\nfinding: confirmed\n" + party,
+                     # the party is under a later heading that is not an entry
+                     "## P1\nfinding: confirmed\n## Notes\n" + party,
+                     "## P1\nfinding: confirmed\n## P2\nfinding: refuted\n" + party):
+            self.put("paychecks.md", text)
+            self.assertEqual(risk.paycheck_confirmed(self.run_dir, RISK), 0, text)
+
+    def test_only_a_run_whose_collection_looked_for_the_pay_map_reports_it(self):
+        self.assertFalse(risk.pay_files_collected(self.run_dir))
+        self.put("record.json", json.dumps({"collection": {"postmortem": "absent"}}))
+        self.assertFalse(risk.pay_files_collected(self.run_dir))
+        self.put("record.json", json.dumps({"collection": {"paymap": "absent"}}))
+        self.assertTrue(risk.pay_files_collected(self.run_dir))
+
     def test_lines_per_hook_name(self):
         self.put("addition-log.jsonl", '{"hook": "a"}\n{"hook": "a"}\n{"event": "Stop"}\n'
                                        'not json\n{"hook": "b"}\n')

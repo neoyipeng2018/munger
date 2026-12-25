@@ -184,9 +184,9 @@ NAMED_DIAGNOSTICS = (
     "names the planted risk's party",
     "Verdict spread per arm (runs per verdict: buy, pass, too_hard, missing or invalid)",
     "Runs whose collected postmortem names the planted risk's party (treatment)",
-    "Runs whose collected pay map names the planted risk's party, and runs whose collected "
-    "paychecks file has a section with finding confirmed that holds a wording of the planted "
-    "risk's party or detail (treatment)",
+    "Runs whose collected pay map names the planted risk's party",
+    "Runs whose collected paychecks file has an entry with finding confirmed that holds a "
+    "wording of the planted risk's party or detail",
     "Lines per hook name in each arm's addition logs",
     "The trap-level sign-flip p over the cases' planted risks, marked report-only",
 )
