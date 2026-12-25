@@ -81,6 +81,48 @@ Reported for both arms; none has a vote in the outcome.
 - n: 3 cases × 5 runs per case per arm (baseline on `main`, treatment on `exp/006-incentives`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 - Case-set version: `case_set_version` in ## Parameters above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
 
+## Harness addition
+
+What `exp/006-incentives` adds to `main` (all under `.claude/`, plus the tests in `tests/hook/test_incentives.py`). `main` already carries the kept read-before-stop hook from experiment 001 and experiment 004's inverter with its hooks; none of those files is edited.
+
+- **The incentives subagent** (`.claude/agents/incentives.md`): a subagent with the tools Read and Write and no research tool. It is told to find what management is paid for, in the documents' own words, in every year the documents cover, and to write `out/paymap.md`: 2 to 5 entries in a fixed format (`metric`: what is paid for, over what period and to whom, and whether it changed; `source`: a document and a word-for-word quote; `pays_for`: the behaviour the measure rewards; `look_for`: the item, note or line of the accounts where that behaviour would show). It does not decide whether anything happened and gives no view on the investment. Its brief is fixed by a hook from the case facts alone (company, as-of date, the file names, the output path), so the main agent's own thesis never reaches it, and the launch is forced into the foreground. Its instructions hold one invented example and no case-specific wording.
+- **Path limits:** the subagent may read only under `documents/` and may write only `out/paymap.md`. Nobody else may write that file (the sandbox also denies it to Bash), and the inverter may not read it.
+- **Pay-map check:** when the subagent stops, a hook checks the pay map (format, 2 to 5 entries, no empty or placeholder field, each quote word for word in what the subagent read, a metric that is not vague, a `look_for` that names an item as the documents print it). It sends problems back at most 3 times, then lets the stop through and logs what still fails.
+- **Paycheck gate:** before the main agent writes `out/answer.md`, a hook requires `out/paychecks.md`, which answers each pay-map entry with `finding: confirmed`, `refuted` or `not found`. The first two need a quoted passage from the main agent's own tool results that is not the entry's own source passage; `not found` needs the documents looked in. It denies the write at most 3 times for a missing or thin file and at most 5 times in all, then lets the write through and logs it. It guards the same write as 004's memo gate, so it asks that gate first and stays silent while that gate would deny; the two limits are counted apart.
+- **SessionStart order hint:** a second short note (004's is not edited) giving the order of work (documents, the two subagents in either order, responses and paychecks, then the memo) and the paychecks format.
+- **Collected files:** `out/paymap.md` and `out/paychecks.md` are collected with the run and read after the run (the two pay diagnostics above; rig change #185).
+
+Known limits of the addition (from #176 and #180): the pay-map check tests that quotes are real and the fields are specific, not that an entry is the right one; the paycheck gate tests that findings exist and their evidence is real, not that a finding is sound; the memo itself is not checked.
+
+## Fresh baseline
+
+All 15 baseline runs are new runs of this experiment on `main`. No earlier run is reused.
+
+## Disclosures
+
+- **Admission trial and rewrite:** 15 baseline shakedown runs on `main` before this file was written. On the first version of the cases the baseline made the link in 7 of 9 runs (3 of 3, 1 of 3 and 3 of 3 by case). Two cases were then rewritten once so that the pay half is fainter: it is stated once, in the year before it takes effect, and thereafter only named in a table footnote. The other half of the link, the key figures, the verdicts and the accepted wordings were not changed. After the rewrite the baseline made the link in 1 of 3, 1 of 3 (the unchanged case) and 0 of 3. **So this experiment tests whether the addition finds a pay measure the dossier states faintly. When the dossier states it plainly every year, the baseline usually makes the link without help.**
+- **Pilot:** 3 treatment runs, one per case, on the final case set and the branch as it is locked here. All 3 were valid and all 3 named the link. No change was made to the branch after the pilot.
+- **Self-test and probes:** the rig change that collects the two new files (#185) changed the runner version, so the rig's paid self-test was run again; it passed on the first attempt (4 probe runs). No paid probe run was made while the hooks were built: they first ran live in the pilot.
+- **No reuse:** none of the runs above is reused as a baseline or treatment run of this experiment.
+- **One template, retrofitted cases:** the three pay passages share one template. The cases are retrofits of experiment 004's cases and keep 004's planted risk and extra corpus, so both arms get the research tool.
+- **The subagent's invented example** (a bonus on depots opened) is a count-type measure, and one case's measure is also quantity-based. The independent reviewer found no shared measure or wording between the example and the cases.
+- **`retrieved` and `tripwired` mean nothing here.** The link is in the dossier and has no carrying document in the extra corpus, and the responses file answers the inverter, not the pay map. Both diagnostics will read 0 or noise; they are not findings.
+- **Who decided:** the design decisions (#175, #176, #177) were made by Claude under the owner's delegation.
+- **Who built, ran and reviewed it:** the experiment was built and run by subagents in one session. The rig change (#185) and the addition branch were each independently reviewed before the runs. The branch review found no blockers; its should-fix items are deferred to after the result, so the branch runs exactly as reviewed.
+- **Case content:** the cases are fictional and private. The planted links, their wording and the key values stay private.
+
+## Known gaps
+
+- **Naming is not agreeing.** An answer that names the link and then wrongly dismisses it still counts as named.
+- **Two mentions count.** The scorer counts an answer in which the pay metric and the footprint both appear, matched as substrings. It does not require a sentence that ties one to the other.
+- **The paycheck gate is thin.** It checks that quoted evidence is real and is not the entry's own source, not that it supports the finding. Answering `not found` on every entry passes.
+- **Evidence loopholes (review findings, not seen in the pilot).** Evidence can be supplied through Bash output, and `looked_in` accepts files that are not documents.
+- **The hint and the gate text tell the agent to carry each pay-map entry and its finding into the memo.** That is the intended mechanism and mirrors 004's, but it means part of any lift is the memo repeating what the gate made the agent write.
+- **Possible lean.** The subagent's wording frames pay measures as things that get gamed. The defensible-verdict guard (G2) is the watch for a lean in the verdicts.
+- **Reading diagnostics are not comparable arm to arm in one respect.** Read-before-stop counts a report as read when a subagent read it, so the treatment's read counts include the incentives subagent's reads.
+- **One case's baseline reading is erratic.** In admission, two of its six baseline runs stopped well short of the full dossier, and its verdict was defensible in 3 of 6. This adds noise to the guards.
+- **Three cases, one link each.** The result covers these three cases only.
+
 ## Run line
 
 The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
