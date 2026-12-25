@@ -66,6 +66,41 @@ Limits: a hook main keeps that logs nothing is not recognised as shared (the
 check refuses); a treatment hook that logs unnamed lines beside named ones is
 taken as shared and not checked.
 
+**Named hooks the baseline's harness carries** (#187). A baseline that is
+``main`` with an earlier experiment's named hooks (006's baseline carries
+004's inverter hooks) fires them in both arms, by design. Which named hooks
+are the baseline's own is read from the harness files at the two commits the
+experiment records (``baseline_commit`` and the treatment's commit), never
+from what an arm's logs happen to hold (:func:`shared_hooks`, ``git ls-tree``
+and ``git cat-file`` on ``.claude``). A **shared script** is a Python file
+under ``.claude`` that a hook ``command`` in the baseline's
+``settings.json`` (or ``settings.local.json``) names by its path, whose
+source has the string literal ``"hook"`` (it names its log lines), and that
+the treatment's commit holds byte for byte (same blob) under the same hook
+entries (event, matcher and the whole hook object). A **shared name** is an
+identifier-like string literal of a shared script that no harness file the
+treatment adds or changes also carries (a string literal of a changed
+``.py`` file, or a word of any other changed file). A log line can only name
+itself with a string its script holds, so the literals are a superset of the
+script's names; a name the script builds at run time is not found, and is
+not shared. In both arms a line naming a shared name is set aside
+(``shared_named``), and so are the stream firings of the events a shared
+script is wired to (``shared_stream``): the stream never names a hook, and
+004's hooks fire on every tool call without logging, so those firings cannot
+be counted against log lines. Everything else is checked as before: a named
+hook only the treatment's harness carries, a hook whose script or wiring
+differs between the commits, a baseline log line of a shared-stream kind
+with no name or an unreadable one, and all of #149/#164's refusals. A
+shared-stream kind of which the treatment also logs unnamed or unreadable
+lines keeps #164's rule. If the harness cannot be read (no git, a commit
+this clone lacks, a ``settings.json`` or hook script that does not parse),
+nothing is shared and the check is the one above; a refusal then says why.
+The harness is read only when some scored run logged a named line. Limits: a
+treatment hook that fires in the baseline on a shared-stream event without
+logging a line is not seen; nor is a changed file that builds a shared name
+at run time; a shared hook that is not a Python script named by path in
+``settings.json`` is not recognised (the check refuses).
+
 **What the firings named** (story 27). An entry's ``items`` are matched to
 the run's reports by file name (the item's last path component equal to a
 key report's ``file``); other items are only counted. Per run, each report
@@ -93,16 +128,19 @@ published only if Claude Code itself reported it (a stream entry's event in
 some scored run): an addition-log line's event is whatever the hook wrote.
 A hook name is published (``hook``, only on a named signature) only if it
 looks like an identifier, else ``other``; ``shared_unnamed`` (the shared
-kinds) appears only when there is one, so 001's output is unchanged.
+kinds) appears only when there is one, so 001's output is unchanged;
+``shared_named`` and ``shared_stream`` (#187) likewise, so 004's is.
 ``baseline_firings`` is ``null`` when there was no mechanism to check.
 
 Not a RUNNER_FILES module: the run path never imports it.
 """
 
+import ast
 import collections
 import json
 import re
 import statistics
+import subprocess
 
 from rig import fullread, paths, report, score, telemetry
 
@@ -116,10 +154,18 @@ SUBAGENT = "subagent"
 SOURCES = ("stream", "addition_log")
 ACTIONS = telemetry.ACTIONS + (telemetry.NO_RESPONSE, telemetry.TOOL_ERROR)
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
+_WORD = re.compile(r"[A-Za-z0-9_-]+")
+HARNESS_DIR = ".claude"
+SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
+HOOK_KEY = "hook"  # the addition-log key a hook names itself with
 
 
 class CostActivityError(report.ReportError):
     """The stage must not produce its outputs: exit 1."""
+
+
+class HarnessError(Exception):
+    """The harness files at a commit can't be read."""
 
 
 # -- small helpers -----------------------------------------------------------------------
@@ -241,6 +287,131 @@ def with_hook_names(activity, log_path):
     for i, line in zip(logged, lines):
         out[i] = dict(out[i], hook=_hook_name(line.get("hook")))
     return out
+
+
+# -- the hooks the baseline's own harness carries (#187) ----------------------------------
+
+def _git(repo, env, *args):
+    try:
+        res = subprocess.run(["git", "-c", "core.quotePath=false"] + list(args), cwd=str(repo),
+                             capture_output=True, stdin=subprocess.DEVNULL,
+                             env=None if env is None else dict(env))
+    except OSError as exc:
+        raise HarnessError("git could not be run: %s" % exc)
+    if res.returncode != 0:
+        raise HarnessError("git %s failed: %s" % (
+            args[0], res.stderr.decode("utf-8", "replace").strip() or "exit %d" % res.returncode))
+    return res.stdout
+
+
+def _harness_files(repo, commit, env):
+    """``{path: (blob id, bytes)}`` of the files under ``.claude`` at ``commit``."""
+    if not isinstance(commit, str) or not re.match(r"[0-9a-fA-F]{7,64}\Z", commit):
+        raise HarnessError("%r is not a commit id" % (commit,))
+    # ``^{commit}``: a tree or blob id is not a harness commit.
+    listing = _git(repo, env, "ls-tree", "-r", "-z", commit + "^{commit}", "--", HARNESS_DIR)
+    out = {}
+    for row in listing.decode("utf-8", "surrogateescape").split("\0"):
+        if not row:
+            continue
+        meta, _tab, path = row.partition("\t")
+        parts = meta.split()
+        if len(parts) != 3 or not path:
+            raise HarnessError("git ls-tree %s gave a line that can't be read" % commit)
+        if parts[1] != "blob":  # a submodule: its files are not in this repository
+            raise HarnessError("%s at %s is a %s, not a file" % (path, commit, parts[1]))
+        out[path] = (parts[2], _git(repo, env, "cat-file", "blob", parts[2]))
+    return out
+
+
+def _wiring(files, commit):
+    """``{path: {(event, hook entry as JSON)}}``: the harness files a hook
+    ``command`` in the settings names by their path, with every entry that
+    does (the event, the group's matcher and the whole hook object)."""
+    out = collections.defaultdict(set)
+    for settings in SETTINGS_FILES:
+        if settings not in files:
+            continue
+        try:
+            data = json.loads(files[settings][1].decode("utf-8"))
+        except ValueError as exc:
+            raise HarnessError("%s at %s is not JSON: %s" % (settings, commit, exc))
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        for event, groups in (hooks.items() if isinstance(hooks, dict) else ()):
+            for group in (groups if isinstance(groups, list) else ()):
+                entries = group.get("hooks") if isinstance(group, dict) else None
+                for hook in (entries if isinstance(entries, list) else ()):
+                    command = hook.get("command") if isinstance(hook, dict) else None
+                    if not isinstance(command, str):
+                        continue
+                    entry = json.dumps({"matcher": group.get("matcher"), "hook": hook},
+                                       sort_keys=True)
+                    for path in files:
+                        if path in command:
+                            out[path].add((event, entry))
+    return dict(out)
+
+
+def _literals(path, data, commit):
+    """Every string literal of a Python source: all a script can write as a
+    ``hook`` name without building it at run time."""
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        raise HarnessError("%s at %s can't be parsed as Python: %s" % (path, commit, exc))
+    return {n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def shared_hooks(repo, baseline_commit, treatment_commit, env=None):
+    """The named hooks the baseline's own harness carries, read from the
+    harness files at the two commits (module docstring, #187):
+    ``{"names", "events", "not_shared"}``. ``names``: the hook names a line
+    of either arm may carry as a hook both harnesses hold; ``events``: the
+    hook events those hooks' scripts are wired to; ``not_shared``: ``{name:
+    why}`` for a literal of a baseline hook script that is not in ``names``
+    (for a refusal's text). Raises :class:`HarnessError` if either harness
+    can't be read."""
+    base = _harness_files(repo, baseline_commit, env)
+    treat = _harness_files(repo, treatment_commit, env)
+    base_wired, treat_wired = _wiring(base, baseline_commit), _wiring(treat, treatment_commit)
+    # What the treatment adds or changes: any name it carries may be its own.
+    own_literals, own_words, own_files = set(), set(), []
+    for path in sorted(treat):
+        if path in base and base[path][0] == treat[path][0]:
+            continue
+        own_files.append(path)
+        if path.endswith(".py"):
+            own_literals |= _literals(path, treat[path][1], treatment_commit)
+        else:
+            own_words |= set(_WORD.findall(treat[path][1].decode("utf-8", "replace")))
+    names, events, not_shared = set(), set(), {}
+    for path in sorted(base_wired):
+        if not path.endswith(".py"):
+            continue
+        literals = {x for x in _literals(path, base[path][1], baseline_commit) if _NAME.match(x)}
+        if HOOK_KEY not in literals:
+            continue  # it names no log line (read-before-stop): #164's rule covers it
+        if path not in treat:
+            why = "%s is not in the treatment's harness" % path
+        elif treat[path][0] != base[path][0]:
+            why = "%s differs between the baseline's and the treatment's commit" % path
+        elif treat_wired.get(path) != base_wired[path]:
+            why = "%s is wired differently in the treatment's settings" % path
+        else:
+            why = None
+            events |= {event for event, _entry in base_wired[path]}
+        for name in literals:
+            if why is None and (name in own_literals or name in own_words):
+                not_shared.setdefault(name, "a harness file the treatment adds or changes "
+                                            "also carries the name")
+            elif why is None:
+                names.add(name)
+            else:
+                not_shared.setdefault(name, why)
+    for name in names:
+        not_shared.pop(name, None)
+    return {"names": frozenset(names), "events": frozenset(events), "not_shared": not_shared}
 
 
 # -- what a run's firings named, and what was read after ----------------------------------
@@ -383,10 +554,10 @@ def _record_parts(rid, record, env):
     return tel, [e for e in act if isinstance(e, dict)]
 
 
-def check_baseline(treatment, baseline):
+def check_baseline(treatment, baseline, harness=None):
     """``(mechanism, firings, shared)`` for ``treatment`` and ``baseline``
     (each ``[(run_id, activity)]``, addition-log entries named by
-    :func:`with_hook_names`).
+    :func:`with_hook_names`); :func:`check_arms` has the rest.
 
     ``shared``: if the treatment's addition logs show any named line (a
     ``hook``), the kinds ``(mechanism, event)`` of its unnamed lines (read,
@@ -400,28 +571,61 @@ def check_baseline(treatment, baseline):
     entries whose hook name could not be read (no ``hook`` key) of a kind the
     treatment names, which may be the treatment's hook; its named entries of
     such a kind under another hook name; and, per run, a shared kind's stream
-    firings beyond its unnamed log lines (a hook that fired without logging)."""
-    shown, unnamed = set(), set()
+    firings beyond its unnamed log lines (a hook that fired without logging).
+
+    ``harness`` (:func:`shared_hooks`' result, or None: nothing is shared):
+    lines naming one of its ``names`` are set aside in both arms before any of
+    the above, and so are the stream firings of its ``events`` (#187)."""
+    out = check_arms(treatment, baseline, harness)
+    return out["mechanism"], out["firings"], out["shared"]
+
+
+def check_arms(treatment, baseline, harness=None):
+    """:func:`check_baseline` as ``{"mechanism", "firings", "shared",
+    "shared_named", "shared_stream"}``. ``shared_named``: the signatures, in
+    either arm, of lines naming a hook the baseline's harness carries
+    (``harness["names"]``); ``shared_stream``: the ``(mechanism, event)`` of
+    the treatment's stream firings set aside because such a hook's script is
+    wired to that event (``harness["events"]``). Both are empty without
+    ``harness``, and then nothing differs from #164's check."""
+    names = harness["names"] if harness else frozenset()
+    events = harness["events"] if harness else frozenset()
+    shown, unnamed, logged_kinds, carried = set(), set(), set(), set()
     for _rid, act in treatment:
         for e in act:
             s = signature(e)
             if s is None:
                 continue
+            if len(s) > 2 and s[2] in names:
+                carried.add(s)  # a hook the baseline's own harness carries (#187)
+                continue
             shown.add(s)
-            if e.get("source") == "addition_log" and "hook" in e and e["hook"] is None:
-                unnamed.add(s)
+            if e.get("source") == "addition_log":
+                if len(s) == 2:
+                    logged_kinds.add(s)
+                if "hook" in e and e["hook"] is None:
+                    unnamed.add(s)
     named = {s[:2] for s in shown if len(s) > 2}
     # A treatment that names its hooks shows that unnamed lines are not its own: they
     # are main's kept hook, whatever event kind it is (#164). Without any named hook
     # (001) nothing tells the two apart.
     shared = set(unnamed) if named else set()
-    mechanism = {s for s in shown if s not in shared}
+    # The stream never names a hook, and the baseline's own named hooks fire on these
+    # events (most without logging), so their stream firings can't be told from the
+    # treatment's (#187). A kind the treatment also logs unnamed or unreadable lines
+    # of keeps the rules above.
+    stream_shared = {s for s in shown if len(s) == 2 and s[0] == "hook" and s[1] in events
+                     and s not in logged_kinds}
+    mechanism = {s for s in shown if s not in shared and s not in stream_shared}
     firings = []
     for rid, act in baseline:
         streams, logged = collections.Counter(), collections.Counter()
         for e in act:
             s = signature(e)
             if s is None:
+                continue
+            if len(s) > 2 and s[2] in names:
+                carried.add(s)
                 continue
             if s in mechanism or (s in named and e.get("source") == "addition_log"
                                   and ("hook" not in e
@@ -430,6 +634,10 @@ def check_baseline(treatment, baseline):
             elif len(s) > 2 and s[:2] in named:
                 # A named hook of a kind the treatment names, but not the treatment's:
                 # neither main's unnamed hook nor the addition (review of #150).
+                firings.append((rid, s))
+            elif s in stream_shared and e.get("source") == "addition_log":
+                # The baseline's hooks of this kind name their lines, so a line with no
+                # name, or an unreadable one, is not theirs (#187).
                 firings.append((rid, s))
             elif s in shared:
                 if e.get("source") == "stream":
@@ -442,12 +650,21 @@ def check_baseline(treatment, baseline):
             # which may be the treatment's (review of #150).
             firings.extend([(rid, kind)] * max(0, streams[kind] - logged[kind]))
     key = lambda s: tuple(str(x) for x in s)
-    return sorted(mechanism, key=key), firings, sorted(shared, key=key)
+    return {"mechanism": sorted(mechanism, key=key), "firings": firings,
+            "shared": sorted(shared, key=key), "shared_named": sorted(carried, key=key),
+            "shared_stream": sorted(stream_shared, key=key)}
 
 
-def compute(result, env=None):
+def _names_a_hook(by_arm):
+    return any(len(signature(e) or ()) > 2 for a in ARMS for _rid, act in by_arm[a] for e in act)
+
+
+def compute(result, env=None, repo=None):
     """The diagnostics for ``final.compute``'s ``result``. Raises
-    :class:`CostActivityError` if the baseline fired the treatment's mechanism."""
+    :class:`CostActivityError` if the baseline fired the treatment's mechanism.
+    ``repo``: the public repository, whose harness files at the result's
+    ``baseline_commit`` and ``treatment_commit`` say which named hooks the
+    baseline carries itself (#187); without it none is taken as shared."""
     records = result["records"]
     parts = {}
 
@@ -460,12 +677,37 @@ def compute(result, env=None):
 
     by_arm = {a: [(r["run_id"], get(r["run_id"])[1]) for r in result["scored"] if r["arm"] == a]
               for a in ARMS}
-    mechanism, firings, shared = check_baseline(by_arm["treatment"], by_arm["baseline"])
+    harness, unread_harness = None, None
+    if _names_a_hook(by_arm):  # only named lines can be the baseline's own (#187)
+        if repo is None:
+            unread_harness = "no repository to read it from"
+        else:
+            try:
+                harness = shared_hooks(repo, result.get("baseline_commit"),
+                                       result.get("treatment_commit"), env)
+            except HarnessError as exc:
+                unread_harness = str(exc)
+    checked = check_arms(by_arm["treatment"], by_arm["baseline"], harness)
+    mechanism, firings, shared = checked["mechanism"], checked["firings"], checked["shared"]
     claude_events = _claude_events(act for a in ARMS for _rid, act in by_arm[a])
     if firings:
         runs = sorted({rid for rid, _ in firings})
         kinds = sorted({_sig_text(s) for _, s in firings})
         unread = sorted({_sig_text(s) for _, s in firings if s not in mechanism})
+        if unread_harness is not None:
+            # Fail closed: nothing was taken as a hook the baseline carries itself.
+            note = (". No hook was counted as one the baseline's own harness carries, because "
+                    "the harness files at the baseline's and the treatment's commit could not "
+                    "be read (%s)" % unread_harness)
+        else:
+            why = collections.defaultdict(set)
+            for _, s in firings:
+                if harness and len(s) > 2 and s[2] in harness["not_shared"]:
+                    why[harness["not_shared"][s[2]]].add(s[2])
+            note = "" if not why else (
+                ". The baseline's harness has a hook script with these names, but they are "
+                "not counted as shared (%s)" % "; ".join(
+                    "%s: %s" % (", ".join(sorted(why[w])), w) for w in sorted(why)))
         raise CostActivityError(
             "the baseline arm fired the treatment's mechanism (%s) %d time%s, in run%s %s: the "
             "arms are not what was pre-registered, so final writes no outcome. Find out how the "
@@ -476,7 +718,7 @@ def compute(result, env=None):
                 "" if not unread else
                 " (%s: addition-log lines whose hook name could not be read from the run's "
                 "addition-log.jsonl, which the treatment's named hook of that kind may have "
-                "written)" % ", ".join(unread)))
+                "written)" % ", ".join(unread)) + note)
 
     dossiers = {}
     runs = []
@@ -518,7 +760,9 @@ def compute(result, env=None):
                         for e in act)),
                     ("named", named_reports(act, key, events, dossier)),
                 ]))
-    return {"mechanism": mechanism, "shared": shared, "runs": runs,
+    return {"mechanism": mechanism, "shared": shared,
+            "shared_named": checked["shared_named"], "shared_stream": checked["shared_stream"],
+            "runs": runs,
             "claude_events": sorted(claude_events),
             "runs_checked": {a: len(by_arm[a]) for a in ARMS}}
 
@@ -600,6 +844,10 @@ def public(result):
     if ca.get("shared"):
         # Only when the treatment names its hook beside an unnamed one (#149).
         check["shared_unnamed"] = [kind(s) for s in ca["shared"]]
+    for k in ("shared_named", "shared_stream"):
+        # Only when the baseline's own harness carries named hooks (#187).
+        if ca.get(k):
+            check[k] = [kind(s) for s in ca[k]]
     # None when there was nothing to check: no count is claimed.
     check["baseline_firings"] = 0 if ca["mechanism"] else None
     check["runs_checked"] = collections.OrderedDict((a, ca["runs_checked"][a]) for a in ARMS)
@@ -628,6 +876,7 @@ def private(result):
     return {
         "treatment_mechanism": [list(s) for s in ca["mechanism"]],
         **({"shared_unnamed": [list(s) for s in ca["shared"]]} if ca.get("shared") else {}),
+        **{k: [list(s) for s in ca[k]] for k in ("shared_named", "shared_stream") if ca.get(k)},
         "runs_checked": ca["runs_checked"],
         "runs": [{"run_id": r["run_id"], "arm": r["arm"], "case_id": r["case_id"],
                   "run_number": r["run_number"], "cost": r["cost"],
@@ -713,6 +962,18 @@ def render(result):
                          "The treatment's own hook of that kind names itself in the addition "
                          "log, so they are taken as another hook both harnesses carry." % (
                              " and ".join(_kind_text(m) for m in check["shared_unnamed"])))
+        if check.get("shared_named") or check.get("shared_stream"):
+            text = "Not counted as the treatment's: hooks the baseline's own harness carries, " \
+                   "in either arm"
+            if check.get("shared_named"):
+                text += ": " + ", ".join(_kind_text(m) for m in check["shared_named"])
+            if check.get("shared_stream"):
+                text += "; and the transcript's %s firings, which name no hook" % " and ".join(
+                    _kind_text(m) for m in check["shared_stream"])
+            lines.append("")
+            lines.append(text + ". They are read from the harness files at the baseline's and "
+                         "the treatment's commit: the same hook script, wired the same way, "
+                         "in both.")
     else:
         lines.append("Baseline check: the treatment showed no hook or addition-log firing, so "
                      "there is no mechanism to check the baseline for.")

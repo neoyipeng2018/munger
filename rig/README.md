@@ -1939,6 +1939,50 @@ which addition a branch carries.
   unchanged. Limits: a hook main keeps that logs nothing isn't recognised as
   shared (refuses); an unnamed hook the treatment adds beside its named ones
   isn't checked.
+- **Named hooks the baseline's harness carries** (#187). 006's baseline is
+  `main` with 004's five named hooks, which fire in both arms by design.
+  Which named hooks are the baseline's own is read from the harness files at
+  the two commits the experiment records (`baseline_commit` and the
+  treatment's commit; `costactivity.shared_hooks`, `git ls-tree` and
+  `git cat-file` on `.claude`), never from an arm's logs and not from a
+  list kept by hand:
+  - A **shared script** is a Python file under `.claude` that a hook
+    `command` in the baseline's `settings.json` (or `settings.local.json`)
+    names by its path, that has the string literal `"hook"` (it names its
+    log lines; read-before-stop doesn't, and stays under #164's rule), and
+    that the treatment's commit holds as the same blob under the same hook
+    entries (event, matcher, the whole hook object).
+  - A **shared name** is an identifier-like string literal of a shared
+    script that no harness file the treatment adds or changes also carries
+    (a string literal of a changed `.py` file; a word of any other changed
+    file). A hook can only log a name its script holds as a string, unless
+    it builds the name at run time, and then the name isn't found and isn't
+    shared. The names are not read from the `log(...)` calls: both scripts
+    also log a name from a variable (`log(name, ...)` in `main`).
+  - In both arms, a line naming a shared name is set aside (`shared_named`),
+    and so are the stream firings of the events a shared script is wired to
+    (`shared_stream`): the stream names no hook, and 004's PreToolUse hooks
+    fire on every tool call and log only some, so stream firings can't be
+    counted against log lines as the kept hook's are.
+  - Still refused: a named hook only the treatment's harness carries; a
+    hook whose script or wiring differs between the commits (the refusal
+    names the script and says how); a baseline log line of a shared-stream
+    kind with no name or an unreadable one; and everything #149/#164 refuse
+    (the kept hook's stream firings beyond its log lines included). A
+    shared-stream kind the treatment also logs unnamed or unreadable lines
+    of is not set aside.
+  - **Fail closed.** If either harness can't be read (no git, a commit the
+    clone lacks, a `settings.json` or hook script that doesn't parse),
+    nothing is shared and the check is #164's; a refusal then says the
+    harness couldn't be read and why. The harness is read only when some
+    scored run logged a named line, so 001 runs no git here, and 004 (whose
+    baseline carries only the unnamed kept hook) gets an empty shared set:
+    same refusals, same output.
+  - Limits: a treatment hook that fires in the baseline on a shared-stream
+    event without logging isn't seen (its named line is); a changed file
+    that builds a shared name at run time isn't seen; a shared hook that
+    isn't a Python script named by path in the settings isn't recognised
+    (refuses).
 - **What the firings named, and what was read afterwards.** `items` are
   matched to the run's reports by file name (last path component); others
   are only counted. Each report named is taken at its first naming in a
@@ -1956,7 +2000,8 @@ which addition a branch carries.
   an event name only if Claude Code itself reported it (a stream entry's
   event), since an addition-log line's event is whatever the hook wrote.
   A hook name only if it looks like an identifier (else `other`); `hook`
-  and `shared_unnamed` appear only for named hooks.
+  and `shared_unnamed` appear only for named hooks, `shared_named` and
+  `shared_stream` only when the baseline's harness carries named hooks.
   With no mechanism to check, `baseline_firings` is `null`.
 
 ## YAML subset

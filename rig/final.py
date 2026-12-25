@@ -586,7 +586,7 @@ def compute(name, repo, env=None):
     out["reading"] = reading.compute(out, env)  # #49
     # Cost and addition activity (#50): refuses if the baseline fired the
     # treatment's mechanism.
-    out["cost_activity"] = costactivity.compute(out, env)
+    out["cost_activity"] = costactivity.compute(out, env, repo)
     if is_margin:
         # G4 (a flag, no vote) and the hook evidence read the cost and activity.
         decision.update(margin.after_cost(out))
