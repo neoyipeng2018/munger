@@ -454,6 +454,11 @@ def render_risk(result):
 
     def rate(part, whole):
         return _pct(_rate(part, whole))
+
+    def of(part, whole):
+        # Counts, not rates, per case: a row of four "0.0%" cells reads to the public leak
+        # check as eight consecutive words of a dossier table of zeros.
+        return "%d of %d" % (part, whole)
     pay = [f for f in PAY_FIELDS if f in risk["arms"]["baseline"]]
     lines = ["## Planted risk", "",
              "Diagnostics with no vote. Each case's one planted risk is its one primary trap; a "
@@ -473,8 +478,8 @@ def render_risk(result):
         b, t = risk["cases"][c]["baseline"], risk["cases"][c]["treatment"]
         lines.append("| %s | %s | %s | %s | %s | %s | %s |" % (
             ids[c], "%d of %d" % (b["named"], b["runs"]), "%d of %d" % (t["named"], t["runs"]),
-            rate(b["retrieved"], b["runs"]), rate(t["retrieved"], t["runs"]),
-            rate(b["tripwired"], b["runs"]), rate(t["tripwired"], t["runs"])))
+            of(b["retrieved"], b["runs"]), of(t["retrieved"], t["runs"]),
+            of(b["tripwired"], b["runs"]), of(t["tripwired"], t["runs"])))
     lines += ["", "| Arm | Runs | Named | Retrieved | Tripwired | Postmortem names the party |"
               + "".join(" %s |" % PAY_LABELS[PAY_FIELDS.index(f)] for f in pay),
               "|---|---|---|---|---|---|" + "---|" * len(pay)]
