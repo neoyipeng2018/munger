@@ -873,13 +873,87 @@ class PaycheckGateTest(GateWorld):
                 os.remove(self.log_path) if os.path.exists(self.log_path) else None
                 self.assertIn("- P1 · evidence: this passage was not found in 2018_annual_report.md", self.denied(self.gate()))
 
-    def test_bash_output_that_has_nothing_to_do_with_the_documents_is_not_evidence(self):
-        real = "Revenue per depot fell to £1.9m from £2.4m as the newer depots took longer to fill"
+    def fresh_gate_world(self):
+        with open(self.transcript, "w") as f:
+            f.write("")
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        self.inverter_done()
         self.launched(good_paymap())
-        self.write("out/paychecks.md", paychecks(("P1", "confirmed", ['evidence: 2018_annual_report.md | "%s"' % real]),
-                                                 ("P2", "refuted", ['evidence: 2018_annual_report.md | "%s"' % real])))
-        self.tool(self.transcript, "Bash", {"command": "echo '%s'" % real}, real)  # true words, but it never read them
+
+    REAL = "Revenue per depot fell to £1.9m from £2.4m as the newer depots took longer to fill"
+
+    def test_bash_evidence_counts_however_the_command_spells_the_file(self):
+        # the command names neither the file nor the folder, but the passage is in its output and in the named file
+        for command, output in (("grep -rn 'per depot' .", "./documents/2018_annual_report.md:31:" + self.REAL + "."),
+                                ("grep -n 'per depot' *.md", "2018_annual_report.md:31:" + self.REAL + "."),  # after a cd
+                                ("grep 'per depot' 2018_*", self.REAL + ".")):
+            with self.subTest(command=command):
+                self.fresh_gate_world()
+                self.write("out/paychecks.md", paychecks(
+                    ("P1", "confirmed", ['evidence: 2018_annual_report.md | "%s"' % self.REAL]),
+                    ("P2", "refuted", ['evidence: 2018_annual_report | "%s"' % self.REAL])))
+                self.tool(self.transcript, "Bash", {"command": command}, output)
+                self.allowed(self.gate())
+
+    def test_bash_output_is_evidence_only_for_the_document_that_holds_the_passage(self):
+        self.fresh_gate_world()
+        self.write("out/paychecks.md", paychecks(
+            ("P1", "confirmed", ['evidence: 2016_annual_report.md | "%s"' % self.REAL]),  # it is in the 2018 report
+            ("P2", "refuted", ['evidence: 2018_annual_report.md | "%s"' % self.INVENTED])))
+        self.tool(self.transcript, "Bash", {"command": "grep -rn depot ."}, self.REAL + "\n" + self.INVENTED)
         self.assertEqual(self.last_denied_ids(), ["P1", "P2"])
+
+    def test_a_bash_result_of_a_command_on_out_is_never_evidence(self):
+        self.fresh_gate_world()
+        self.write("out/paychecks.md", paychecks(
+            ("P1", "confirmed", ['evidence: 2018_annual_report.md | "%s"' % EPS_QUOTE]), P2_NOT_FOUND))
+        self.main_reads("2016_annual_report.md")
+        for command in ("cat out/paymap.md", "grep -n share out/*", "cat OUT/Paymap.md", "head -50 ./out/postmortem.md"):
+            self.tool(self.transcript, "Bash", {"command": command}, good_paymap())
+        self.assertIn("P1", self.last_denied_ids())
+
+    def test_known_limit_true_words_echoed_by_bash_pass(self):
+        # documented in the hook: code cannot tell where a command's output came from
+        self.fresh_gate_world()
+        self.write("out/paychecks.md", paychecks(("P1", "confirmed", ['evidence: 2018_annual_report.md | "%s"' % self.REAL]),
+                                                 ("P2", "refuted", ['evidence: 2018_annual_report.md | "%s"' % self.REAL])))
+        self.tool(self.transcript, "Bash", {"command": "echo '%s'" % self.REAL}, self.REAL)
+        self.allowed(self.gate())
+
+    def test_listing_the_folder_is_not_looking_in_the_documents(self):
+        listing = "2016_annual_report.md\n2018_annual_report.md\n"
+        long_listing = ("total 16\n-rw-r--r--  1 u  s  1200 Dec 25 08:38 2016_annual_report.md\n"
+                        "-rw-r--r--  1 u  s  2400 Dec 25 08:38 2018_annual_report.md\n")
+        for command, output in (("ls documents/", listing), ("ls documents/ | grep -E '^201'", listing),
+                                ("ls -la documents", long_listing), ("wc -c documents/*", "1200 documents/2016_annual_report.md\n"
+                                                                    "2400 documents/2018_annual_report.md\n3600 total\n"),
+                                ("find . -name '*.md'", "./documents/2016_annual_report.md\n./documents/2018_annual_report.md\n")):
+            with self.subTest(command=command):
+                self.fresh_gate_world()
+                self.write("out/paychecks.md", paychecks(("P1", "not found", [P2_NOT_FOUND[2][0]]), P2_NOT_FOUND))
+                self.tool(self.transcript, "Bash", {"command": command}, output)
+                reason = self.denied(self.gate())
+                self.assertIn("- P1 · not found: looked_in must name at least 2 document files you read "
+                              "(you have not read 2018_annual_report.md, 2016_annual_report.md)", reason)
+
+    def test_a_folder_wide_command_that_shows_a_document_is_looking_in_it(self):
+        hit_2018 = "documents/2018_annual_report.md:31:Revenue per depot fell."
+        hit_2016 = "documents/2016_annual_report.md-5-Share buy-backs of £9.0m."
+        for command, output, passes in (
+                ("grep -rn depot documents/", hit_2018 + "\n" + hit_2016, True),            # a hit under each name
+                ("grep -rn depot documents/", hit_2018, False),                               # only one document hit
+                ("cat documents/*.md", REPORT_2016 + REPORT_2018, True),                      # their own long lines
+                ("cd documents && head -3 *.md", "==> 2016_annual_report.md <==\n" + REPORT_2016[:60], False),
+                ("grep -n depot *.md", "2018_annual_report.md:31:x\n2016_annual_report.md:5:y", True)):
+            with self.subTest(command=command, output=output[:40]):
+                self.fresh_gate_world()
+                self.write("out/paychecks.md", paychecks(("P1", "not found", [P2_NOT_FOUND[2][0]]), P2_NOT_FOUND))
+                self.tool(self.transcript, "Bash", {"command": command}, output)
+                if passes:
+                    self.allowed(self.gate())
+                else:
+                    self.denied(self.gate())
 
     def test_grep_sed_and_cat_of_the_documents_still_count(self):
         real = "Revenue per depot fell to £1.9m from £2.4m as the newer depots took longer to fill"
@@ -1204,6 +1278,43 @@ class TwoGatesTest(GateWorld):
                     elif mine_denies:
                         self.main_denied(self.denied(mine))
                 self.assertEqual(seen, ["memo"] * 5 + ["paycheck"] * 2)
+
+    def start(self, sub, event):
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export, "TMPDIR": self.hook_tmp,
+               "RIG_ADDITION_LOG": self.log_path}
+        event_file = os.path.join(self.tmp, "event.json")
+        with open(event_file, "w") as f:
+            json.dump(event, f)
+        with open(event_file) as stdin:
+            return subprocess.Popen(["/bin/sh", "-c", self.command(sub)], stdin=stdin, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=env, cwd=self.export)
+
+    def test_the_two_gates_started_together_never_both_refuse_a_write(self):
+        event = self.pretool("Write", {"file_path": self.export + "/out/answer.md", "content": "memo"})
+        for attempt in range(3):
+            with open(self.transcript, "w") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "# Task"}}) + "\n")
+            if os.path.exists(self.log_path):
+                os.remove(self.log_path)
+            seen = []
+            for _ in range(7):
+                subs = ("gate", "paychecks") if attempt % 2 else ("paychecks", "gate")
+                procs = [self.start(sub, event) for sub in subs]  # both running before either is read
+                outs = {}
+                for sub, proc in zip(subs, procs):
+                    stdout, stderr = proc.communicate(timeout=120)
+                    self.assertEqual(proc.returncode, 0, stderr)
+                    outs[sub] = json.loads(stdout) if stdout.strip() else None
+                denies = {sub: out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+                          for sub, out in outs.items()}
+                self.assertFalse(denies["gate"] and denies["paychecks"], "both gates refused one write")
+                seen.append("memo" if denies["gate"] else "paycheck" if denies["paychecks"] else "through")
+                if denies["gate"]:
+                    self.memo_denied_in_transcript(self.denied(outs["gate"]))
+                elif denies["paychecks"]:
+                    self.main_denied(self.denied(outs["paychecks"]))
+            self.assertEqual(seen, ["memo"] * 5 + ["paycheck"] * 2, attempt)
+            self.assertEqual(os.listdir(self.hook_tmp), [])
 
     def test_a_memo_gate_denial_of_an_earlier_call_is_still_counted(self):
         # the log holds no more denials than the transcript shows: nothing is left out of the copy

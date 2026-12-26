@@ -53,10 +53,18 @@ Rules (issue #176):
   entry's own `source` passage; `not found` needs `looked_in:` naming at least
   2 files of documents/ that the main agent looked in. "Shown of a document"
   means a Read of its file under documents/, or the output of a Bash command
-  that names its file or works on the documents folder; a passage that only
-  Bash showed must also be in the file itself, so `echo` supplies nothing. A
-  research result counts only for a source that is not one of the documents.
-  Reads outside documents/ and other Bash output count for nothing. 3 denials for a missing or thin file, 5 in all,
+  (one that does not touch out/, and does not name other documents only); a
+  passage that only Bash showed must also be in the named file itself, so
+  `echo` of invented words supplies nothing. A research result counts only for
+  a source that is not one of the documents. Reads outside documents/ count
+  for nothing. "Looked in" means a Read of the file, a Bash command that names
+  it, or a Bash result that shows something of it (a search hit under its
+  name, or one of its lines of 8 words or more); a listing of the folder is
+  not looking in it.
+  Known limit: words that are truly in the named file pass as evidence when
+  any Bash result of the main agent shows them, even one that did not read the
+  file (`echo "<passage>"`, with the passage copied from elsewhere). Code
+  cannot tell where a command's output came from. 3 denials for a missing or thin file, 5 in all,
   then the write is allowed. If the subagent finished with no pay map, or the
   pay map has no entries, the write is allowed.
   The inverter's memo gate (inversion.py gate) guards the same write. So that
@@ -67,8 +75,11 @@ Rules (issue #176):
   by side, so the memo gate may already have logged its denial of this call;
   the copy leaves that line out (log_for_dry_run), which it recognises by the
   log holding exactly one more memo-gate denial than the transcript shows.
-  Known limit: if a Claude Code version did not put a refusal in the
-  transcript, the two gates could both refuse the memo gate's last denial.
+  Known limit: if a memo-gate refusal did not appear in the transcript (or
+  appeared late), the count is off by one at the memo gate's limit: the two
+  gates could both refuse the memo gate's last denial, or the paycheck gate
+  could stay silent on the call where the memo gate reaches its limit and
+  lets the write through.
 * order: only when the project root has a TASK.md (a run's export).
 
 The hooks read only the event on stdin, TASK.md, documents/ and out/ in the
@@ -96,6 +107,7 @@ MAX_GATE_DENIALS = 5
 MIN_ENTRIES, MAX_ENTRIES = 2, 5
 MIN_WORDS = 6
 MIN_LOOKED_IN = 2
+MIN_SHOWN_WORDS = 8   # a line of a document this long, in a Bash result, shows the document was looked in
 MAX_LINES = 15
 MAP_FIELDS = ("metric", "source", "pays_for", "look_for")
 FINDINGS = ("confirmed", "refuted", "not found")
@@ -321,22 +333,22 @@ class Corpus:
         self.docs = [d.lower() for d in docs]  # the files of documents/, lower case
         self.read = {}        # document (lower case) -> [normalised Read results]
         self.bash = {}        # document -> [normalised results of Bash commands that name its file]
-        self.shared = []      # results of Bash commands on the documents folder that name no file
+        self.unnamed = []     # normalised results of Bash commands that name no document's file
         self.other = []       # research results, normalised
         self.rows = set()     # normalised table rows of everything shown
         self.labels = set()   # table row labels and headings, as words
         self._wordform = None
         self._files = {}
 
-    def add(self, text, read=None, bash=(), shared=False):
+    def add(self, text, read=None, bash=(), unnamed=False):
         n = norm(text)
         if read:
             self.read.setdefault(read, []).append(n)
         for doc in bash:
             self.bash.setdefault(doc, []).append(n)
-        if shared:
-            self.shared.append(n)
-        if not (read or bash or shared):
+        if unnamed:
+            self.unnamed.append(n)
+        if not (read or bash or unnamed):
             self.other.append(n)
         self._wordform = None
         for line in text.splitlines():
@@ -356,7 +368,7 @@ class Corpus:
         """Everything shown, as one string of space-separated words with a leading space."""
         if self._wordform is None:
             texts = ([t for group in self.read.values() for t in group]
-                     + [t for group in self.bash.values() for t in group] + self.shared + self.other)
+                     + [t for group in self.bash.values() for t in group] + self.unnamed + self.other)
             self._wordform = " " + " ".join(" ".join(words(t)) for t in texts) + " "
         return self._wordform
 
@@ -377,23 +389,38 @@ class Corpus:
         return None
 
     def opened(self, doc):
-        """Was this document read, named in a Bash command, or covered by one on the whole folder?"""
-        return doc in self.read or doc in self.bash or bool(self.shared)
+        """Did the agent look in this document? A Read of it, a Bash command that names
+        its file, or a Bash result that names no file but shows something of it: a
+        search hit under its name (`<file>:<text>`) or one of its longer lines. A bare
+        listing of the folder shows nothing of it."""
+        if doc in self.read or doc in self.bash:
+            return True
+        hit = re.compile(re.escape(doc) + r"[:-](?:\d+[:-])?\s*\S")
+        if any(hit.search(t) for t in self.unnamed):
+            return True
+        lines = [l for l in self.file_lines(doc) if len(l.split()) >= MIN_SHOWN_WORDS]
+        return any(l in t for t in self.unnamed for l in lines)
 
-    def in_file(self, doc, quote_norm):
-        """Is the passage in the document's own file? (A Bash result proves nothing by itself:
-        `echo` prints whatever it is given.)"""
+    def load(self, doc):
         if doc not in self._files:
             text = ""
             try:
                 for n in os.listdir(os.path.join(self.root, "documents")):
                     if n.lower() == doc:
-                        text = norm(read_text(os.path.join(self.root, "documents", n)))
+                        text = read_text(os.path.join(self.root, "documents", n))
                         break
             except (OSError, TypeError):
                 pass
-            self._files[doc] = text
-        return quote_norm in self._files[doc]
+            self._files[doc] = (norm(text), [norm(l) for l in text.splitlines()])
+        return self._files[doc]
+
+    def file_lines(self, doc):
+        return self.load(doc)[1]
+
+    def in_file(self, doc, quote_norm):
+        """Is the passage in the document's own file? (A Bash result proves nothing by itself:
+        `echo` prints whatever it is given.)"""
+        return quote_norm in self.load(doc)[0]
 
 
 def touches_out(command):
@@ -402,11 +429,12 @@ def touches_out(command):
 
 
 def build_corpus(transcript_path, root, doc_names=()):
-    """The agent's own results from the documents: Read of a file under documents/, a
-    Bash command that names a document's file or works on the documents folder, and
-    research results. Nothing else counts: not a Read of out/ (the pay map quotes the
-    documents, and copying its quotes is not reading them), not TASK.md or the harness,
-    and not the output of a Bash command that has nothing to do with the documents."""
+    """The agent's own results: Read of a file under documents/, Bash results (by the
+    documents the command names, or unnamed) and research results. Never a Read
+    outside documents/ (the pay map quotes the documents, and copying its quotes is
+    not reading them; TASK.md and the harness are not documents), and never the
+    result of a Bash command that touches out/. What a Bash result is worth is
+    decided by find_passage and Corpus.opened."""
     corpus = Corpus(root, doc_names)
     docs_dir = (os.path.join(root, "documents") + os.sep).casefold()
     for name, tool_input, text, is_error in tool_calls(transcript_path):
@@ -425,8 +453,8 @@ def build_corpus(transcript_path, root, doc_names=()):
             named = [d for d in corpus.docs if d in command]
             if named:
                 corpus.add(text, bash=named)
-            elif "documents" in command:
-                corpus.add(text, shared=True)
+            else:
+                corpus.add(text, unnamed=True)
     return corpus
 
 
@@ -435,15 +463,18 @@ def doc_key(name):
 
 
 def find_passage(corpus, doc, quote_norm):
-    """Is the passage in what the agent was shown of the document it names? Only a
-    result of reading that document counts. A research result counts only when the
-    name is not one of the documents."""
+    """Is the passage in what the agent was shown of the document it names? In a Read
+    of it; or in a Bash result (not one of a command that names other documents
+    only) and also in the document's own file, so that it does not matter how the
+    command spelt the file (`grep -rn x .`, `grep x 2018_*`) and `echo` of invented
+    words supplies nothing. A research result counts only when the name is not one
+    of the documents."""
     name = corpus.document(doc)
     if name is None:
         return any(quote_norm in t for t in corpus.other)
     if any(quote_norm in t for t in corpus.read.get(name, [])):
         return True
-    if any(quote_norm in t for t in corpus.bash.get(name, []) + corpus.shared):
+    if any(quote_norm in t for t in corpus.bash.get(name, []) + corpus.unnamed):
         return corpus.in_file(name, quote_norm)
     return False
 
