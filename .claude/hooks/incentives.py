@@ -31,7 +31,9 @@ Rules (issue #176):
   into the foreground. If that prompt cannot be built the launch is denied
   (logged as an `error`, kind `no_brief`).
 * limits: the subagent may Read under documents/ and Write only out/paymap.md,
-  in exactly those spellings; everything else is denied. Nobody else may write
+  in exactly those spellings; everything else is denied. It may also Read its
+  own out/paymap.md back (Claude Code's Write will not replace a file the agent
+  has not read, so a second launch needs this to rewrite the first one's map). Nobody else may write
   out/paymap.md, in any upper or lower case spelling, with Write, Edit or
   NotebookEdit (the sandbox entry in settings.json covers Bash). The inverter
   may not read it (inversion.py already keeps the inverter to documents/).
@@ -47,16 +49,26 @@ Rules (issue #176):
   until the subagent has been launched and out/paychecks.md has one section
   per pay-map entry: `finding: confirmed|refuted|not found`; confirmed and
   refuted need an `evidence: <document> | "<passage>"` whose passage is word
-  for word in the main agent's own tool results and is not the entry's own
-  `source` passage; `not found` needs `looked_in:` naming at least 2 document
-  files the main agent read. 3 denials for a missing or thin file, 5 in all,
+  for word in what the main agent was shown of that document and is not the
+  entry's own `source` passage; `not found` needs `looked_in:` naming at least
+  2 files of documents/ that the main agent looked in. "Shown of a document"
+  means a Read of its file under documents/, or the output of a Bash command
+  that names its file or works on the documents folder; a passage that only
+  Bash showed must also be in the file itself, so `echo` supplies nothing. A
+  research result counts only for a source that is not one of the documents.
+  Reads outside documents/ and other Bash output count for nothing. 3 denials for a missing or thin file, 5 in all,
   then the write is allowed. If the subagent finished with no pay map, or the
   pay map has no entries, the write is allowed.
   The inverter's memo gate (inversion.py gate) guards the same write. So that
   the main agent is never refused for a reason it is not shown, this gate asks
   that gate first (a dry run on a copy of the log): while it would deny, this
   gate stays silent and counts nothing. The two limits are counted apart, by
-  different opening phrases and different `hook` names.
+  different opening phrases and different `hook` names. The two gates run side
+  by side, so the memo gate may already have logged its denial of this call;
+  the copy leaves that line out (log_for_dry_run), which it recognises by the
+  log holding exactly one more memo-gate denial than the transcript shows.
+  Known limit: if a Claude Code version did not put a refusal in the
+  transcript, the two gates could both refuse the memo gate's last denial.
 * order: only when the project root has a TASK.md (a run's export).
 
 The hooks read only the event on stdin, TASK.md, documents/ and out/ in the
@@ -87,7 +99,6 @@ MIN_LOOKED_IN = 2
 MAX_LINES = 15
 MAP_FIELDS = ("metric", "source", "pays_for", "look_for")
 FINDINGS = ("confirmed", "refuted", "not found")
-OUT_FILES = ("paymap.md", "paychecks.md", "postmortem.md", "responses.md", "answer.md", "working.md")
 
 # ---------------------------------------------------------------- logging
 
@@ -303,21 +314,29 @@ def words(text):
 
 
 class Corpus:
-    """What an agent was shown: Read results by file name, research and Bash results."""
+    """What an agent was shown of the documents: by document, from Read and from Bash."""
 
-    def __init__(self):
-        self.read = {}        # lowercase base name -> [normalised text]
-        self.other = []       # research and Bash results, normalised
+    def __init__(self, root=None, docs=()):
+        self.root = root
+        self.docs = [d.lower() for d in docs]  # the files of documents/, lower case
+        self.read = {}        # document (lower case) -> [normalised Read results]
+        self.bash = {}        # document -> [normalised results of Bash commands that name its file]
+        self.shared = []      # results of Bash commands on the documents folder that name no file
+        self.other = []       # research results, normalised
         self.rows = set()     # normalised table rows of everything shown
         self.labels = set()   # table row labels and headings, as words
-        self.named = set()    # lowercase base names of documents named in a Bash command
         self._wordform = None
+        self._files = {}
 
-    def add(self, label, text):
+    def add(self, text, read=None, bash=(), shared=False):
         n = norm(text)
-        if label:
-            self.read.setdefault(label, []).append(n)
-        else:
+        if read:
+            self.read.setdefault(read, []).append(n)
+        for doc in bash:
+            self.bash.setdefault(doc, []).append(n)
+        if shared:
+            self.shared.append(n)
+        if not (read or bash or shared):
             self.other.append(n)
         self._wordform = None
         for line in text.splitlines():
@@ -336,39 +355,78 @@ class Corpus:
     def wordform(self):
         """Everything shown, as one string of space-separated words with a leading space."""
         if self._wordform is None:
-            texts = [t for group in self.read.values() for t in group] + self.other
+            texts = ([t for group in self.read.values() for t in group]
+                     + [t for group in self.bash.values() for t in group] + self.shared + self.other)
             self._wordform = " " + " ".join(" ".join(words(t)) for t in texts) + " "
         return self._wordform
 
+    def document(self, name):
+        """The document a name stands for (lower case), or None: its file name, with
+        or without `.md` or the extension."""
+        key = doc_key(name)
+        names = self.docs or sorted(self.read)
+        if not key:
+            return None
+        for n in names:
+            if n == key or n == key + ".md":
+                return n
+        if "." not in key:
+            for n in names:
+                if os.path.splitext(n)[0] == key:
+                    return n
+        return None
 
-def is_out_path(path):
-    p = path.casefold().replace("\\", "/")
-    return "/out/" in p or p.startswith("out/") or os.path.basename(p) in OUT_FILES
+    def opened(self, doc):
+        """Was this document read, named in a Bash command, or covered by one on the whole folder?"""
+        return doc in self.read or doc in self.bash or bool(self.shared)
+
+    def in_file(self, doc, quote_norm):
+        """Is the passage in the document's own file? (A Bash result proves nothing by itself:
+        `echo` prints whatever it is given.)"""
+        if doc not in self._files:
+            text = ""
+            try:
+                for n in os.listdir(os.path.join(self.root, "documents")):
+                    if n.lower() == doc:
+                        text = norm(read_text(os.path.join(self.root, "documents", n)))
+                        break
+            except (OSError, TypeError):
+                pass
+            self._files[doc] = text
+        return quote_norm in self._files[doc]
 
 
-def build_corpus(transcript_path, doc_names=()):
-    """The agent's own Read, research and Bash results. Reads of out/ never count:
-    the pay map quotes the documents, and copying its quotes is not reading them."""
-    corpus = Corpus()
+def touches_out(command):
+    return "out/" in command or any(w in command for w in ("paymap", "paychecks", "postmortem", "responses",
+                                                           "answer.md", "working.md"))
+
+
+def build_corpus(transcript_path, root, doc_names=()):
+    """The agent's own results from the documents: Read of a file under documents/, a
+    Bash command that names a document's file or works on the documents folder, and
+    research results. Nothing else counts: not a Read of out/ (the pay map quotes the
+    documents, and copying its quotes is not reading them), not TASK.md or the harness,
+    and not the output of a Bash command that has nothing to do with the documents."""
+    corpus = Corpus(root, doc_names)
+    docs_dir = (os.path.join(root, "documents") + os.sep).casefold()
     for name, tool_input, text, is_error in tool_calls(transcript_path):
         if is_error or not text:
             continue
         if name == "Read":
-            path = str(tool_input.get("file_path", ""))
-            if is_out_path(path):
-                continue
-            corpus.add(os.path.basename(path).lower(), text)
+            path = os.path.realpath(os.path.join(root, str(tool_input.get("file_path", ""))))
+            if path.casefold().startswith(docs_dir):
+                corpus.add(text, read=os.path.basename(path).lower())
         elif isinstance(name, str) and name.startswith("mcp__") and name.endswith("research"):
-            corpus.add(None, text)
+            corpus.add(text)
         elif name == "Bash":
             command = str(tool_input.get("command", "")).casefold()
-            if "out/" in command or any(w in command for w in ("paymap", "paychecks", "postmortem", "responses",
-                                                               "answer.md", "working.md")):
+            if touches_out(command):
                 continue
-            corpus.add(None, text)
-            for doc in doc_names:
-                if doc.lower() in command:
-                    corpus.named.add(doc.lower())
+            named = [d for d in corpus.docs if d in command]
+            if named:
+                corpus.add(text, bash=named)
+            elif "documents" in command:
+                corpus.add(text, shared=True)
     return corpus
 
 
@@ -376,22 +434,18 @@ def doc_key(name):
     return os.path.basename(name.strip().strip("`'\"[]()<>*")).lower()
 
 
-def read_texts(corpus, doc):
-    """The Read results for a document as the agent named it, or None if it never read it."""
-    key = doc_key(doc)
-    texts = corpus.read.get(key) or corpus.read.get(key + ".md")
-    if texts is None and key and "." not in key:
-        for k, v in corpus.read.items():
-            if os.path.splitext(k)[0] == key:
-                return v
-    return texts
-
-
 def find_passage(corpus, doc, quote_norm):
-    texts = read_texts(corpus, doc)
-    if texts is not None and any(quote_norm in t for t in texts):
+    """Is the passage in what the agent was shown of the document it names? Only a
+    result of reading that document counts. A research result counts only when the
+    name is not one of the documents."""
+    name = corpus.document(doc)
+    if name is None:
+        return any(quote_norm in t for t in corpus.other)
+    if any(quote_norm in t for t in corpus.read.get(name, [])):
         return True
-    return any(quote_norm in t for t in corpus.other)
+    if any(quote_norm in t for t in corpus.bash.get(name, []) + corpus.shared):
+        return corpus.in_file(name, quote_norm)
+    return False
 
 
 # ---------------------------------------------------------------- specifics (names, numbers, dates)
@@ -535,7 +589,8 @@ def parse_sections(text):
         if h:
             m = ENTRY_HEAD.match(h.group(1))
             if m:
-                current = {"id": "P" + str(int(m.group(1) or m.group(2))), "title": m.group(3).strip(), "fields": {}}
+                current = {"id": "P" + str(int(m.group(1) or m.group(2))), "title": m.group(3).strip(), "fields": {},
+                           "first": {}}  # first: each value's own line, without the lines that follow it
                 sections.append(current)
             else:
                 current = None
@@ -548,6 +603,7 @@ def parse_sections(text):
             name = re.sub(r"[ -]", "_", f.group(1).lower())
             name = {"paysfor": "pays_for", "lookfor": "look_for", "lookedin": "looked_in"}.get(name, name)
             current["fields"].setdefault(name, []).append(f.group(2))
+            current["first"].setdefault(name, []).append(f.group(2))
             last = (name, len(current["fields"][name]) - 1)
         elif line.strip() and last:
             vals = current["fields"][last[0]]
@@ -572,6 +628,23 @@ def split_source(value):
     if len(rest) >= 2 and rest[0] in "'‘" and rest[-1] in "'’":
         return doc.strip(), rest[1:-1]
     return doc.strip(), (rest or None)
+
+
+def passage_readings(value, first_line):
+    """The ways to read `document | "passage"` when prose follows the passage: the whole
+    value up to its last closing quote, the field's own line alone, and the value up
+    to the first closing quote. [(document, passage or None)], the first as written."""
+    out = [split_source(value)]
+    if first_line and first_line != value:
+        out.append(split_source(first_line))
+    if "|" in value:
+        doc, rest = value.split("|", 1)
+        start = next((k for k, c in enumerate(rest) if c in OPEN_Q), None)
+        if start is not None:
+            end = next((k for k in range(start + 1, len(rest)) if rest[k] in CLOSE_Q), None)
+            if end is not None:
+                out.append((doc.strip(), rest[start + 1:end]))
+    return [r for k, r in enumerate(out) if r not in out[:k]]
 
 
 def check_quote(corpus, doc, quote):
@@ -685,7 +758,12 @@ def run_paymap(event):
         reason_lines = ["- out/paymap.md does not exist; write it in the format you were given"]
         details = {"entries": 0, "failed": {}, "global": ["no_file"]}
     else:
-        corpus = build_corpus(agent_path)
+        root = os.path.realpath(project_dir)
+        try:
+            doc_names = document_names(root)
+        except (OSError, ValueError):
+            doc_names = []
+        corpus = build_corpus(agent_path, root, doc_names)
         found, glob = check_paymap(read_text(path), corpus, company_words(project_dir))
         reason_lines = (["%s · %s" % (e["id"], msg) for e in found for (_f, _c, msg) in e["problems"]]
                         + ["- " + msg for _c, msg in glob])
@@ -776,7 +854,8 @@ def same_file(path, protected):
     return path is not None and path.casefold() == protected.casefold()
 
 
-SUBAGENT_RULE = "incentives: you may Read only files under documents/ and Write only out/paymap.md"
+SUBAGENT_RULE = ("incentives: you may Read only files under documents/ (and your own out/paymap.md) and Write "
+                 "only out/paymap.md")
 
 
 def run_limits(event):
@@ -813,7 +892,9 @@ def limit_subagent(event):
     path = target(event)
     if tool == "Read" and path and path.startswith(os.path.join(root, "documents") + os.sep):
         log("incentives_paths", "PreToolUse", "allow", [os.path.relpath(path, root)])
-    elif tool == "Write" and path == paymap_path(root):  # the exact spelling only
+    elif tool in ("Write", "Read") and path == paymap_path(root):  # the exact spelling only
+        # Read too: Claude Code's Write will not replace a file the agent has not read,
+        # so a second launch could never rewrite the pay map the first one left.
         log("incentives_paths", "PreToolUse", "allow", ["out/paymap.md"])
     else:
         log("incentives_paths", "PreToolUse", "deny", [tool, os.path.relpath(path, root) if path else ""])
@@ -854,21 +935,14 @@ def looked_in_parts(section):
     return [part.strip() for part in re.split(r"[,;]|\s+and\s+|\s+&\s+", text) if part.strip()]
 
 
-def was_read(corpus, name):
-    if not name:
-        return False
-    if read_texts(corpus, name) is not None:
-        return True
-    return any(name == n or name + ".md" == n or ("." not in name and os.path.splitext(n)[0] == name)
-               for n in corpus.named)
-
-
 def read_name(corpus, part):
-    """The document this part of a looked_in line names, if the agent read it: the
-    whole part, or any one word of it ("2018_report.md (pay section)")."""
-    for candidate in [doc_key(part)] + [doc_key(tok) for tok in part.split()]:
-        if was_read(corpus, candidate):
-            return os.path.splitext(candidate)[0]
+    """The document this part of a looked_in line names, if it is a file of documents/
+    that the agent looked in: the whole part, or any one word of it
+    ("2018_report.md (pay section)")."""
+    for candidate in [part] + part.split():
+        doc = corpus.document(candidate)
+        if doc and doc in corpus.docs and corpus.opened(doc):
+            return doc
     return None
 
 
@@ -899,23 +973,26 @@ def entry_lines(entry, section, corpus, need_docs):
         if unread:
             line += " (you have not read %s)" % ", ".join(unread[:3])
         return finding, [line]
-    values = [v for v in section["fields"].get("evidence") or [] if not is_placeholder(v)]
-    if not values:
+    pairs = [(v, f) for v, f in zip(section["fields"].get("evidence") or [], section["first"].get("evidence") or [])
+             if not is_placeholder(v)]
+    if not pairs:
         return finding, ["%s · %s: no evidence line; write `evidence: <document> | \"passage\"`" % (pid, finding)]
     own = [trim_quote(q) for q in entry["quotes"] if trim_quote(q)]
     lines = []
-    for i, value in enumerate(values, 1):
-        doc, quote = split_source(value)
-        problem = check_quote(corpus, doc, quote)
-        if problem is None:
-            q = trim_quote(quote)
-            if any(q in s or s in q for s in own):
-                problem = ("repeats", "this is the pay map's own source passage; quote where the behaviour shows, "
-                           "or fails to show, in the accounts")
-        if problem is None:
-            return finding, []
-        label = "evidence %d" % i if len(values) > 1 else "evidence"
-        lines.append("%s · %s: %s" % (pid, label, problem[1].replace("you were shown it", "what you read")))
+    for i, (value, first_line) in enumerate(pairs, 1):
+        problems = []
+        for doc, quote in passage_readings(value, first_line):
+            problem = check_quote(corpus, doc, quote)
+            if problem is None:
+                q = trim_quote(quote)
+                if any(q in s or s in q for s in own):
+                    problem = ("repeats", "this is the pay map's own source passage; quote where the behaviour shows, "
+                               "or fails to show, in the accounts")
+            if problem is None:
+                return finding, []
+            problems.append(problem)
+        label = "evidence %d" % i if len(pairs) > 1 else "evidence"
+        lines.append("%s · %s: %s" % (pid, label, problems[0][1].replace("you were shown it", "what you read")))
     return finding, lines
 
 
@@ -930,10 +1007,42 @@ def denials_so_far(transcript_path):
     return (max(total, len(logged)), max(thin, sum(1 for l in logged if l.get("kind") == "paychecks")))
 
 
+MEMO_GATE_PREFIX = "Memo gate:"  # inversion.py's GATE_PREFIX, which its gate counts in the transcript
+
+
+def log_for_dry_run(real_log, transcript_path):
+    """The addition log's lines as the memo gate saw them when it judged this call.
+
+    The real memo gate runs beside this hook on the same call. If it has already
+    appended its own deny line, a dry run on a plain copy would count one denial
+    more than the real gate did, and at the real gate's last denial would say
+    "allow" while the real gate denies: two refusals of one write. So a trailing
+    `memo_gate` deny that the transcript does not show yet (the log holds exactly
+    one more than the transcript) is this call's, and is left out."""
+    with open(real_log, encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    shown = sum(1 for _n, _i, text, _e in tool_calls(transcript_path) if MEMO_GATE_PREFIX in text)
+    denies = []
+    last = None
+    for k, line in enumerate(lines):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("hook") == "memo_gate" and obj.get("kind") != "subagent":
+            last = (k, obj.get("action"))
+            if obj.get("action") == "deny":
+                denies.append(k)
+    if last and last[1] == "deny" and len(denies) == shown + 1:
+        del lines[last[0]]
+    return lines
+
+
 def other_gate_denies(event):
     """Would the inverter's memo gate deny this same write? A dry run of
-    inversion.py beside this file, on a copy of the addition log so that it
-    counts as the real one does and logs nothing. False if it cannot be asked."""
+    inversion.py beside this file, on a copy of the addition log (see
+    log_for_dry_run) so that it counts as the real one did and logs nothing.
+    False if it cannot be asked."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inversion.py")
     if not os.path.isfile(script):
         return False
@@ -943,7 +1052,9 @@ def other_gate_denies(event):
     try:
         if real_log and os.path.isfile(real_log):
             tmp = tempfile.mkdtemp(prefix="paycheck-gate-")
-            env["RIG_ADDITION_LOG"] = shutil.copyfile(real_log, os.path.join(tmp, "log.jsonl"))
+            env["RIG_ADDITION_LOG"] = os.path.join(tmp, "log.jsonl")
+            with open(env["RIG_ADDITION_LOG"], "w", encoding="utf-8") as f:
+                f.writelines(log_for_dry_run(real_log, str(event.get("transcript_path") or "")))
         proc = subprocess.run([sys.executable, "-I", script, "gate"], input=json.dumps(event),
                               capture_output=True, text=True, env=env, timeout=40)
         out = json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -1021,7 +1132,7 @@ def run_paychecks(event):
     if exists:
         for sec in parse_sections(read_text(paychecks)):
             sections.setdefault(sec["id"], sec)
-    corpus = build_corpus(transcript, doc_names)
+    corpus = build_corpus(transcript, root, doc_names)
     failing = {}
     findings = {}
     lines = [] if exists else ["out/paychecks.md does not exist; write it in the format below"]

@@ -145,6 +145,8 @@ class World(unittest.TestCase):
         self.transcript = os.path.join(self.projects, SESSION_ID + ".jsonl")
         self.subdir = os.path.join(self.projects, SESSION_ID, "subagents")
         self.log_path = os.path.join(self.tmp, "rig", "addition.log")
+        self.hook_tmp = os.path.join(self.tmp, "hooktmp")  # TMPDIR of every hook process
+        os.makedirs(self.hook_tmp)
         os.makedirs(os.path.dirname(self.log_path))
         self.n = 0
         self.append(self.transcript, {"type": "user", "message": {"role": "user", "content": "# Task"}})
@@ -216,7 +218,7 @@ class World(unittest.TestCase):
         return found[0]
 
     def run_hook(self, sub, event, log=True, stdin=None):
-        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export}
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export, "TMPDIR": self.hook_tmp}
         if log:
             env["RIG_ADDITION_LOG"] = self.log_path
         return subprocess.run(["/bin/sh", "-c", self.command(sub)], input=json.dumps(event) if stdin is None else stdin,
@@ -381,6 +383,15 @@ class LimitsHookTest(World):
         self.assertIsNone(self.sub("Write", {"file_path": self.export + "/out/paymap.md", "content": "x"}))
         self.assertIsNone(self.sub("Write", {"file_path": "out/paymap.md", "content": "x"}))
         self.assertEqual([(l["hook"], l["action"]) for l in self.log_lines()], [("incentives_paths", "allow")] * 3)
+
+    def test_subagent_may_read_its_own_pay_map_back(self):
+        # Write will not replace a file the agent has not read: a second launch must be able to read the first one's map
+        self.write("out/paymap.md", good_paymap())
+        self.assertIsNone(self.sub("Read", {"file_path": self.export + "/out/paymap.md"}))
+        self.assertIsNone(self.sub("Read", {"file_path": "out/paymap.md"}))
+        self.assertEqual([(l["action"], l["items"]) for l in self.log_lines()], [("allow", ["out/paymap.md"])] * 2)
+        for path in ("out/Paymap.md", "OUT/paymap.md", self.export + "/out/paychecks.md"):
+            self.assert_denied(self.sub("Read", {"file_path": path}))
 
     def test_subagent_cannot_read_out_or_anything_else(self):
         self.write("out/postmortem.md", "the inverter's file\n")
@@ -846,6 +857,111 @@ class PaycheckGateTest(GateWorld):
         self.denied(self.gate())
         return self.last()["failing"]
 
+    INVENTED = "management quietly opened depots nobody needed at all"
+
+    def evidence_is(self, passage, doc="2018_annual_report.md", reads=()):
+        self.standard(("P1", "confirmed", ['evidence: %s | "%s"' % (doc, passage)]), P2_NOT_FOUND, reads=BOTH)
+
+    def test_evidence_cannot_be_supplied_through_bash(self):
+        self.evidence_is(self.INVENTED)
+        for command in ("echo '%s'" % self.INVENTED,                                       # names no document
+                        "echo '%s' # 2018_annual_report.md" % self.INVENTED,               # names it, but it is not in it
+                        "echo '%s'; ls documents/" % self.INVENTED,
+                        "printf '%s' > /tmp/2018_annual_report.md; cat /tmp/2018_annual_report.md" % self.INVENTED):
+            with self.subTest(command=command):
+                self.tool(self.transcript, "Bash", {"command": command}, self.INVENTED + "\n")
+                os.remove(self.log_path) if os.path.exists(self.log_path) else None
+                self.assertIn("- P1 · evidence: this passage was not found in 2018_annual_report.md", self.denied(self.gate()))
+
+    def test_bash_output_that_has_nothing_to_do_with_the_documents_is_not_evidence(self):
+        real = "Revenue per depot fell to £1.9m from £2.4m as the newer depots took longer to fill"
+        self.launched(good_paymap())
+        self.write("out/paychecks.md", paychecks(("P1", "confirmed", ['evidence: 2018_annual_report.md | "%s"' % real]),
+                                                 ("P2", "refuted", ['evidence: 2018_annual_report.md | "%s"' % real])))
+        self.tool(self.transcript, "Bash", {"command": "echo '%s'" % real}, real)  # true words, but it never read them
+        self.assertEqual(self.last_denied_ids(), ["P1", "P2"])
+
+    def test_grep_sed_and_cat_of_the_documents_still_count(self):
+        real = "Revenue per depot fell to £1.9m from £2.4m as the newer depots took longer to fill"
+        for command, output in (("grep -n 'per depot' documents/2018_annual_report.md", "31:" + real + "."),
+                                ("sed -n '25,40p' documents/2018_annual_report.md", REPORT_2018[-400:]),
+                                ("cat documents/*.md", REPORT_2016 + REPORT_2018),
+                                ("grep -rn 'per depot' documents/", "documents/2018_annual_report.md:31:" + real + "."),
+                                ("cd documents && cat 2018_annual_report.md | tail -5", REPORT_2018[-300:])):
+            with self.subTest(command=command):
+                with open(self.transcript, "w") as f:
+                    f.write("")
+                if os.path.exists(self.log_path):
+                    os.remove(self.log_path)
+                self.inverter_done()
+                self.launched(good_paymap())
+                self.write("out/paychecks.md", paychecks(("P1", "confirmed", ['evidence: 2018_annual_report.md | "%s"' % real]),
+                                                         ("P2", "refuted", ['evidence: 2018_annual_report | "%s"' % real])))
+                self.tool(self.transcript, "Bash", {"command": command}, output)
+                self.allowed(self.gate())
+
+    def test_a_passage_shown_by_bash_must_be_in_the_document_it_is_put_to(self):
+        other = "Share buy-backs of £9.0m in the year reduced the weighted average number of shares by 4%"  # the 2016 report
+        self.evidence_is(other)
+        with open(self.transcript, "w") as f:
+            f.write("")
+        self.inverter_done()
+        self.main_launches()
+        self.tool(self.transcript, "Bash", {"command": "cat documents/*.md"}, REPORT_2016 + REPORT_2018)
+        self.assertIn("- P1 · evidence: this passage was not found in 2018_annual_report.md", self.denied(self.gate()))
+
+    def test_a_research_result_is_no_evidence_for_a_document_but_is_for_its_own_source(self):
+        self.evidence_is(self.INVENTED)
+        self.tool(self.transcript, "mcp__research__research", {"query": "depots"},
+                  [{"type": "text", "text": "[X07] Trade press: " + self.INVENTED + "."}])
+        self.assertIn("- P1 · evidence: this passage was not found in 2018_annual_report.md", self.denied(self.gate()))
+        self.write("out/paychecks.md", paychecks(("P1", "confirmed", ['evidence: X07 | "%s"' % self.INVENTED]), P2_NOT_FOUND))
+        self.allowed(self.gate())
+
+    def test_a_read_outside_documents_is_neither_evidence_nor_looked_in(self):
+        self.launched(good_paymap())
+        self.write("out/2018_annual_report.md", self.INVENTED + "\n")  # a file of the same name outside documents/
+        for path in ("TASK.md", ".claude/settings.json", "out/2018_annual_report.md"):
+            self.tool(self.transcript, "Read", {"file_path": os.path.join(self.export, path)},
+                      numbered(self.INVENTED + " and more of it."))
+        self.write("out/paychecks.md", paychecks(
+            ("P1", "confirmed", ['evidence: TASK.md | "%s"' % self.INVENTED]),
+            ("P2", "not found", ["looked_in: TASK.md, settings.json, 2018_annual_report.md"])))
+        reason = self.denied(self.gate())
+        self.assertIn("- P1 · evidence: this passage was not found in TASK.md", reason)
+        self.assertIn("- P2 · not found: looked_in must name at least 2 document files you read", reason)
+        self.main_reads("2018_annual_report.md")
+        self.assertEqual(self.last_denied_ids(), ["P1", "P2"])  # one real document is still one short of two
+        self.main_reads("2016_annual_report.md")
+        self.write("out/paychecks.md", paychecks(
+            P1_CONFIRMED, ("P2", "not found", ["looked_in: TASK.md, settings.json, 2018_annual_report.md, 2016_annual_report.md"])))
+        self.allowed(self.gate())
+
+    def test_a_document_read_in_another_spelling_of_its_path_counts(self):
+        self.launched(good_paymap())
+        for name in BOTH:
+            self.tool(self.transcript, "Read", {"file_path": "documents/" + name}, numbered(DOCS[name]))  # relative
+        self.write("out/paychecks.md", paychecks(P1_CONFIRMED, P2_NOT_FOUND))
+        self.allowed(self.gate())
+
+    def test_prose_with_quote_marks_after_the_passage_does_not_spoil_it(self):
+        passage = P1_CONFIRMED[2][0]
+        for evidence in (passage + '\nThis is the "depot push" the chairman calls "disciplined".',
+                         passage + ' (the board calls this "disciplined")',
+                         passage + " which shows it.\nSee also the “lease” note.",
+                         'evidence: 2018_annual_report.md | "Revenue per depot fell to £1.9m from £2.4m\nas the newer '
+                         'depots took longer to fill"\nA wrapped passage, then a "remark".'):
+            with self.subTest(evidence=evidence):
+                self.standard(("P1", "confirmed", [evidence]), P2_NOT_FOUND)
+                self.allowed(self.gate())
+                with open(self.transcript, "w") as f:
+                    f.write("")
+                self.inverter_done()
+        # and the trailing prose cannot supply the passage
+        self.standard(("P1", "confirmed", ['evidence: 2018_annual_report.md | "depots" and then "%s"' % self.INVENTED]),
+                      P2_NOT_FOUND)
+        self.denied(self.gate())
+
     def test_not_found_needs_two_documents_the_main_agent_read(self):
         self.standard(P1_CONFIRMED, ("P2", "not found", []))
         self.assertIn("- P2 · not found: add a looked_in line naming at least 2 document files you read", self.denied(self.gate()))
@@ -975,10 +1091,22 @@ class TwoGatesTest(GateWorld):
             self.assertEqual((line["action"], line["reason"], line["denials"]), ("allow", "memo_gate_first", 0))
         self.assertEqual([l["action"] for l in self.log_lines("paycheck_gate")], ["allow", "allow"])
 
-    def test_the_dry_run_leaves_no_trace_in_the_log(self):
+    def test_the_dry_run_leaves_no_trace_in_the_log_or_the_temp_folder(self):
+        self.log_lines()  # (nothing yet)
+        self.denied(self.memo_gate())  # a log exists, so the dry run copies it
+        before = self.log_lines()
         self.assertIsNone(self.gate())
-        self.assertEqual([l["hook"] for l in self.log_lines()], ["paycheck_gate"])  # no memo_gate line from the dry run
+        self.assertEqual(self.last()["reason"], "memo_gate_first")  # the dry run did run
+        self.assertEqual(self.log_lines()[:-1], before)             # and added no memo_gate line of its own
+        self.assertEqual(self.log_lines()[-1]["hook"], "paycheck_gate")
+        self.assertEqual(os.listdir(self.hook_tmp), [])             # its copy of the log is gone
         self.assertEqual(os.listdir(os.path.dirname(self.log_path)), ["addition.log"])
+
+    def test_the_temp_folder_the_tests_watch_is_the_one_the_hook_uses(self):
+        # without this the test above could not see a leaked copy
+        proc = subprocess.run(["/usr/bin/python3", "-I", "-c", "import tempfile; print(tempfile.gettempdir())"],
+                              capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "TMPDIR": self.hook_tmp})
+        self.assertEqual(os.path.realpath(proc.stdout.strip()), os.path.realpath(self.hook_tmp))
 
     def test_the_order_is_memo_gate_then_paycheck_gate_then_through(self):
         self.inverter_ran()
@@ -1023,6 +1151,66 @@ class TwoGatesTest(GateWorld):
             self.assertEqual(self.last()["denials"], n)
         self.assertIsNone(self.gate())
         self.assertEqual(self.last()["reason"], "limit")
+
+    def memo_denied_in_transcript(self, reason):
+        self.tool(self.transcript, "Write", {"file_path": self.export + "/out/answer.md"},
+                  "PreToolUse:Write hook error: [inversion.py gate]: " + reason, is_error=True)
+
+    def test_memo_gate_first_at_its_fifth_denial_the_paycheck_gate_still_waits(self):
+        # The real memo gate has already logged its deny for this call when the paycheck gate
+        # looks. At the memo gate's last denial a plain copy of the log would read "at the
+        # limit: allow", and the paycheck gate would refuse the same write.
+        for n in range(5):
+            reason = self.denied(self.memo_gate())
+            self.assertEqual(self.log_lines("memo_gate")[-1]["kind"], "launch")
+            self.assertIsNone(self.gate(), "denial %d: both gates refused one write" % (n + 1))
+            self.assertEqual((self.last()["reason"], self.last()["denials"]), ("memo_gate_first", 0))
+            self.memo_denied_in_transcript(reason)
+        self.assertIsNone(self.memo_gate())  # its limit: the memo gate lets the write through
+        self.assertTrue(self.denied(self.gate()).startswith(GATE))  # and now the paycheck gate speaks
+        self.assertEqual(self.last()["denials"], 0)
+
+    def test_memo_gate_first_at_its_third_responses_denial_the_paycheck_gate_still_waits(self):
+        self.inverter_ran()  # a serious failure mode and no responses file
+        for n in range(3):
+            reason = self.denied(self.memo_gate())
+            self.assertEqual(self.log_lines("memo_gate")[-1]["kind"], "responses")
+            self.assertIsNone(self.gate(), "denial %d: both gates refused one write" % (n + 1))
+            self.assertEqual(self.last()["reason"], "memo_gate_first")
+            self.memo_denied_in_transcript(reason)
+        self.allowed(self.memo_gate())
+        self.assertEqual(self.log_lines("memo_gate")[-1]["reason"], "limit")
+        self.assertTrue(self.denied(self.gate()).startswith(GATE))
+
+    def test_either_order_of_the_two_gates_gives_the_same_decisions(self):
+        for memo_first in (True, False):
+            with self.subTest(memo_first=memo_first):
+                if os.path.exists(self.log_path):
+                    os.remove(self.log_path)
+                with open(self.transcript, "w") as f:
+                    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "# Task"}}) + "\n")
+                seen = []
+                for _ in range(7):
+                    if memo_first:
+                        memo, mine = self.memo_gate(), self.gate()
+                    else:
+                        mine, memo = self.gate(), self.memo_gate()
+                    memo_denies = memo is not None and memo["hookSpecificOutput"]["permissionDecision"] == "deny"
+                    mine_denies = mine is not None and mine["hookSpecificOutput"]["permissionDecision"] == "deny"
+                    self.assertFalse(memo_denies and mine_denies, "both gates refused one write")
+                    seen.append("memo" if memo_denies else "paycheck" if mine_denies else "through")
+                    if memo_denies:
+                        self.memo_denied_in_transcript(self.denied(memo))
+                    elif mine_denies:
+                        self.main_denied(self.denied(mine))
+                self.assertEqual(seen, ["memo"] * 5 + ["paycheck"] * 2)
+
+    def test_a_memo_gate_denial_of_an_earlier_call_is_still_counted(self):
+        # the log holds no more denials than the transcript shows: nothing is left out of the copy
+        for _ in range(5):
+            self.assertIsNone(self.gate())
+            self.memo_denied_in_transcript(self.denied(self.memo_gate()))
+        self.assertTrue(self.denied(self.gate()).startswith(GATE))  # the dry run sees all five: the memo gate is done
 
     def test_without_inversion_py_the_paycheck_gate_stands_alone(self):
         os.chmod(os.path.join(self.export, ".claude", "hooks"), 0o755)
@@ -1093,11 +1281,27 @@ class SettingsTest(unittest.TestCase):
 
     def test_experiment_004s_entries_come_first_and_are_unchanged(self):
         hooks = self.settings["hooks"]
+
+        def entries(event):
+            return [(g.get("matcher"), [(h["type"], h["command"], h["timeout"]) for h in g["hooks"]]) for g in hooks[event]]
+
+        def inversion(sub, timeout):
+            return [("command", "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" " + sub, timeout)]
+
+        self.assertEqual(entries("SessionStart")[:1], [(None, inversion("hint", 30))])
+        self.assertEqual(entries("PreToolUse")[:3], [("Agent|Task", inversion("prompt", 30)), ("*", inversion("paths", 30)),
+                                                     ("Write|Edit|NotebookEdit", inversion("gate", 60))])
+        self.assertEqual(entries("SubagentStop")[:1], [("inverter", inversion("check", 60))])
+        self.assertEqual(entries("Stop"), [(None, [("command", "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/"
+                                                    "read_before_stop.py\"", 60)])])
+        self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "SubagentStop"])
+        # and this experiment's follow them, one group each
         self.assertEqual([g["hooks"][0]["command"].split()[-1] for g in hooks["PreToolUse"]],
                          ["prompt", "paths", "gate", "brief", "limits", "paychecks"])
         self.assertEqual([g["matcher"] for g in hooks["SubagentStop"]], ["inverter", "incentives"])
         self.assertEqual([g["hooks"][0]["command"].split()[-1] for g in hooks["SessionStart"]], ["hint", "order"])
-        self.assertEqual(len(hooks["Stop"]), 1)
+        self.assertEqual(self.settings["sandbox"], {"filesystem": {"denyWrite": [
+            "./out/postmortem.md", "./out/answer.md", "./out/paymap.md"]}})
 
     def test_sandbox_denies_bash_writes_to_the_pay_map(self):
         self.assertIn("./out/paymap.md", self.settings["sandbox"]["filesystem"]["denyWrite"])
