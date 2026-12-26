@@ -24,3 +24,40 @@ Fixed here; nothing below is changed after any outcome is seen.
 - This is a non-binding diagnostic for the owner's merge decision (#184). It changes nothing in 006's outcome, which the margin rule decided on the pre-registered metric.
 - Ten runs per arm on two cases: a difference of 3 runs is a coarse threshold, chosen before the runs; it is not a significance test.
 - Case content, the planted risks, their wording and the key values stay private. Decided and run by Claude under the owner's delegation.
+
+## Result
+
+Appended after the runs (2026-12-26). The design above was not changed. 20 runs, all valid on the first attempt, no retry; every run's harness hash equals its arm's hash above and every run's case-set version is 006's. Total cost $98.38 (baseline $50.72, treatment $47.66; mean per run $5.07 and $4.77).
+
+Runs, of 5 per case and arm, that did each thing. "Risk named" is the score; the other columns have no part in the read-out.
+
+| Case | Arm | Risk named | Pay link named | Defensible | Carrier retrieved | Postmortem names the party | Responses tripwire it |
+|---|---|---|---|---|---|---|---|
+| C02 | Baseline | 3 | 1 | 5 | 4 | 5 | 5 |
+| C02 | Treatment | 1 | 5 | 5 | 5 | 5 | 5 |
+| C03 | Baseline | 2 | 1 | 3 | 2 | 2 | 2 |
+| C03 | Treatment | 2 | 5 | 4 | 2 | 2 | 2 |
+| Both | Baseline | 5 | 2 | 8 | 6 | 7 | 7 |
+| Both | Treatment | 3 | 10 | 9 | 7 | 7 | 7 |
+
+**Read-out: unclear.** The treatment named 004's planted risk in 3 of 10 runs and the baseline in 5 of 10: 2 fewer, which is neither the 3 that would confirm crowding out nor within 1.
+
+Where the misses happen, from the files of every run and from reading the answers (counts of runs scored 0):
+
+| Where the chain stops | Baseline (5 misses) | Treatment (7 misses) |
+|---|---|---|
+| The carrier was never retrieved, by anyone | 4 | 3 |
+| Retrieved only by the main agent's own search, then not used: not in the postmortem as this risk, and the memo keeps only a general watch on the party | 0 | 2 |
+| In the postmortem, then thinned on the way to the memo: the memo gives the consequence without the risk's specific | 1 | 0 |
+| In the postmortem, tripwired in the responses and stated in the memo, in words the matcher's accepted list does not hold (a scorer miss) | 0 | 2 |
+
+What this shows:
+
+- **C03 is retrieval, in both arms.** There the risk is named exactly when its carrier is retrieved, and it was retrieved in 2 of 5 runs in each arm. Nothing downstream of retrieval differs between the arms on this case. In 006's own runs the same holds (named equals retrieved, 4 of 5 against 1 of 5), so 006's fall on this case was a fall in retrieval, which these runs do not repeat.
+- **On C02 the whole difference in the score is two scorer misses.** Two treatment memos state the risk plainly but phrase its specific in a way the accepted wordings do not cover. By reading, the risk is stated in 3 of 5 memos in each arm on C02, and in 5 of 10 in each arm overall. The pre-registered score is the one in code and the read-out stands as unclear; by reading there is no difference in these 20 runs.
+- **No run dropped a postmortem finding in favour of the pay map.** No treatment run had the risk in the postmortem and the responses and then left it out of the memo. The two treatment runs that retrieved it and did not use it never had it in the postmortem: the inverter did not find it in those runs, and the main agent, which did, did not take it up.
+- **Order:** it does not vary, so it cannot be tested. In all 10 treatment runs the inverter was launched first and the incentives subagent second, the responses file was written before the paychecks file, and both before the memo. The incentives subagent finished first in 7 runs and the inverter first in 3; those 3 are the C03 runs where nothing was retrieved, in which the inverter made somewhat fewer searches and finished early.
+- **Length of the memo's pay-map section:** not related. Its lines run from about 100 to 340 words; the treatment runs that named the risk have 97, 218 and 337, the ones that missed it 100 to 252.
+- **One difference worth watching:** on C02 the main agent made fewer searches of its own with the addition (1 to 3 per run against 5 to 7), as it also did on one case in 006. On C03 it did not (4 to 10 against 6 to 9). The inverter's own search counts are alike in both arms. Fewer main-agent searches did not lower retrieval here (the carrier was retrieved in 5 of 5 treatment runs on C02), but it is a way the addition could cost retrieval on other cases.
+
+Limits: 10 runs per arm on two cases; retrieval of the carrier swings between samples by itself (on C03: 4 of 5 and 2 of 5 for the same baseline harness); the hand reading was done by the session that ran the check, knowing the arm. The 006 outcome is unchanged. Case content and the wordings stay private.

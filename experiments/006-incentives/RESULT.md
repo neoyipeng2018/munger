@@ -31,6 +31,8 @@ Caveats:
 
 Whether to merge despite the crowding-out diagnostic is for the owner: the rule gives a Win, and the rule did not measure 004's risk. The free check, scoring the admission and pilot runs against 004's keys, is already in the caveat above and does not settle it. The cheapest check that would is a small pre-registered run on these same three cases, 5 more runs per arm, scored on 004's planted risk with a no-case-lower guard (30 runs, about $150), or on the two cases where it fell (20 runs, about $100). If the fall is real, the first thing to try is the order of work, so that the responses to the inverter are written before the pay map is launched. Separately: close the branch review's should-fix items, and test the addition on cases with more than one template for the pay passage and with the measure stated at ordinary strength, where the baseline already does well.
 
+The settling check was then run (#191): its design, written before its runs, and its result are in `SETTLING.md` beside this file.
+
 ## Merge line
 
 Merge as a Win, tagged compensating.
