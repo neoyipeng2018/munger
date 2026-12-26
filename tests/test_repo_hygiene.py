@@ -51,6 +51,8 @@ KEPT_HARNESS_FILES = {
     ".claude/hooks/read_before_stop.py",
     ".claude/agents/inverter.md",             # experiment 004, inversion (#165)
     ".claude/hooks/inversion.py",
+    ".claude/agents/incentives.md",           # experiment 006, incentives (#184)
+    ".claude/hooks/incentives.py",
 }
 
 

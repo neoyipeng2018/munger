@@ -1042,7 +1042,8 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(gate["matcher"], "Write|Edit|NotebookEdit")
 
     def test_sandbox_denies_bash_writes_to_the_memo_and_the_postmortem(self):
-        self.assertEqual(self.settings["sandbox"]["filesystem"]["denyWrite"], ["./out/postmortem.md", "./out/answer.md"])
+        # experiment 006 adds the pay map after these two
+        self.assertEqual(self.settings["sandbox"]["filesystem"]["denyWrite"][:2], ["./out/postmortem.md", "./out/answer.md"])
 
     def test_inverter_agent_file(self):
         with open(os.path.join(HARNESS, "agents", "inverter.md"), encoding="utf-8") as f:
