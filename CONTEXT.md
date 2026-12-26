@@ -51,6 +51,14 @@ _Avoid_: red team, reviewer (those argue against an answer already written)
 
 **Postmortem**: the inverter's written account, set three years after the case's date, of how the investment failed: 3 to 6 **failure modes**, at least 1 serious. Each failure mode in it must be **sourced**.
 
+**Incentives reader**: a subagent that starts with a fresh context, before the final answer is written, and maps what the people who run the company are paid for. It sees only the dossier and nothing of the main agent's work, and gives no view on the investment.
+
+**Pay map**: the incentives reader's written list of 2 to 5 pay measures, each with a quoted source, the behaviour the measure rewards and the item of the accounts where that behaviour would show.
+
+**Paycheck**: the main agent's recorded finding on one pay-map entry, written before the memo: confirmed or refuted, with a quoted passage it read itself, or not found, with the reports it looked in.
+
+**Planted link**: a pay measure stated in a case's remuneration content and its footprint in the accounts of a different report, planted so that neither passage alarms alone. It leaves the case's defensible verdicts and key figures unchanged. Scored as **named** when the final answer gives both the pay measure and a specific of the footprint.
+
 **Failure mode**: one way the investment failed, as told in the postmortem, with five fields: the mechanism (how it fails), the trigger (what would start it), the quoted passage or passages it rests on (`source`), an estimate of the damage and the assumption behind it, and whether it is serious. The mechanism must share a specific with a quoted passage (a number, a date, or a name other than the company's own); one that doesn't is **vague**. The inverter sets *serious*: on its own it would cost at least a fifth of a year's operating profit, or permanently impair the business.
 
 **Sourced** (of a failure mode): each passage it quotes appeared, word for word, in what the inverter itself was shown from the document it cites, and every number in the title and the mechanism (calendar years aside) is in one of those passages. The trigger and the estimate are forecasts and need no source. Weaker than **grounded**: it shows that the passage is real, not that the passage supports the story.
