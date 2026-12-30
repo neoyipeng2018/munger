@@ -5,12 +5,9 @@
                              and out/paymap.md; nobody else writes the pay map
     incentives.py paymap     SubagentStop (matcher incentives): the pay-map check
     incentives.py paychecks  PreToolUse on Write|Edit|NotebookEdit: the paycheck gate
-                             on out/answer.md
+                             on out/answer.md (invoked sequentially via answer_gate.py
+                             in .claude/settings.json; also works standalone)
     incentives.py order      SessionStart: the order of work and the paychecks format
-
-The subcommand names differ from inversion.py's (prompt, paths, check, gate,
-hint) on purpose: the two scripts sit side by side in .claude/settings.json and
-neither is edited for the other.
 
 Every hook is deterministic and uses only the standard library. A hook that
 crashes fails open (stderr, one `error` line in the log, exit 1: a non-blocking
@@ -67,19 +64,10 @@ Rules (issue #176):
   cannot tell where a command's output came from. 3 denials for a missing or thin file, 5 in all,
   then the write is allowed. If the subagent finished with no pay map, or the
   pay map has no entries, the write is allowed.
-  The inverter's memo gate (inversion.py gate) guards the same write. So that
-  the main agent is never refused for a reason it is not shown, this gate asks
-  that gate first (a dry run on a copy of the log): while it would deny, this
-  gate stays silent and counts nothing. The two limits are counted apart, by
-  different opening phrases and different `hook` names. The two gates run side
-  by side, so the memo gate may already have logged its denial of this call;
-  the copy leaves that line out (log_for_dry_run), which it recognises by the
-  log holding exactly one more memo-gate denial than the transcript shows.
-  Known limit: if a memo-gate refusal did not appear in the transcript (or
-  appeared late), the count is off by one at the memo gate's limit: the two
-  gates could both refuse the memo gate's last denial, or the paycheck gate
-  could stay silent on the call where the memo gate reaches its limit and
-  lets the write through.
+  In .claude/settings.json, answer_gate.py runs the inverter's gate and this
+  gate sequentially in one process: while an earlier gate denies, this gate
+  does not run and spends none of its limits. The two limits are counted apart,
+  by different opening phrases and different `hook` names.
 * order: only when the project root has a TASK.md (a run's export).
 
 The hooks read only the event on stdin, TASK.md, documents/ and out/ in the
@@ -89,14 +77,12 @@ export, the session transcript and the session's subagents/ folder.
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import unicodedata
 
 CHECK_PREFIX = "Pay map check:"
 GATE_PREFIX = "Paycheck gate:"
+GATE_HOOK = "paycheck_gate"
 THIN_PHRASE = "out/paychecks.md is not finished"
 AGENT = "incentives"
 OTHER_AGENT = "inverter"
@@ -209,9 +195,11 @@ def tool_calls(path):
 
 
 def user_texts(path):
-    """Text of every user message that is not a tool result (hook feedback lands here)."""
+    """Text of every user message that is not a tool result or compaction summary (hook feedback lands here)."""
     for entry in entries(path):
         if entry.get("type") != "user":
+            continue
+        if entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
             continue
         content = (entry.get("message") or {}).get("content")
         if isinstance(content, list):
@@ -1038,77 +1026,18 @@ def denials_so_far(transcript_path):
     return (max(total, len(logged)), max(thin, sum(1 for l in logged if l.get("kind") == "paychecks")))
 
 
-MEMO_GATE_PREFIX = "Memo gate:"  # inversion.py's GATE_PREFIX, which its gate counts in the transcript
-
-
-def log_for_dry_run(real_log, transcript_path):
-    """The addition log's lines as the memo gate saw them when it judged this call.
-
-    The real memo gate runs beside this hook on the same call. If it has already
-    appended its own deny line, a dry run on a plain copy would count one denial
-    more than the real gate did, and at the real gate's last denial would say
-    "allow" while the real gate denies: two refusals of one write. So a trailing
-    `memo_gate` deny that the transcript does not show yet (the log holds exactly
-    one more than the transcript) is this call's, and is left out."""
-    with open(real_log, encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    shown = sum(1 for _n, _i, text, _e in tool_calls(transcript_path) if MEMO_GATE_PREFIX in text)
-    denies = []
-    last = None
-    for k, line in enumerate(lines):
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and obj.get("hook") == "memo_gate" and obj.get("kind") != "subagent":
-            last = (k, obj.get("action"))
-            if obj.get("action") == "deny":
-                denies.append(k)
-    if last and last[1] == "deny" and len(denies) == shown + 1:
-        del lines[last[0]]
-    return lines
-
-
-def other_gate_denies(event):
-    """Would the inverter's memo gate deny this same write? A dry run of
-    inversion.py beside this file, on a copy of the addition log (see
-    log_for_dry_run) so that it counts as the real one did and logs nothing.
-    False if it cannot be asked."""
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inversion.py")
-    if not os.path.isfile(script):
-        return False
-    env = dict(os.environ)
-    real_log = env.pop("RIG_ADDITION_LOG", None)
-    tmp = None
-    try:
-        if real_log and os.path.isfile(real_log):
-            tmp = tempfile.mkdtemp(prefix="paycheck-gate-")
-            env["RIG_ADDITION_LOG"] = os.path.join(tmp, "log.jsonl")
-            with open(env["RIG_ADDITION_LOG"], "w", encoding="utf-8") as f:
-                f.writelines(log_for_dry_run(real_log, str(event.get("transcript_path") or "")))
-        proc = subprocess.run([sys.executable, "-I", script, "gate"], input=json.dumps(event),
-                              capture_output=True, text=True, env=env, timeout=40)
-        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
-        return (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
-    except Exception:
-        return False
-    finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-
 def allow_context(text):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                              "additionalContext": text}}))
 
 
-def run_paychecks(event):
+def check_gate(event):
     if event.get("tool_name") not in ("Write", "Edit", "NotebookEdit"):
-        return
+        return None
     project_dir = os.environ["CLAUDE_PROJECT_DIR"]
     root = os.path.realpath(project_dir)
     if not same_file(target(event), os.path.join(root, "out", "answer.md")):
-        return
+        return None
     agent = event.get("agent_type")
     if event.get("agent_id") or is_incentives(agent) or squash(agent) == OTHER_AGENT:
         # A subagent's call (agent_id), whatever its type. agent_type alone can be the
@@ -1116,9 +1045,8 @@ def run_paychecks(event):
         # No GATE_PREFIX here: the subagent's reply lands in the main transcript,
         # where denials_so_far would count it against the main agent.
         log("paycheck_gate", "PreToolUse", "deny", [], kind="subagent", agent=agent)
-        deny("Only the main agent writes out/answer.md, not a subagent. Give your findings in your own file "
-             "or your reply and leave the memo to the main agent.")
-        return
+        return ("deny", "Only the main agent writes out/answer.md, not a subagent. Give your findings in your own file "
+                        "or your reply and leave the memo to the main agent.")
     transcript = event["transcript_path"]
     if not os.path.isfile(transcript):
         raise FileNotFoundError("transcript not found: " + transcript)
@@ -1128,21 +1056,15 @@ def run_paychecks(event):
     pm = paymap_path(root)
     if launched and not os.path.isfile(pm):
         log("paycheck_gate", "PreToolUse", "allow", [], reason="no_paymap", launched=True, **counts)
-        return
+        return None
     if total >= MAX_GATE_DENIALS:
         log("paycheck_gate", "PreToolUse", "allow", [], reason="limit", launched=launched, **counts)
-        if launched:
-            allow_context(CARRY)
-        return
+        return ("allow", CARRY) if launched else None
     if not launched:
-        if other_gate_denies(event):
-            log("paycheck_gate", "PreToolUse", "allow", [], reason="memo_gate_first", launched=False, **counts)
-            return
         log("paycheck_gate", "PreToolUse", "deny", [], kind="launch", launched=False, **counts)
-        deny(GATE_PREFIX + " launch the `incentives` subagent first (Agent tool, subagent_type \"incentives\"). "
-             "It writes out/paymap.md; then check each entry against the accounts in out/paychecks.md, then write "
-             "out/answer.md.\n" + PAYCHECKS_FORMAT)
-        return
+        return ("deny", GATE_PREFIX + " launch the `incentives` subagent first (Agent tool, subagent_type \"incentives\"). "
+                        "It writes out/paymap.md; then check each entry against the accounts in out/paychecks.md, then write "
+                        "out/answer.md.\n" + PAYCHECKS_FORMAT)
     try:
         doc_names = document_names(root)
     except (OSError, ValueError):
@@ -1156,7 +1078,7 @@ def run_paychecks(event):
     ids = [e["id"] for e in binding]
     if not binding:
         log("paycheck_gate", "PreToolUse", "allow", [], reason="no_entries", launched=True, **counts)
-        return
+        return None
     paychecks = os.path.join(root, "out", "paychecks.md")
     sections = {}
     exists = os.path.isfile(paychecks)
@@ -1178,19 +1100,24 @@ def run_paychecks(event):
     details = dict(launched=True, entries=ids, findings=findings, **counts)
     if not failing:
         log("paycheck_gate", "PreToolUse", "allow", ids, reason="paychecks_ok", **details)
-        allow_context(CARRY)
-        return
+        return ("allow", CARRY)
     if thin >= MAX_THIN_DENIALS:
         log("paycheck_gate", "PreToolUse", "allow", list(failing), reason="limit", failing=list(failing), **details)
-        allow_context(CARRY)
-        return
-    if other_gate_denies(event):
-        log("paycheck_gate", "PreToolUse", "allow", list(failing), reason="memo_gate_first", failing=list(failing),
-            **details)
-        return
+        return ("allow", CARRY)
     log("paycheck_gate", "PreToolUse", "deny", list(failing), kind="paychecks", failing=list(failing), **details)
-    deny(GATE_PREFIX + " " + THIN_PHRASE + ". Check each entry of out/paymap.md against the accounts before you "
-         "write out/answer.md:\n" + "\n".join(cap_lines(with_dash(lines))) + "\n" + PAYCHECKS_FORMAT + "\n" + CARRY)
+    return ("deny", GATE_PREFIX + " " + THIN_PHRASE + ". Check each entry of out/paymap.md against the accounts before you "
+                    "write out/answer.md:\n" + "\n".join(cap_lines(with_dash(lines))) + "\n" + PAYCHECKS_FORMAT + "\n" + CARRY)
+
+
+def run_paychecks(event):
+    decision = check_gate(event)
+    if not decision:
+        return
+    action, text = decision
+    if action == "deny":
+        deny(text)
+    elif action == "allow" and text:
+        allow_context(text)
 
 
 # ---------------------------------------------------------------- order hint

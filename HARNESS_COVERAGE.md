@@ -43,6 +43,8 @@ See **Integrity** in CONTEXT.md.
 
 ## Reading → read coverage
 
+Read-before-stop was fixed after experiment 006 not to count context-compaction summaries as earlier blocks (#192), so the harness hash differs from the frozen 001, 004 and 006 harnesses. The earlier results were measured before this fix and have not been re-measured.
+
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
 | Hook: read before stop | Gate | Stop hook that blocks (at most 3 times) until each dossier report's last line has appeared in a tool result, naming the unread reports | Kept by owner (compensating), Exp 001 | *Handwritten: `rig final` never ran.* Stopped early on six ~400k-word dossiers, merged on the evidence so far ([RESULT](experiments/001-read-before-stop/RESULT.md), #106): defensible verdicts 6/30 on plain main, 9/9 with the hook (pilot plus treatment). Compensating: Sonnet at medium effort skims large dossiers |
@@ -73,7 +75,7 @@ See **Integrity** in CONTEXT.md.
 
 Rows other than the inverter and the incentives subagent are **not queued** until the rig scores must-notice answer items. Those two rows were scored on the planted-risk named rate instead.
 
-The inverter's hooks were hardened after experiment 004 (#170), so the harness hash differs from the frozen 004 harness. The Win was measured on the frozen version; the hardened version has not been re-measured.
+The inverter's hooks were hardened after experiment 004 (#170), so the harness hash differs from the frozen 004 harness. After experiment 006, the two PreToolUse gates on `out/answer.md` (`inversion.py` and `incentives.py`) were unified behind `.claude/hooks/answer_gate.py` so they run sequentially in one process instead of side by side with a dry-run subprocess; the Win results were measured on the frozen versions and have not been re-measured.
 
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|

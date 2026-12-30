@@ -47,16 +47,6 @@
         ]
       },
       {
-        "matcher": "Write|Edit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" gate",
-            "timeout": 60
-          }
-        ]
-      },
-      {
         "matcher": "Agent|Task",
         "hooks": [
           {
@@ -81,7 +71,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" paychecks",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives",
             "timeout": 120
           }
         ]

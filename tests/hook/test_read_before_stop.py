@@ -130,6 +130,22 @@ class Session:
                 "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback:\n" + reason}]},
             })
 
+    def compaction(self, text, is_compact_summary=True, visible_only=True):
+        """A context compaction boundary and its summary user entry."""
+        self._append(self.transcript, {
+            "type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+            "compactMetadata": {"trigger": "auto", "preTokens": 350000}, "sessionId": SESSION_ID,
+        })
+        entry = {
+            "type": "user", "isSidechain": False, "sessionId": SESSION_ID,
+            "message": {"role": "user", "content": text},
+        }
+        if is_compact_summary:
+            entry["isCompactSummary"] = True
+        if visible_only:
+            entry["isVisibleInTranscriptOnly"] = True
+        self._append(self.transcript, entry)
+
 
 class HookTestCase(unittest.TestCase):
     def setUp(self):
@@ -289,6 +305,50 @@ class BlockLimitTest(HookTestCase):
         self.assertEqual(actions, ["block", "block", "block", "allow"])
         self.assertEqual([line["action"] for line in self.log_lines()], actions)
 
+    def test_compaction_summaries_quoting_earlier_block_do_not_count(self):
+        # #192: one real block followed by two compactions quoting the block message
+        # must count as 1 block, not 3.
+        self.session.read("01_results_announcement.md")
+        self.session.earlier_block(["02_annual_report.md", "03_notes.md"])
+        summary = (
+            "This session is being continued from a previous conversation that ran out of context.\n\n"
+            "Earlier, Stop hook feedback:\n" + PREFIX + "02_annual_report.md, 03_notes.md\n"
+            "The user still needs to read 02_annual_report.md and 03_notes.md."
+        )
+        self.session.compaction(summary)
+        self.session.compaction(summary)
+        self.assert_blocks(self.run_hook(self.stop_event(stop_hook_active=True)),
+                           ["02_annual_report.md", "03_notes.md"])
+
+    def test_compaction_summary_without_flags_and_flagged_summary_starting_with_prefix_do_not_count(self):
+        self.session.read("01_results_announcement.md")
+        self.session.earlier_block(["02_annual_report.md", "03_notes.md"])
+        # Even without isCompactSummary/isVisibleInTranscriptOnly, prose quoting the message does not count.
+        self.session.compaction("Summary: the hook said " + PREFIX + "02_annual_report.md",
+                                is_compact_summary=False, visible_only=False)
+        # Even if a flagged compact summary starts with the feedback prefix, it does not count.
+        self.session.compaction("Stop hook feedback:\n" + PREFIX + "02_annual_report.md",
+                                is_compact_summary=True, visible_only=False)
+        self.session.compaction([{"type": "text", "text": "Stop hook feedback:\n" + PREFIX + "02_annual_report.md"}],
+                                is_compact_summary=False, visible_only=True)
+        self.assert_blocks(self.run_hook(self.stop_event(stop_hook_active=True)),
+                           ["02_annual_report.md", "03_notes.md"])
+
+    def test_three_real_blocks_with_compactions_still_allow_on_fourth_stop(self):
+        self.session.read("01_results_announcement.md")
+        summary = "This session is being continued.\nQuoted: " + PREFIX + "02_annual_report.md, 03_notes.md"
+        actions = []
+        for i in range(4):
+            proc = self.run_hook(self.stop_event(stop_hook_active=i > 0))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            if proc.stdout.strip():
+                actions.append("block")
+                self.session.earlier_block(["02_annual_report.md", "03_notes.md"])
+                self.session.compaction(summary)
+            else:
+                actions.append("allow")
+        self.assertEqual(actions, ["block", "block", "block", "allow"])
+
 
 class LogTest(HookTestCase):
     def test_no_log_written_when_unset(self):
@@ -426,10 +486,20 @@ class HarnessFilesTest(unittest.TestCase):
     def test_only_the_hook_files(self):
         self.assertEqual(self.harness_files(),
                          [".claude/agents/incentives.md", ".claude/agents/inverter.md",
-                          ".claude/hooks/incentives.py", ".claude/hooks/inversion.py",
-                          ".claude/hooks/read_before_stop.py", ".claude/settings.json"])
+                          ".claude/hooks/answer_gate.py", ".claude/hooks/incentives.py",
+                          ".claude/hooks/inversion.py", ".claude/hooks/read_before_stop.py",
+                          ".claude/settings.json"])
         for name in ("CLAUDE.md", "AGENTS.md"):
             self.assertFalse(os.path.exists(os.path.join(REPO, name)), name)
+
+    def test_read_before_stop_has_no_hook_key_literal(self):
+        # rig/costactivity.py treats a baseline hook script with the string literal "hook"
+        # as a named hook script; read_before_stop.py logs unnamed Stop lines (#164, #187).
+        import ast
+        with open(HOOK, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        literals = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        self.assertNotIn("hook", literals)
 
     def test_command_uses_project_dir_and_system_python(self):
         with open(SETTINGS) as f:

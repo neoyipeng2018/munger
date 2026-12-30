@@ -7,7 +7,8 @@ that session's subagents/ directory.
 
 If any report is unread, the hook blocks the stop and names the unread files.
 It blocks at most MAX_BLOCKS times per session, counted from its own earlier
-block messages in the transcript; after that it allows the stop.
+block messages in the transcript (ignoring compaction summaries); after that it
+allows the stop.
 
 If RIG_ADDITION_LOG is set, every firing appends one JSON line to that file.
 
@@ -21,6 +22,7 @@ import sys
 
 MAX_BLOCKS = 3
 REASON_PREFIX = "Before giving your verdict, read these in full: "
+STOP_FEEDBACK_PREFIX = "Stop hook feedback:"
 
 
 def last_non_empty_line(path):
@@ -88,6 +90,16 @@ def tool_results(path):
                 yield result
 
 
+def is_earlier_block(entry, text):
+    """True only for this hook's own Stop feedback, not compaction summaries (#192)."""
+    if entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
+        return False
+    if REASON_PREFIX not in text:
+        return False
+    stripped = text.lstrip()
+    return stripped.startswith(STOP_FEEDBACK_PREFIX) or stripped.startswith(REASON_PREFIX)
+
+
 def earlier_blocks(transcript_path):
     """Count this hook's earlier block messages fed back into the transcript."""
     count = 0
@@ -103,7 +115,7 @@ def earlier_blocks(transcript_path):
             text = content
         else:
             continue
-        if REASON_PREFIX in text:
+        if is_earlier_block(entry, text):
             count += 1
     return count
 

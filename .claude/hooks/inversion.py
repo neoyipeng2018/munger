@@ -5,7 +5,8 @@
                           and out/postmortem.md; nobody else writes the postmortem
     inversion.py check    SubagentStop (matcher inverter): the postmortem check
     inversion.py gate     PreToolUse on Write|Edit|NotebookEdit: the memo gate on
-                          out/answer.md
+                          out/answer.md (invoked sequentially via answer_gate.py
+                          in .claude/settings.json; also works standalone)
     inversion.py hint     SessionStart: one line of context on the order of work
 
 Every hook is deterministic and uses only the standard library. A hook that
@@ -58,6 +59,7 @@ import unicodedata
 
 CHECK_PREFIX = "Postmortem check:"
 GATE_PREFIX = "Memo gate:"
+GATE_HOOK = "memo_gate"
 RESPONSES_PHRASE = "out/responses.md is not finished"
 INVERTER = "inverter"
 BRIEF_MARK = "[inverter brief]"
@@ -172,9 +174,11 @@ def tool_calls(path):
 
 
 def user_texts(path):
-    """Text of every user message that is not a tool result (hook feedback lands here)."""
+    """Text of every user message that is not a tool result or compaction summary (hook feedback lands here)."""
     for entry in entries(path):
         if entry.get("type") != "user":
+            continue
+        if entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
             continue
         content = (entry.get("message") or {}).get("content")
         if isinstance(content, list):
@@ -827,25 +831,24 @@ def allow_context(text):
                                              "additionalContext": text}}))
 
 
-def run_gate(event):
+def check_gate(event):
     agent = event.get("agent_type")
     if agent == INVERTER:  # `paths` already denies it
-        return
+        return None
     if event.get("tool_name") not in ("Write", "Edit", "NotebookEdit"):
-        return
+        return None
     project_dir = os.environ["CLAUDE_PROJECT_DIR"]
     root = os.path.realpath(project_dir)
     if not same_file(target(event), os.path.join(root, "out", "answer.md")):
-        return
+        return None
     if event.get("agent_id"):
         # agent_id marks a subagent's call; agent_type alone can also be the main
         # agent of a `claude --agent` session, which is gated like any other.
         # No GATE_PREFIX here: the subagent's reply lands in the main transcript,
         # where denials_so_far would count it against the main agent.
         log_or_warn("memo_gate", "PreToolUse", "deny", [], kind="subagent", agent=agent)
-        deny("Only the main agent writes out/answer.md, not a subagent. Give your findings in your reply "
-             "and leave the memo to the main agent.")
-        return
+        return ("deny", "Only the main agent writes out/answer.md, not a subagent. Give your findings in your reply "
+                        "and leave the memo to the main agent.")
     transcript = event["transcript_path"]
     if not os.path.isfile(transcript):
         raise FileNotFoundError("transcript not found: " + transcript)
@@ -857,16 +860,15 @@ def run_gate(event):
     if not launched:
         if total >= MAX_GATE_DENIALS:
             log("memo_gate", "PreToolUse", "allow", [], reason="limit", launched=False, **counts)
-            return
+            return None
         log("memo_gate", "PreToolUse", "deny", [], kind="launch", launched=False, **counts)
-        deny(GATE_PREFIX + " launch the `inverter` subagent first (Agent tool, subagent_type \"inverter\"). "
-             "It writes out/postmortem.md; then answer it in out/responses.md, then write out/answer.md.\n"
-             + RESPONSES_FORMAT)
-        return
+        return ("deny", GATE_PREFIX + " launch the `inverter` subagent first (Agent tool, subagent_type \"inverter\"). "
+                        "It writes out/postmortem.md; then answer it in out/responses.md, then write out/answer.md.\n"
+                        + RESPONSES_FORMAT)
     pm = postmortem_path(project_dir)
     if not os.path.isfile(pm):
         log("memo_gate", "PreToolUse", "allow", [], reason="no_postmortem", launched=True, **counts)
-        return
+        return None
     if inverters:
         corpus = build_corpus(inverters[-1])
         modes, glob = check_postmortem(read_text(pm), corpus, facts)
@@ -880,7 +882,7 @@ def run_gate(event):
     if not binding:
         log("memo_gate", "PreToolUse", "allow", [], reason="nothing_binding", launched=True,
             failure_modes=len(modes), inverter_transcript=transcript_found, **counts)
-        return
+        return None
     responses_path = os.path.join(root, "out", "responses.md")
     sections = {}
     if os.path.isfile(responses_path):
@@ -901,19 +903,28 @@ def run_gate(event):
     if not failing:
         log("memo_gate", "PreToolUse", "allow", ids, reason="responses_ok", launched=True,
             binding=ids, failure_modes=len(modes), inverter_transcript=transcript_found, **counts)
-        allow_context(CARRY)
-        return
+        return ("allow", CARRY)
     if responses >= MAX_RESPONSE_DENIALS or total >= MAX_GATE_DENIALS:
         log("memo_gate", "PreToolUse", "allow", list(failing), reason="limit", launched=True,
             binding=ids, failing=list(failing), failure_modes=len(modes), inverter_transcript=transcript_found,
             **counts)
-        allow_context(CARRY)
-        return
+        return ("allow", CARRY)
     log("memo_gate", "PreToolUse", "deny", list(failing), kind="responses", launched=True, binding=ids,
         failing=list(failing), failure_modes=len(modes), inverter_transcript=transcript_found, **counts)
-    deny(GATE_PREFIX + " " + RESPONSES_PHRASE + ". Answer each serious failure mode of out/postmortem.md "
-         "before you write out/answer.md:\n" + "\n".join(cap_lines(with_dash(lines))) + "\n"
-         + RESPONSES_FORMAT + "\n" + CARRY)
+    return ("deny", GATE_PREFIX + " " + RESPONSES_PHRASE + ". Answer each serious failure mode of out/postmortem.md "
+                    "before you write out/answer.md:\n" + "\n".join(cap_lines(with_dash(lines))) + "\n"
+                    + RESPONSES_FORMAT + "\n" + CARRY)
+
+
+def run_gate(event):
+    decision = check_gate(event)
+    if not decision:
+        return
+    action, text = decision
+    if action == "deny":
+        deny(text)
+    elif action == "allow" and text:
+        allow_context(text)
 
 
 # ---------------------------------------------------------------- order hint

@@ -53,6 +53,7 @@ KEPT_HARNESS_FILES = {
     ".claude/hooks/inversion.py",
     ".claude/agents/incentives.md",           # experiment 006, incentives (#184)
     ".claude/hooks/incentives.py",
+    ".claude/hooks/answer_gate.py",           # unified PreToolUse gate on out/answer.md
 }
 
 

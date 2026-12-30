@@ -206,8 +206,17 @@ class World(unittest.TestCase):
 
     # ----- running hooks
     def command(self, sub):
+        if sub == "paychecks":
+            return "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" paychecks"
+        if sub == "gate":
+            return "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" gate"
         with open(SETTINGS) as f:
             settings = json.load(f)
+        if sub == "answer_gate":
+            found = [h["command"] for g in settings["hooks"]["PreToolUse"]
+                     if g.get("matcher") == "Write|Edit|NotebookEdit" for h in g["hooks"]]
+            self.assertEqual(len(found), 1, sub)
+            return found[0]
         found = []
         for groups in settings["hooks"].values():
             for group in groups:
@@ -666,6 +675,21 @@ class PayMapCheckTest(World):
         result = self.out(self.run_hook("paymap", self.stop_event(agent_id=other, agent_transcript_path=self.sub_path(other))))
         self.blocked_lines(result)
         self.assertEqual(self.log_lines()[-1]["blocks"], 1)
+
+    def test_compaction_summary_is_not_counted_as_a_check_block(self):
+        bad = entry(1, look_for="Look for aggressive accounting.") + entry(2, **EPS)
+        self.start_subagent()
+        self.subagent_reads(*BOTH)
+        self.write("out/paymap.md", bad)
+        self.subagent_block_feedback(1)
+        for _ in range(2):
+            self.append(self.sub_path(), {
+                "type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+                "message": {"role": "user", "content": "Summary quoting " + CHECK + " out/paymap.md is not finished."},
+            })
+        result = self.out(self.run_hook("paymap", self.stop_event(stop_hook_active=True)))
+        self.blocked_lines(result)
+        self.assertEqual(self.log_lines()[-1]["blocks"], 2)
 
 
 # ============================================================ paycheck gate
@@ -1132,11 +1156,25 @@ class PaycheckGateTest(GateWorld):
         self.allowed(self.gate())
 
 
-# ============================================================ the two gates on one write
+# ============================================================ unified answer gate
 
 
 class TwoGatesTest(GateWorld):
-    """inversion.py's memo gate and the paycheck gate both guard out/answer.md."""
+    """answer_gate.py runs inversion.py's memo gate and incentives.py's paycheck gate sequentially in one process."""
+
+    def answer_gate_proc(self, tool="Write", path=None, cmd=None, **extra):
+        path = path or self.export + "/out/answer.md"
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        event = self.pretool(tool, {key: path, "content": "memo"}, **extra)
+        if cmd is None:
+            return self.run_hook("answer_gate", event)
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export,
+               "TMPDIR": self.hook_tmp, "RIG_ADDITION_LOG": self.log_path}
+        return subprocess.run(["/bin/sh", "-c", cmd], input=json.dumps(event), capture_output=True,
+                              text=True, env=env, cwd=self.export, timeout=120)
+
+    def answer_gate(self, tool="Write", path=None, cmd=None, **extra):
+        return self.out(self.answer_gate_proc(tool=tool, path=path, cmd=cmd, **extra))
 
     def good_postmortem(self):
         mode = ("## F%d: %s\nmechanism: %s\ntrigger: something happens.\nsource: 2018_annual_report.md | \"%s\"\n"
@@ -1157,176 +1195,145 @@ class TwoGatesTest(GateWorld):
     RESPONSES = ("## F1\nresponse: tripwire\nmetric: depots opened against the 60% bonus weight\n"
                  "threshold: more than forty depots in a year\ncheck: 2019 annual report, March 2020\n")
 
-    def test_while_the_memo_gate_denies_the_paycheck_gate_waits_and_counts_nothing(self):
-        for _ in range(2):  # nothing launched: the memo gate refuses, so only its reason is shown
-            self.assertIsNone(self.gate())
-            self.assertTrue(self.denied(self.memo_gate()).startswith(MEMO_GATE))
-            line = self.last()
-            self.assertEqual((line["action"], line["reason"], line["denials"]), ("allow", "memo_gate_first", 0))
-        self.assertEqual([l["action"] for l in self.log_lines("paycheck_gate")], ["allow", "allow"])
+    def memo_denied_in_transcript(self, reason):
+        self.tool(self.transcript, "Write", {"file_path": self.export + "/out/answer.md"},
+                  "PreToolUse:Write hook error: [answer_gate.py]: " + reason, is_error=True)
 
-    def test_the_dry_run_leaves_no_trace_in_the_log_or_the_temp_folder(self):
-        self.log_lines()  # (nothing yet)
-        self.denied(self.memo_gate())  # a log exists, so the dry run copies it
-        before = self.log_lines()
-        self.assertIsNone(self.gate())
-        self.assertEqual(self.last()["reason"], "memo_gate_first")  # the dry run did run
-        self.assertEqual(self.log_lines()[:-1], before)             # and added no memo_gate line of its own
-        self.assertEqual(self.log_lines()[-1]["hook"], "paycheck_gate")
-        self.assertEqual(os.listdir(self.hook_tmp), [])             # its copy of the log is gone
-        self.assertEqual(os.listdir(os.path.dirname(self.log_path)), ["addition.log"])
+    def test_while_the_memo_gate_denies_the_paycheck_gate_never_runs_or_logs(self):
+        for n in range(2):  # nothing launched: inversion denies and short-circuits before incentives runs
+            reason = self.denied(self.answer_gate())
+            self.assertTrue(reason.startswith(MEMO_GATE))
+            self.assertEqual(self.log_lines("memo_gate")[-1]["denials"], n)
+            self.memo_denied_in_transcript(reason)
+        self.assertEqual(self.log_lines("paycheck_gate"), [])
+        self.assertEqual(os.listdir(self.hook_tmp), [])  # no temp files or subprocess copies
 
-    def test_the_temp_folder_the_tests_watch_is_the_one_the_hook_uses(self):
-        # without this the test above could not see a leaked copy
-        proc = subprocess.run(["/usr/bin/python3", "-I", "-c", "import tempfile; print(tempfile.gettempdir())"],
-                              capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "TMPDIR": self.hook_tmp})
-        self.assertEqual(os.path.realpath(proc.stdout.strip()), os.path.realpath(self.hook_tmp))
-
-    def test_the_order_is_memo_gate_then_paycheck_gate_then_through(self):
+    def test_the_order_is_memo_gate_then_paycheck_gate_then_combined_allow(self):
         self.inverter_ran()
         self.launched(good_paymap())
         self.main_reads(*BOTH)
-        # 1: responses missing. The memo gate speaks; the paycheck gate waits though paychecks.md is missing too.
-        self.assertIn("out/responses.md is not finished", self.denied(self.memo_gate()))
-        self.assertIsNone(self.gate())
-        self.assertEqual((self.last()["reason"], self.last()["failing"]), ("memo_gate_first", ["P1", "P2"]))
-        # 2: responses done. The memo gate allows; now the paycheck gate speaks.
+        # 1: responses missing. Inversion speaks; incentives does not run.
+        self.assertIn("out/responses.md is not finished", self.denied(self.answer_gate()))
+        self.assertEqual(self.log_lines("paycheck_gate"), [])
+        # 2: responses done. Inversion allows; incentives now speaks.
         self.write("out/responses.md", self.RESPONSES)
-        self.allowed(self.memo_gate())
-        reason = self.denied(self.gate())
+        reason = self.denied(self.answer_gate())
         self.assertTrue(reason.startswith(GATE + " " + THIN))
-        # 3: paychecks done. Both allow.
+        self.assertEqual(self.log_lines("memo_gate")[-1]["reason"], "responses_ok")
+        self.assertEqual(self.log_lines("paycheck_gate")[-1]["kind"], "paychecks")
+        # 3: paychecks done. Both allow and both carry instructions are combined into additionalContext.
         self.write("out/paychecks.md", paychecks(P1_CONFIRMED, P2_NOT_FOUND))
-        self.allowed(self.memo_gate())
-        self.allowed(self.gate())
-        self.assertEqual(self.last()["reason"], "paychecks_ok")
+        out = self.answer_gate()
+        self.allowed(out)
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("inversion section", ctx)
+        self.assertIn("judge management", ctx)
+        self.assertEqual(self.log_lines("paycheck_gate")[-1]["reason"], "paychecks_ok")
+
+    def test_both_allowing_without_context_is_silent(self):
+        self.inverter_done()
+        self.launched(None)
+        self.assertIsNone(self.answer_gate())
+        self.assertEqual(self.log_lines("memo_gate")[-1]["reason"], "no_postmortem")
+        self.assertEqual(self.log_lines("paycheck_gate")[-1]["reason"], "no_paymap")
+
+    def test_non_answer_writes_exit_silently_without_logging(self):
+        for path in ("out/responses.md", "out/paychecks.md", "out/working.md"):
+            self.assertIsNone(self.answer_gate(path=self.export + "/" + path))
+        self.assertEqual(self.log_lines(), [])
 
     def test_paycheck_denials_do_not_use_up_the_memo_gates_limits(self):
         self.inverter_done()
         self.launched(good_paymap())
         self.main_reads(*BOTH)
         for _ in range(3):
-            self.main_denied(self.denied(self.gate()))
-        self.allowed(self.gate())  # this gate's own limit
-        self.inverter_ran()        # a postmortem appears: the memo gate must still have all of its denials
+            self.main_denied(self.denied(self.answer_gate()))
+        self.allowed(self.answer_gate())  # paycheck gate at its limit
+        self.inverter_ran()               # a postmortem appears: inversion still has all 3 response denials
         for n in range(3):
-            self.assertIn("out/responses.md is not finished", self.denied(self.memo_gate()))
+            self.assertIn("out/responses.md is not finished", self.denied(self.answer_gate()))
             self.assertEqual(self.log_lines("memo_gate")[-1]["denials"], n)
 
-    def test_memo_gate_denials_do_not_use_up_the_paycheck_gates_limits(self):
-        for _ in range(5):  # the memo gate spends all five of its denials; they land in the transcript and the log
-            self.assertIsNone(self.gate())  # the two run side by side on one call: both see the count before it
-            reason = self.denied(self.memo_gate())
-            self.tool(self.transcript, "Write", {"file_path": self.export + "/out/answer.md"},
-                      "PreToolUse:Write hook error: [inversion.py gate]: " + reason, is_error=True)
-        self.assertIsNone(self.memo_gate())  # at its limit it lets the write through
-        for n in range(5):
-            self.assertTrue(self.denied(self.gate()).startswith(GATE))
-            self.assertEqual(self.last()["denials"], n)
-        self.assertIsNone(self.gate())
-        self.assertEqual(self.last()["reason"], "limit")
+    def test_memo_gate_denials_hand_off_cleanly_to_paycheck_gate_at_launch_limit(self):
+        seen = []
+        for _ in range(11):
+            out = self.answer_gate()
+            if out and out["hookSpecificOutput"]["permissionDecision"] == "deny":
+                reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+                if reason.startswith(MEMO_GATE):
+                    seen.append("memo")
+                    self.memo_denied_in_transcript(reason)
+                elif reason.startswith(GATE):
+                    seen.append("paycheck")
+                    self.main_denied(reason)
+            else:
+                seen.append("through")
+        self.assertEqual(seen, ["memo"] * 5 + ["paycheck"] * 5 + ["through"])
+        self.assertEqual([l["denials"] for l in self.log_lines("paycheck_gate") if l["action"] == "deny"],
+                         [0, 1, 2, 3, 4])
+        self.assertEqual(self.log_lines("paycheck_gate")[-1]["reason"], "limit")
 
-    def memo_denied_in_transcript(self, reason):
-        self.tool(self.transcript, "Write", {"file_path": self.export + "/out/answer.md"},
-                  "PreToolUse:Write hook error: [inversion.py gate]: " + reason, is_error=True)
-
-    def test_memo_gate_first_at_its_fifth_denial_the_paycheck_gate_still_waits(self):
-        # The real memo gate has already logged its deny for this call when the paycheck gate
-        # looks. At the memo gate's last denial a plain copy of the log would read "at the
-        # limit: allow", and the paycheck gate would refuse the same write.
-        for n in range(5):
-            reason = self.denied(self.memo_gate())
-            self.assertEqual(self.log_lines("memo_gate")[-1]["kind"], "launch")
-            self.assertIsNone(self.gate(), "denial %d: both gates refused one write" % (n + 1))
-            self.assertEqual((self.last()["reason"], self.last()["denials"]), ("memo_gate_first", 0))
-            self.memo_denied_in_transcript(reason)
-        self.assertIsNone(self.memo_gate())  # its limit: the memo gate lets the write through
-        self.assertTrue(self.denied(self.gate()).startswith(GATE))  # and now the paycheck gate speaks
-        self.assertEqual(self.last()["denials"], 0)
-
-    def test_memo_gate_first_at_its_third_responses_denial_the_paycheck_gate_still_waits(self):
-        self.inverter_ran()  # a serious failure mode and no responses file
+    def test_memo_gate_denials_hand_off_cleanly_at_third_responses_denial(self):
+        self.inverter_ran()  # serious failure mode and no responses file
         for n in range(3):
-            reason = self.denied(self.memo_gate())
+            reason = self.denied(self.answer_gate())
+            self.assertTrue(reason.startswith(MEMO_GATE))
             self.assertEqual(self.log_lines("memo_gate")[-1]["kind"], "responses")
-            self.assertIsNone(self.gate(), "denial %d: both gates refused one write" % (n + 1))
-            self.assertEqual(self.last()["reason"], "memo_gate_first")
             self.memo_denied_in_transcript(reason)
-        self.allowed(self.memo_gate())
+        self.assertEqual(self.log_lines("paycheck_gate"), [])
+        # 4th call: inversion hits its responses limit and allows; paycheck gate immediately denies with 0 denials.
+        reason = self.denied(self.answer_gate())
+        self.assertTrue(reason.startswith(GATE))
         self.assertEqual(self.log_lines("memo_gate")[-1]["reason"], "limit")
-        self.assertTrue(self.denied(self.gate()).startswith(GATE))
+        self.assertEqual((self.log_lines("paycheck_gate")[-1]["action"], self.log_lines("paycheck_gate")[-1]["denials"]),
+                         ("deny", 0))
 
-    def test_either_order_of_the_two_gates_gives_the_same_decisions(self):
-        for memo_first in (True, False):
-            with self.subTest(memo_first=memo_first):
-                if os.path.exists(self.log_path):
-                    os.remove(self.log_path)
-                with open(self.transcript, "w") as f:
-                    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "# Task"}}) + "\n")
-                seen = []
-                for _ in range(7):
-                    if memo_first:
-                        memo, mine = self.memo_gate(), self.gate()
-                    else:
-                        mine, memo = self.gate(), self.memo_gate()
-                    memo_denies = memo is not None and memo["hookSpecificOutput"]["permissionDecision"] == "deny"
-                    mine_denies = mine is not None and mine["hookSpecificOutput"]["permissionDecision"] == "deny"
-                    self.assertFalse(memo_denies and mine_denies, "both gates refused one write")
-                    seen.append("memo" if memo_denies else "paycheck" if mine_denies else "through")
-                    if memo_denies:
-                        self.memo_denied_in_transcript(self.denied(memo))
-                    elif mine_denies:
-                        self.main_denied(self.denied(mine))
-                self.assertEqual(seen, ["memo"] * 5 + ["paycheck"] * 2)
+    def test_subagent_is_denied_once_without_spending_either_gates_limits(self):
+        for agent_type in ("general-purpose", "incentives", "inverter"):
+            reason = self.denied(self.answer_gate(agent_type=agent_type, agent_id=AGENT_ID))
+            self.assertIn("Only the main agent writes out/answer.md", reason)
+            self.assertNotIn(MEMO_GATE, reason)
+            self.assertNotIn(GATE, reason)
+        # Main agent still starts at 0 denials on inversion.
+        self.assertTrue(self.denied(self.answer_gate()).startswith(MEMO_GATE))
+        self.assertEqual(self.log_lines("memo_gate")[-1]["denials"], 0)
 
-    def start(self, sub, event):
-        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export, "TMPDIR": self.hook_tmp,
-               "RIG_ADDITION_LOG": self.log_path}
-        event_file = os.path.join(self.tmp, "event.json")
-        with open(event_file, "w") as f:
-            json.dump(event, f)
-        with open(event_file) as stdin:
-            return subprocess.Popen(["/bin/sh", "-c", self.command(sub)], stdin=stdin, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, env=env, cwd=self.export)
-
-    def test_the_two_gates_started_together_never_both_refuse_a_write(self):
-        event = self.pretool("Write", {"file_path": self.export + "/out/answer.md", "content": "memo"})
-        for attempt in range(3):
-            with open(self.transcript, "w") as f:
-                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "# Task"}}) + "\n")
-            if os.path.exists(self.log_path):
-                os.remove(self.log_path)
-            seen = []
-            for _ in range(7):
-                subs = ("gate", "paychecks") if attempt % 2 else ("paychecks", "gate")
-                procs = [self.start(sub, event) for sub in subs]  # both running before either is read
-                outs = {}
-                for sub, proc in zip(subs, procs):
-                    stdout, stderr = proc.communicate(timeout=120)
-                    self.assertEqual(proc.returncode, 0, stderr)
-                    outs[sub] = json.loads(stdout) if stdout.strip() else None
-                denies = {sub: out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
-                          for sub, out in outs.items()}
-                self.assertFalse(denies["gate"] and denies["paychecks"], "both gates refused one write")
-                seen.append("memo" if denies["gate"] else "paycheck" if denies["paychecks"] else "through")
-                if denies["gate"]:
-                    self.memo_denied_in_transcript(self.denied(outs["gate"]))
-                elif denies["paychecks"]:
-                    self.main_denied(self.denied(outs["paychecks"]))
-            self.assertEqual(seen, ["memo"] * 5 + ["paycheck"] * 2, attempt)
-            self.assertEqual(os.listdir(self.hook_tmp), [])
-
-    def test_a_memo_gate_denial_of_an_earlier_call_is_still_counted(self):
-        # the log holds no more denials than the transcript shows: nothing is left out of the copy
-        for _ in range(5):
-            self.assertIsNone(self.gate())
-            self.memo_denied_in_transcript(self.denied(self.memo_gate()))
-        self.assertTrue(self.denied(self.gate()).startswith(GATE))  # the dry run sees all five: the memo gate is done
-
-    def test_without_inversion_py_the_paycheck_gate_stands_alone(self):
+    def test_a_broken_first_gate_fails_open_and_lets_later_gates_run(self):
         os.chmod(os.path.join(self.export, ".claude", "hooks"), 0o755)
-        os.remove(os.path.join(self.export, ".claude", "hooks", "inversion.py"))
-        self.assertTrue(self.denied(self.gate()).startswith(GATE))
+        with open(os.path.join(self.export, ".claude", "hooks", "broken.py"), "w") as f:
+            f.write('GATE_HOOK = "broken_gate"\n'
+                    'def check_gate(event):\n'
+                    '    raise RuntimeError("boom")\n')
+        cmd = "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" broken incentives"
+        # Next gate denies -> exit 0 so the denial takes effect, with broken's error on stderr.
+        proc = self.answer_gate_proc(cmd=cmd)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("RuntimeError: boom", proc.stderr)
+        self.assertTrue(self.denied(self.out(proc)).startswith(GATE))
+        # Next gate allows -> exit 1 (non-blocking error) so broken's failure is visible.
+        self.launched(None)
+        proc = self.answer_gate_proc(cmd=cmd)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("RuntimeError: boom", proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "")
+
+    def test_adding_a_third_gate_needs_no_edit_to_existing_gates(self):
+        os.chmod(os.path.join(self.export, ".claude", "hooks"), 0o755)
+        with open(os.path.join(self.export, ".claude", "hooks", "third.py"), "w") as f:
+            f.write('import os\n'
+                    'GATE_HOOK = "third_gate"\n'
+                    'def check_gate(event):\n'
+                    '    if not os.path.isfile(os.path.join(os.environ["CLAUDE_PROJECT_DIR"], "out", "third.ok")):\n'
+                    '        return ("deny", "Third gate: write out/third.ok first.")\n'
+                    '    return ("allow", "Carry third check.")\n')
+        cmd = "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives third"
+        self.inverter_done()
+        self.launched(None)
+        self.assertEqual(self.denied(self.answer_gate(cmd=cmd)), "Third gate: write out/third.ok first.")
+        self.write("out/third.ok", "ok\n")
+        out = self.answer_gate(cmd=cmd)
+        self.allowed(out)
+        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], "Carry third check.")
 
     def test_neither_gates_messages_carry_the_others_prefix(self):
         self.assertNotIn(GATE, self.denied(self.memo_gate()))
@@ -1336,6 +1343,55 @@ class TwoGatesTest(GateWorld):
         reason = self.denied(self.gate())
         for other in (MEMO_GATE, POSTMORTEM_CHECK, CHECK, "out/responses.md is not finished"):
             self.assertNotIn(other, reason)
+
+    def test_costactivity_shared_hooks_survive_adding_a_third_gate(self):
+        import sys
+        sys.path.insert(0, REPO)
+        from rig import costactivity
+        repo = os.path.join(self.tmp, "gitrepo")
+        os.makedirs(repo)
+        env = dict(os.environ, HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t.invalid",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t.invalid")
+
+        def git(*args):
+            return subprocess.run(["git"] + list(args), cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+        git("init", "-q")
+        shutil.copytree(HARNESS, os.path.join(repo, ".claude"))
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        base = git("rev-parse", "HEAD")
+
+        # Simulate a future experiment adding a third gate to answer_gate.py in settings.json.
+        with open(os.path.join(repo, ".claude", "hooks", "verdict_lint.py"), "w") as f:
+            f.write('import json, os\n'
+                    'GATE_HOOK = "verdict_gate"\n'
+                    'def check_gate(event):\n'
+                    '    path = os.environ.get("RIG_ADDITION_LOG")\n'
+                    '    if path:\n'
+                    '        open(path, "a").write(json.dumps({"event": "PreToolUse", "hook": GATE_HOOK, "action": "allow"}) + "\\n")\n'
+                    '    return None\n')
+        settings_path = os.path.join(repo, ".claude", "settings.json")
+        with open(settings_path) as f:
+            data = json.load(f)
+        for g in data["hooks"]["PreToolUse"]:
+            if g.get("matcher") == "Write|Edit|NotebookEdit":
+                g["hooks"][0]["command"] += " verdict_lint"
+        with open(settings_path, "w") as f:
+            json.dump(data, f, indent=2)
+        git("add", "-A")
+        git("commit", "-q", "-m", "treat")
+        treat = git("rev-parse", "HEAD")
+
+        shared = costactivity.shared_hooks(repo, base, treat, env)
+        expected_shared = {
+            "inverter_prompt", "inverter_paths", "postmortem_check", "memo_gate", "order_hint",
+            "incentives_prompt", "incentives_paths", "paymap_check", "paycheck_gate", "incentives_hint",
+        }
+        self.assertTrue(expected_shared <= shared["names"], (expected_shared - shared["names"], shared["not_shared"]))
+        self.assertNotIn("verdict_gate", shared["names"])
+        self.assertEqual(shared["events"], {"PreToolUse", "SessionStart", "SubagentStop"})
 
 
 # ============================================================ hint, settings, agent file
@@ -1387,30 +1443,37 @@ class SettingsTest(unittest.TestCase):
                     "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" "), hook["command"])
                 found[hook["command"].split()[-1]] = (event, group.get("matcher"))
         self.assertEqual(found, {"brief": ("PreToolUse", "Agent|Task"), "limits": ("PreToolUse", "*"),
-                                 "paychecks": ("PreToolUse", "Write|Edit|NotebookEdit"),
                                  "paymap": ("SubagentStop", "incentives"), "order": ("SessionStart", None)})
 
-    def test_experiment_004s_entries_come_first_and_are_unchanged(self):
+    def test_unified_settings_entries_and_order(self):
         hooks = self.settings["hooks"]
 
         def entries(event):
             return [(g.get("matcher"), [(h["type"], h["command"], h["timeout"]) for h in g["hooks"]]) for g in hooks[event]]
 
-        def inversion(sub, timeout):
-            return [("command", "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" " + sub, timeout)]
+        def cmd(script, args, timeout):
+            suffix = (" " + args) if args else ""
+            return [("command", "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/%s\"%s" % (script, suffix), timeout)]
 
-        self.assertEqual(entries("SessionStart")[:1], [(None, inversion("hint", 30))])
-        self.assertEqual(entries("PreToolUse")[:3], [("Agent|Task", inversion("prompt", 30)), ("*", inversion("paths", 30)),
-                                                     ("Write|Edit|NotebookEdit", inversion("gate", 60))])
-        self.assertEqual(entries("SubagentStop")[:1], [("inverter", inversion("check", 60))])
-        self.assertEqual(entries("Stop"), [(None, [("command", "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/"
-                                                    "read_before_stop.py\"", 60)])])
+        self.assertEqual(entries("SessionStart"), [
+            (None, cmd("inversion.py", "hint", 30)),
+            (None, cmd("incentives.py", "order", 30)),
+        ])
+        self.assertEqual(entries("PreToolUse"), [
+            ("Agent|Task", cmd("inversion.py", "prompt", 30)),
+            ("*", cmd("inversion.py", "paths", 30)),
+            ("Agent|Task", cmd("incentives.py", "brief", 30)),
+            ("*", cmd("incentives.py", "limits", 30)),
+            ("Write|Edit|NotebookEdit", cmd("answer_gate.py", "inversion incentives", 120)),
+        ])
+        self.assertEqual(entries("SubagentStop"), [
+            ("inverter", cmd("inversion.py", "check", 60)),
+            ("incentives", cmd("incentives.py", "paymap", 60)),
+        ])
+        self.assertEqual(entries("Stop"), [
+            (None, cmd("read_before_stop.py", "", 60)),
+        ])
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "SubagentStop"])
-        # and this experiment's follow them, one group each
-        self.assertEqual([g["hooks"][0]["command"].split()[-1] for g in hooks["PreToolUse"]],
-                         ["prompt", "paths", "gate", "brief", "limits", "paychecks"])
-        self.assertEqual([g["matcher"] for g in hooks["SubagentStop"]], ["inverter", "incentives"])
-        self.assertEqual([g["hooks"][0]["command"].split()[-1] for g in hooks["SessionStart"]], ["hint", "order"])
         self.assertEqual(self.settings["sandbox"], {"filesystem": {"denyWrite": [
             "./out/postmortem.md", "./out/answer.md", "./out/paymap.md"]}})
 
@@ -1440,6 +1503,10 @@ class InterpreterIsolationTest(World):
         proc = self.run_hook("brief", self.pretool("Agent", {"subagent_type": "incentives", "prompt": "p"}))
         self.assertNotIn("PLANTED RAN", proc.stderr)
         self.assertIn("updatedInput", proc.stdout)
+        # And answer_gate.py loads gate modules without putting .claude/hooks on sys.path.
+        proc = self.run_hook("answer_gate", self.pretool("Write", {"file_path": self.export + "/out/answer.md"}))
+        self.assertNotIn("PLANTED RAN", proc.stderr)
+        self.assertIn(MEMO_GATE, proc.stdout)
 
 
 if __name__ == "__main__":

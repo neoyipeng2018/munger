@@ -182,6 +182,8 @@ class World(unittest.TestCase):
 
     # ----- running hooks
     def command(self, sub):
+        if sub == "gate":
+            return "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/inversion.py\" gate"
         with open(SETTINGS) as f:
             settings = json.load(f)
         found = []
@@ -646,6 +648,20 @@ class PostmortemCheckTest(World):
             self.assertEqual(result["decision"], "block", n)
         self.assertEqual([l["blocks"] for l in self.log_lines()], [1, 2, 3])
 
+    def test_compaction_summary_is_not_counted_as_a_check_block(self):
+        self.start_inverter()
+        self.inverter_reads("2018_annual_report.md")
+        self.write("out/postmortem.md", mode(1, trigger=""))
+        self.inverter_block_feedback(1)
+        for _ in range(2):
+            self.append(self.sub_path(), {
+                "type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+                "message": {"role": "user", "content": "Summary quoting " + CHECK + " out/postmortem.md is not finished."},
+            })
+        result = self.out(self.run_hook("check", self.stop_event(stop_hook_active=True)))
+        self.assertEqual(result["decision"], "block")
+        self.assertEqual(self.log_lines()[-1]["blocks"], 2)
+
     def test_fourth_stop_is_allowed_and_logs_what_does_not_bind(self):
         self.start_inverter()
         self.inverter_reads("2018_annual_report.md", "2019_notes.md")
@@ -1038,8 +1054,8 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("read_before_stop.py", stop[0]["hooks"][0]["command"])
         self.assertEqual(self.settings["hooks"]["SubagentStop"][0]["matcher"], "inverter")
         self.assertEqual(self.settings["hooks"]["PreToolUse"][0]["matcher"], "Agent|Task")
-        [gate] = [g for g in self.settings["hooks"]["PreToolUse"] if g["hooks"][0]["command"].endswith(" gate")]
-        self.assertEqual(gate["matcher"], "Write|Edit|NotebookEdit")
+        [gate] = [g for g in self.settings["hooks"]["PreToolUse"] if g.get("matcher") == "Write|Edit|NotebookEdit"]
+        self.assertIn("answer_gate.py\" inversion incentives", gate["hooks"][0]["command"])
 
     def test_sandbox_denies_bash_writes_to_the_memo_and_the_postmortem(self):
         # experiment 006 adds the pay map after these two
