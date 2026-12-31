@@ -114,6 +114,7 @@ maintenance_capex_basis: stated | 2018_annual_report_notes.md | 2018
 core | operating_profit | 42.3 | 2018_annual_report_accounts.md | 2018
 core | depreciation_and_amortization | 8.1 | 2018_annual_report_accounts.md | 2018
 core | purchase_of_ppe | 15.1 | 2018_annual_report_accounts.md | 2018
+core | purchase_of_intangibles | 0 | 2018_annual_report_accounts.md | 2018
 core | maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018
 core | net_cash_from_operating_activities | 38.4 | 2018_annual_report_accounts.md | 2018
 core | profit_for_the_year | 31.2 | 2018_annual_report_accounts.md | 2018
@@ -280,6 +281,70 @@ class GateWorld(unittest.TestCase):
 
 
 class ValuationGateTests(GateWorld):
+    def rewrite_accounts(self, old, new):
+        path = os.path.join(self.export, "documents", "2018_annual_report_accounts.md")
+        body = ACCOUNTS_2018.replace(old, new)
+        self.assertNotEqual(body, ACCOUNTS_2018)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        saved = dict(DOCS)
+        self.addCleanup(DOCS.update, saved)
+        DOCS["2018_annual_report_accounts.md"] = body
+        self.write_transcript_reads(list(DOCS))
+
+    def decide(self, working=VALID_WORKING):
+        self.write_working(working)
+        self.run_compute()
+        out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        return out["permissionDecision"], out.get("permissionDecisionReason", "")
+
+    def test_zero_for_an_item_the_accounts_have_no_line_for_is_allowed(self):
+        # The 007 pilot: no minority line is printed, and only `n/a` got through (EV became n/a).
+        self.rewrite_accounts("| Non-controlling interest | 0.0 | 0.0 |\n", "| Total equity | 73.0 | 60.0 |\n")
+        self.assertEqual(self.decide(), ("allow", ""))
+        with open(os.path.join(self.export, "out", "valuation.md"), encoding="utf-8") as fh:
+            self.assertNotIn("enterprise_value_m: n/a", fh.read())
+
+    def test_zero_is_denied_when_a_table_gives_a_figure_or_the_statements_were_not_read(self):
+        self.rewrite_accounts("| Non-controlling interest | 0.0 | 0.0 |\n",
+                              "| Non-controlling interest | 7.5 | 6.0 |\n| Total equity | 73.0 | 60.0 |\n")
+        decision, reason = self.decide()
+        self.assertEqual(decision, "deny")
+        self.assertIn("gives 7.5 for 'Non-controlling interest'", reason)
+        self.rewrite_accounts("| Non-controlling interest | 0.0 | 0.0 |\n", "")
+        decision, reason = self.decide()
+        self.assertEqual(decision, "deny")
+        self.assertIn("read that year's statements", reason)
+
+    def test_assumed_zero_is_denied_with_the_way_to_record_it(self):
+        decision, reason = self.decide(VALID_WORKING.replace(
+            "preferred_and_minority | 0.0 | 2018_annual_report_accounts.md", "preferred_and_minority | 0.0 | assumed"))
+        self.assertEqual(decision, "deny")
+        self.assertIn("record 0 and cite the accounts", reason)
+
+    def test_depreciation_from_a_before_exceptional_items_table_is_allowed_but_profit_is_not(self):
+        table = ("\nOperating costs (before exceptional items) comprise:\n\n| £m | 2018 | 2017 |\n|---|---|---|\n"
+                 "| Depreciation and amortisation | 9.4 | 8.8 |\n| Operating profit | 44.4 | 40.0 |\n\n## Note 4.")
+        self.rewrite_accounts("\n## Note 4.", table)
+        self.assertEqual(self.decide(VALID_WORKING.replace("amortization | 8.1", "amortization | 9.4")), ("allow", ""))
+        decision, reason = self.decide(VALID_WORKING.replace("operating_profit | 42.3", "operating_profit | 44.4"))
+        self.assertEqual(decision, "deny")
+        self.assertIn("before exceptional", reason)
+
+    def test_intangible_capex_row_is_required(self):
+        self.write_working("\n".join(l for l in VALID_WORKING.splitlines() if "purchase_of_intangibles" not in l) + "\n")
+        out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertIn("purchase_of_intangibles", out["permissionDecisionReason"])
+
+    def test_the_command_the_hint_gives_runs_without_the_project_dir_variable(self):
+        hint = self.parse_out(self.run_valuation_hook("guide", {"hook_event_name": "SessionStart"}))["additionalContext"]
+        command = next(l.strip() for l in hint.splitlines() if l.strip().startswith("python3 "))
+        self.write_working()
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        proc = subprocess.run(["/bin/sh", "-c", command], cwd=self.export, env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.export, "out", "valuation.md")))
+
     def test_valid_ledger_and_fresh_valuation_allows_with_carry_context(self):
         self.write_working()
         self.run_compute()
@@ -732,7 +797,7 @@ class AdversarialGateTests(GateWorld):
         out_dash = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
         self.assertEqual(out_dash["permissionDecision"], "deny")
         self.assertIn("pension_deficit", out_dash["permissionDecisionReason"])
-        self.assertIn("not for period 2018", out_dash["permissionDecisionReason"])
+        self.assertIn("pension_deficit (2018)", out_dash["permissionDecisionReason"])
 
         # Try 2017's 39.0 from the real grep line as 2018 EBIT -> denied with period error.
         if os.path.exists(self.log_path):

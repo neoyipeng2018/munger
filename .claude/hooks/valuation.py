@@ -44,6 +44,17 @@ ASSUMABLE_INPUTS = frozenset({
     "working_capital_maintenance",
 })
 
+# Items a company may simply not have. A `0` for one of these needs no printed
+# zero: citing the year's accounts is enough when the statement named here was
+# read there and no table read in that file gives a non-zero figure for the item.
+ABSENT_AS_ZERO = {
+    "preferred_and_minority": r"total equity|net assets|total assets",
+    "total_debt_and_leases": r"total equity|net assets|total assets",
+    "pension_deficit": r"total equity|net assets|total assets",
+    "goodwill_and_acquired_intangibles": r"total equity|net assets|total assets",
+    "purchase_of_intangibles": r"operating activities",
+}
+
 # (line-item regex, flow|stock) for provenance matching.
 INPUT_PATTERNS = {
     "operating_profit": (r"operating profit|operating income|\bebit\b|profit from operations", "flow"),
@@ -151,6 +162,10 @@ DISQUALIFY = re.compile(
     re.I,
 )
 
+# Depreciation is the same figure before and after exceptional items, so a table
+# introduced as "before exceptional items" still gives the reported charge.
+EXCEPTIONAL = re.compile(r"(?:before|pre[- ]|excluding) ?exceptional", re.I)
+
 YEAR_END = re.compile(r"31 December|year[- ]end|balance sheet date|as at", re.I)
 LINE_PREFIX = re.compile(r"^[ \t]*\d+(?:\t|→)", re.M)
 GREP_LINE_PREFIX = re.compile(r"^\s*\d+(?:\t|→|:)|^[^\s:|]+\.md:\d+[:-]")
@@ -162,7 +177,7 @@ SUMMARY_SHA_RE = re.compile(r"(?m)^ledger_sha256:\s*([0-9a-f]{64})\s*$")
 HINT_TEXT = (
     "Valuation workflow (deterministic calculator): Before writing out/answer.md, record the "
     "financial inputs with exact document provenance in out/working.md and run:\n"
-    "  python3 \"$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py\" compute\n"
+    "  python3 .claude/tools/valuation.py compute\n"
     "which computes Greenblatt, Spitznagel, and Buffett metrics and writes out/valuation.md.\n"
     "Format of out/working.md:\n"
     "  year_y: <YYYY>\n"
@@ -173,12 +188,15 @@ HINT_TEXT = (
     "  core | operating_profit | ... | <file in documents/> | <YYYY>\n"
     "  core | depreciation_and_amortization | ... | ... | <YYYY>\n"
     "  core | purchase_of_ppe | ... | ... | <YYYY>\n"
+    "  core | purchase_of_intangibles | ... | ... | <YYYY>\n"
     "  core | maintenance_capex | ... | ... | <YYYY>\n"
     "  core | net_cash_from_operating_activities | ... | ... | <YYYY>\n"
     "  core | profit_for_the_year | ... | ... | <YYYY>\n"
     "  core | tax_charge | ... | ... | <YYYY>\n"
     "  core | profit_before_tax | ... | ... | <YYYY>\n"
-    "  balance | current_assets_ex_cash | ... | ... | <YYYY>\n"
+    "  core | other_non_cash_charges | <goodwill impairment, only if charged> | ... | <YYYY>\n"
+    "  balance | current_assets_ex_cash | <inventories> | ... | <YYYY>\n"
+    "  balance | current_assets_ex_cash | <receivables> | ... | <YYYY>\n"
     "  balance | current_liabilities_ex_debt | ... | ... | <YYYY>\n"
     "  balance | net_fixed_assets | ... | ... | <YYYY>\n"
     "  balance | goodwill_and_acquired_intangibles | ... | ... | <YYYY>\n"
@@ -188,18 +206,28 @@ HINT_TEXT = (
     "  balance | preferred_and_minority | ... | ... | <YYYY>\n"
     "  balance | pension_deficit | ... | ... | <YYYY>\n"
     "  history | operating_profit | ... | ... | <prior YYYY>\n"
+    "Give one `history | operating_profit` row for each prior year of the averaging window. For incremental "
+    "ROIC, also give `history` rows for the earlier year's tax_charge, profit_before_tax, "
+    "current_assets_ex_cash, current_liabilities_ex_debt, net_fixed_assets and "
+    "goodwill_and_acquired_intangibles.\n"
+    "Rows with the same input and year are added together: for a sum, give one row per printed line. "
+    "For an item the company does not have (no minority interests, no borrowings, no pension scheme), "
+    "record `0` and cite the accounts whose statements show no such line.\n"
     "Record every reported number as printed in a document you read under documents/ (do not use "
-    "adjusted, underlying, peer, segment, or interim figures). If the dossier omits an input, "
+    "adjusted, underlying, peer, segment, or interim figures). If the company has the item but the dossier omits its figure, "
     "record `n/a` explicitly (`... | n/a | n/a | n/a`) so the calculator propagates `n/a` rather "
     "than inventing a number. Carry the verified figures from out/valuation.md into your "
-    "`yaml key_figures` block and valuation section of out/answer.md."
+    "`yaml key_figures` block and valuation section of out/answer.md. Where TASK.md defines a figure "
+    "differently from the calculator, TASK.md's definition decides."
 )
 
 CARRY_CONTEXT = (
     "out/working.md and out/valuation.md are verified. Copy the verified numbers from "
     "out/valuation.md into the `yaml key_figures` block and valuation section of out/answer.md, "
-    "keeping `n/a` for any figure the calculator left as `n/a`, and address every automated flag "
-    "reported in out/valuation.md."
+    "and address every automated flag reported in out/valuation.md. The check covers the inputs, not the "
+    "definitions: where TASK.md defines a figure differently, TASK.md's definition decides. A figure is "
+    "`n/a` only if the documents do not give what its definition needs; if the calculator says `n/a` "
+    "because of a row you left as `n/a`, fix the row and run it again."
 )
 
 
@@ -613,6 +641,20 @@ class PassageIndex:
                 pos = matches[ord_or_col].start()
             yield didx, pos, _context(disk_lines, didx, pos)
 
+    def table_figures(self, doc):
+        """Yield ``(value, context)`` for every non-zero number in a table read from ``doc``."""
+        for (name, _bucket), found in self.by_doc_int.items():
+            if name != doc:
+                continue
+            for v, lines, idx, pos, via_read, ord_or_col, is_dash in found:
+                if v == 0.0 or not lines[idx].lstrip().startswith("|"):
+                    continue
+                if via_read:
+                    yield v, _context(lines, idx, pos)
+                else:
+                    for _didx, _dpos, ctx in self._disk_contexts(doc, lines[idx].strip(), ord_or_col, is_dash):
+                        yield v, ctx
+
     def occurrences(self, doc, value, dec):
         a = abs(value)
         if not math.isfinite(a):
@@ -708,6 +750,8 @@ def context_ok(ctx, doc, inp, period, segments=()):
         return False, "passage with this number is not the %s line" % plain
 
     stripped_text = re.sub(pattern, " ", text, flags=re.I)
+    if inp == "depreciation_and_amortization":
+        stripped_text = EXCEPTIONAL.sub(" ", stripped_text)
     bad = [m.group(0) for m in DISQUALIFY.finditer(stripped_text)]
     if doc and "interim" in doc.lower():
         bad.append("interim report")
@@ -747,13 +791,24 @@ def _resolve_doc_source(raw_source):
     return src
 
 
+def check_absent_zero(inp, doc, period, passages, index, segs):
+    """Whether ``0`` may stand for an item the company does not have. Return ``""`` or the reason not."""
+    anchor = ABSENT_AS_ZERO[inp]
+    if not any(d == doc and re.search(anchor, text, re.I) for d, text, _via_read in passages):
+        return "to record 0 for an item the company does not have, read that year's statements in documents/%s first" % doc
+    for value, ctx in index.table_figures(doc):
+        if context_ok(ctx, doc, inp, period, segs)[0]:
+            return "recorded as 0, but documents/%s gives %s for '%s'" % (doc, ("%.4f" % value).rstrip("0").rstrip("."), ctx["label"])
+    return ""
+
+
 def validate_all(project_dir, transcript_path, tool):
     """Run all three valuation gate checks. Return ``(kind, failure_lines)``."""
     working_text = read_export_file(project_dir, "out", "working.md")
     if working_text is None:
         return "missing_working", [
             "out/working.md does not exist. Record the financial inputs with exact provenance in "
-            "out/working.md and run `python3 \"$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py\" compute`."
+            "out/working.md and run `python3 .claude/tools/valuation.py compute`."
         ]
 
     headers, rows, problems = tool.parse_working(working_text)
@@ -769,7 +824,7 @@ def validate_all(project_dir, transcript_path, tool):
     if missing_base:
         return "missing_inputs", [
             "out/working.md is missing required base rows for year %d (record the printed value or "
-            "explicit `n/a` if omitted): %s" % (year_y, ", ".join(missing_base))
+            "`0` if the company has no such item, or `n/a` if the dossier omits its figure): %s" % (year_y, ", ".join(missing_base))
         ]
 
     # Provenance / grounding checks against main-session document reads
@@ -819,7 +874,16 @@ def validate_all(project_dir, transcript_path, tool):
             continue
         inp = r["input"]
         if r["assumed"]:
-            if inp not in ASSUMABLE_INPUTS:
+            if inp in ABSENT_AS_ZERO and r["value"] == 0.0:
+                msg = (
+                    "%s | %s: for an item the company does not have, record 0 and cite the accounts whose "
+                    "statements show no such line (`0 | <accounts file> | <YYYY>`), not '%s'"
+                    % (r["group"], inp, r["source"])
+                )
+                if msg not in seen_err:
+                    seen_err.add(msg)
+                    grounding_errors.append(msg)
+            elif inp not in ASSUMABLE_INPUTS:
                 msg = (
                     "%s | %s: reported accounting line cannot use source '%s' — cite a file in "
                     "documents/ or record `n/a` if omitted" % (r["group"], inp, r["source"])
@@ -843,10 +907,21 @@ def validate_all(project_dir, transcript_path, tool):
             continue
 
         occ = list(index.occurrences(doc, r["value"], r["dec"]))
+        if inp in ABSENT_AS_ZERO and r["value"] == 0.0 and not any(
+            context_ok(ctx, doc, inp, r["period"], segs)[0] for ctx in occ
+        ):
+            why = check_absent_zero(inp, doc, r["period"], passages, index, segs)
+            if why:
+                msg = "%s | %s (%s): %s" % (r["group"], inp, r["period"], why)
+                if msg not in seen_err:
+                    seen_err.add(msg)
+                    grounding_errors.append(msg)
+            continue
+
         if not occ:
             msg = (
                 "%s | %s (%s) = %s: not found at stated precision in your Read/Bash results of documents/%s "
-                "(if it is a sum of separate lines, list each line separately)"
+                "(for a sum of printed lines, give one row per line under the same input name; the calculator adds them)"
                 % (r["group"], inp, r["period"], r["value"], doc)
             )
             if msg not in seen_err:
@@ -886,21 +961,21 @@ def validate_all(project_dir, transcript_path, tool):
     if valuation_text is None:
         return "missing_valuation", [
             "out/valuation.md does not exist. Run "
-            "`python3 \"$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py\" compute` before writing out/answer.md."
+            "`python3 .claude/tools/valuation.py compute` before writing out/answer.md."
         ]
 
     m_sha = SUMMARY_SHA_RE.search(valuation_text)
     if not m_sha or m_sha.group(1) != result["ledger_sha256"]:
         return "stale_valuation", [
             "out/valuation.md does not match the current out/working.md digest (stale after edits). "
-            "Re-run `python3 \"$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py\" compute`."
+            "Re-run `python3 .claude/tools/valuation.py compute`."
         ]
 
     if valuation_text.replace("\r\n", "\n") != expected_report.replace("\r\n", "\n"):
         return "tampered_valuation", [
             "out/valuation.md does not match the deterministic output of valuation.py for the current "
             "out/working.md. Do not edit out/valuation.md by hand; re-run "
-            "`python3 \"$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py\" compute`."
+            "`python3 .claude/tools/valuation.py compute`."
         ]
 
     return None, []
@@ -915,7 +990,7 @@ def format_denial(failures):
     return (
         GATE_PREFIX + " cannot write out/answer.md yet:\n" + body + "\n"
         "Fix out/working.md against the documents you read (or mark omitted items `n/a`), "
-        "run `python3 \"$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py\" compute`, then write out/answer.md."
+        "run `python3 .claude/tools/valuation.py compute`, then write out/answer.md."
     )
 
 

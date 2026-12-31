@@ -1,7 +1,7 @@
 """Deterministic Greenblatt, Spitznagel, and Buffett valuation calculator (Experiment 007).
 
 Usage:
-    python3 "$CLAUDE_PROJECT_DIR/.claude/tools/valuation.py" compute
+    python3 .claude/tools/valuation.py compute    (from the project root)
 
 Reads:
     - ``out/working.md``: pipe-delimited financial inputs with exact document provenance
@@ -91,7 +91,8 @@ HISTORY_INPUTS = (
     "depreciation_and_amortization",
 )
 ALL_INPUTS = frozenset(CORE_INPUTS + OPTIONAL_CORE_INPUTS + BALANCE_INPUTS + HISTORY_INPUTS)
-REQUIRED_BASE_INPUTS = CORE_INPUTS + BALANCE_INPUTS
+# purchase_of_intangibles is required so that free cash flow never silently leaves it out.
+REQUIRED_BASE_INPUTS = CORE_INPUTS + ("purchase_of_intangibles",) + BALANCE_INPUTS
 
 # Thresholds for deterministic analytical flags.
 GOODWILL_SHARE_FLAG_PCT = 15.0
@@ -636,6 +637,9 @@ def compute_valuation(working_text, task_text):
     if ppe is not None and intangibles_capex is not None:
         total_capex_m = ppe + intangibles_capex
 
+    if (("purchase_of_intangibles", year_y) not in totals) and ocf is not None and ppe is not None:
+        flags.append("INTANGIBLE_CAPEX_MISSING: no purchase_of_intangibles row; fcf_m deducts only purchase_of_ppe")
+
     fcf_m = None
     if ocf is not None and total_capex_m is not None:
         fcf_m = ocf - total_capex_m
@@ -650,7 +654,7 @@ def compute_valuation(working_text, task_text):
             )
 
     cash_conversion_fcf_ni_pct = None
-    if fcf_m is not None and net_income is not None and net_income > 0.0:
+    if fcf_m is not None and net_income:
         cash_conversion_fcf_ni_pct = (fcf_m / net_income) * 100.0
 
     # Multi-year history: normalised EBIT (C4), EBIT/revenue CAGR, historical avg ROIC, incremental ROIC (B5)
@@ -859,8 +863,8 @@ def compute_valuation(working_text, task_text):
         "owner_earnings_m": owner_earnings_m,
         "total_capex_m": total_capex_m,
         "fcf_m": fcf_m,
-        "cash_conversion_pct": cash_conversion_ocf_ebit_pct,
-        "cash_conversion_fcf_ni_pct": cash_conversion_fcf_ni_pct,
+        "ocf_to_ebit_pct": cash_conversion_ocf_ebit_pct,
+        "cash_conversion_pct": cash_conversion_fcf_ni_pct,
         "ebit_cagr_pct": ebit_cagr_pct,
         "revenue_cagr_pct": revenue_cagr_pct,
         "hist_avg_roic_pct": hist_avg_roic_pct,
@@ -950,7 +954,7 @@ def render_report(result):
         "owner_earnings_m",
         "fcf_m",
         "cash_conversion_pct",
-        "cash_conversion_fcf_ni_pct",
+        "ocf_to_ebit_pct",
         "ebit_cagr_pct",
         "revenue_cagr_pct",
         "hist_avg_roic_pct",
@@ -1054,8 +1058,8 @@ def render_report(result):
         "| Owner earnings (%s) | %s |" % (unit, _fmt_table(m["owner_earnings_m"])),
         "| Total capex (%s) | %s |" % (unit, _fmt_table(m["total_capex_m"])),
         "| Free cash flow (OCF - total capex, %s) | %s |" % (unit, _fmt_table(m["fcf_m"])),
-        "| Cash conversion (OCF / EBIT) | %s |" % _fmt_table(m["cash_conversion_pct"], "%"),
-        "| Cash conversion (FCF / Net income) | %s |" % _fmt_table(m["cash_conversion_fcf_ni_pct"], "%"),
+        "| Operating cash flow / EBIT | %s |" % _fmt_table(m["ocf_to_ebit_pct"], "%"),
+        "| Cash conversion (FCF / profit for the year) | %s |" % _fmt_table(m["cash_conversion_pct"], "%"),
         "| Normalised EBIT median (%d yrs, %s) | %s |" % (
             result["ebit_window_years"], unit, _fmt_table(m["normalised_ebit_m"])
         ),

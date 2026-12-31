@@ -94,8 +94,8 @@ class FormulaTests(unittest.TestCase):
         self.assertAlmostEqual(m["owner_earnings_m"], 27.3, places=4)
         # FCF = 38.4 - 15.1 = 23.3
         self.assertAlmostEqual(m["fcf_m"], 23.3, places=4)
-        self.assertAlmostEqual(m["cash_conversion_pct"], 38.4 / 42.3 * 100.0, places=4)
-        self.assertAlmostEqual(m["cash_conversion_fcf_ni_pct"], 23.3 / 31.2 * 100.0, places=4)
+        self.assertAlmostEqual(m["ocf_to_ebit_pct"], 38.4 / 42.3 * 100.0, places=4)
+        self.assertAlmostEqual(m["cash_conversion_pct"], 23.3 / 31.2 * 100.0, places=4)
         # Normalised EBIT over [34.0, 36.5, 39.0, 42.3]: median = 37.75
         self.assertAlmostEqual(m["normalised_ebit_m"], 37.75, places=4)
         # Incremental ROIC over 2015-2018: delta IC = 187 - 150 = 37; delta NOPAT = (42.3 - 34.0)*(1 - 9.5/40.7)
