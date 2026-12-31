@@ -590,6 +590,21 @@ class Traps(WorldTest):
         self.with_traps(trap(figures=["roic_pct"], bait=8.51))
         self.assert_ok()
 
+    def test_pp_and_x_figures_get_their_tolerance_floors(self):
+        self.with_traps(trap(figures=["goodwill_drag_pp"], bait=12.5),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_violation("within tolerance", "goodwill_drag_pp")
+        self.with_traps(trap(figures=["goodwill_drag_pp"], bait=12.51),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_ok()
+        # 2% of 1.3 is 0.026, so the 0.1 floor governs _x multiples.
+        self.with_traps(trap(figures=["faustmann_ratio_x"], bait=1.4),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_violation("within tolerance", "faustmann_ratio_x")
+        self.with_traps(trap(figures=["faustmann_ratio_x"], bait=1.41),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_ok()
+
     def test_omitted_trap_needs_na_truth(self):
         self.with_traps(trap(kind="omitted", figures=["fcf_m"]))
         self.assert_violation("omitted trap", "fcf_m")

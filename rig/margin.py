@@ -485,9 +485,12 @@ def render_risk(result):
               "|---|---|---|---|---|---|" + "---|" * len(pay)]
     for a in ARMS:
         x = risk["arms"][a]
+        # Retrieved and tripwired as counts, matching the per-case rows above (#189, #194):
+        # an arm with named/retrieved/tripwired all 0.0% plus zero postmortem/pay cells
+        # would otherwise emit nine consecutive zero words and trip the public leak check.
         lines.append("| %s | %d | %s | %s | %s | %d |" % (
             a.capitalize(), x["runs"], rate(x["named"], x["runs"]),
-            rate(x["retrieved"], x["runs"]), rate(x["tripwired"], x["runs"]),
+            of(x["retrieved"], x["runs"]), of(x["tripwired"], x["runs"]),
             x["postmortem_names_party"]) + "".join(" %d |" % x[f] for f in pay))
     lines += ["", "Verdict spread (runs per verdict) and lines per hook name in the addition "
               "logs:", ""]

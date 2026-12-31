@@ -387,7 +387,17 @@ class Named(MarginWorld):
         self.assertEqual(risk["arms"]["treatment"]["hook_lines"],
                          [{"hook": "paycheck_gate", "lines": 1},
                           {"hook": "paymap_check", "lines": 2}])
-        self.assertIn("| Treatment | 6 | 83.3% | 0.0% | 16.7% | 1 | 2 | 1 |", text)
+        self.assertIn("| Treatment | 6 | 83.3% | 0 of 6 | 1 of 6 | 1 | 2 | 1 |", text)
+        # Per-arm retrieved and tripwired are counts (#194): an all-zero baseline row with
+        # pay columns would otherwise emit nine consecutive zero words and trip the leak check.
+        self.assertIn("| Baseline | 6 | 0.0% | 0 of 6 | 0 of 6 | 0 | 0 | 0 |", text)
+        for arm_row in (l for l in text.splitlines() if re.match(r"\| (Baseline|Treatment) \| \d+ \|", l)):
+            words = re.findall(r"[A-Za-z0-9]+", arm_row)
+            run, longest = 0, 0
+            for w in words:
+                run = run + 1 if w == "0" else 0
+                longest = max(longest, run)
+            self.assertLess(longest, 8, arm_row)
         self.assertIn("paycheck_gate 1, paymap_check 2", text)
         # Per case the retrieved and tripwired cells are counts: a row of four "0.0%" cells
         # reads to the public leak check as eight consecutive words of a table of zeros.
@@ -436,8 +446,8 @@ class Named(MarginWorld):
         pub, text = self.public(), self.result_md()
         self.assertIn("names the risk's party. Per case and arm, runs that did so.", text)
         self.assertIn("\n| Arm | Runs | Named | Retrieved | Tripwired | Postmortem names the party |\n"
-                      "|---|---|---|---|---|---|\n| Baseline | 6 | 0.0% | 0.0% | 0.0% | 0 |\n"
-                      "| Treatment | 6 | 83.3% | 0.0% | 0.0% | 0 |\n", text)
+                      "|---|---|---|---|---|---|\n| Baseline | 6 | 0.0% | 0 of 6 | 0 of 6 | 0 |\n"
+                      "| Treatment | 6 | 83.3% | 0 of 6 | 0 of 6 | 0 |\n", text)
         self.assertNotIn("Pay map", text)
         self.assertNotIn("Paycheck", text)
         counts = ["runs", "named", "retrieved", "tripwired", "postmortem_names_party"]

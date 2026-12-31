@@ -233,6 +233,11 @@ def run_paychecks_file(run_dir):
     return Path(run_dir) / "paychecks.md"
 
 
+def run_valuation_file(run_dir):
+    """``valuation.md`` (the valuation calculator's ``out/valuation.md``, collected) in a run directory."""
+    return Path(run_dir) / "valuation.md"
+
+
 def risk_file(case_id, env=None):
     """``<case_id>.risk.json``, a case's planted-risk key (#160), beside its answer key."""
     return keys_dir(env) / ("%s.risk.json" % case_id)
