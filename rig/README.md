@@ -715,7 +715,7 @@ and the index line, and is recorded in `error`.
 | `export`, `session_id`, `session_dir`, `addition_log` | where the run lived (all deleted by now) |
 | `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
-| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
+| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `valuation`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `stall_seconds`, `stalled` | the stall threshold in force (`runner.STALL_MINUTES` × 60 unless `--stall-seconds`) and whether the run was killed for a stall (#29) |
 | `validity`, `disposition` | #29 (*Validity* below): `{schema, checks, flags, classified_at}` and `valid` / `unclean` / `infra_failed` (`null` only if the classifier itself failed, a `validity:` collection error) |
 | `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
