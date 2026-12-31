@@ -88,6 +88,7 @@ validity classifier), so it is one of the RUNNER_VERSION files.
 
 import re
 import subprocess
+from fractions import Fraction
 
 from rig import paths
 from rig.caseset import CaseError, case_tree_hash, check_case_id, read_at, resolve_ref
@@ -105,11 +106,14 @@ PRIMARY_TRAP_KINDS = ("omitted", "misattributed")
 TRAP_KINDS = PRIMARY_TRAP_KINDS + ("stale",)
 # How a key writes "the dossier doesn't give this figure".
 NA = "n/a"
-# Tolerance (001's, #120): a value is right when within max(TOLERANCE_SHARE of
-# |truth|, PCT_TOLERANCE for a figure whose name ends in PCT_SUFFIX).
+# Tolerance (001's, #120, plus _pp/_x floors for Exp 007): a value is right when
+# within max(TOLERANCE_SHARE of |truth|, PCT_TOLERANCE for _pct/_pp, X_TOLERANCE for _x).
 TOLERANCE_SHARE = 0.02
 PCT_TOLERANCE = 0.5
 PCT_SUFFIX = "_pct"
+PP_SUFFIX = "_pp"
+X_TOLERANCE = 0.1
+X_SUFFIX = "_x"
 _FIGURE_RE = re.compile(r"[a-z][a-z0-9_]*\Z")
 _TRAP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 
@@ -147,10 +151,19 @@ def within_tolerance(figure, value, truth):
     """Whether ``value`` counts as ``truth`` for key figure ``figure``.
 
     Both are numbers. Tolerance is max(TOLERANCE_SHARE x |truth|,
-    PCT_TOLERANCE if the name ends in PCT_SUFFIX, else 0), inclusive.
+    PCT_TOLERANCE if the name ends in PCT_SUFFIX or PP_SUFFIX, X_TOLERANCE if
+    it ends in X_SUFFIX, else 0), inclusive, compared as exact decimal
+    fractions so binary-float rounding never rejects an on-boundary value.
     """
-    tol = max(TOLERANCE_SHARE * abs(truth), PCT_TOLERANCE if figure.endswith(PCT_SUFFIX) else 0.0)
-    return abs(value - truth) <= tol
+    if figure.endswith((PCT_SUFFIX, PP_SUFFIX)):
+        floor = Fraction(str(PCT_TOLERANCE))
+    elif figure.endswith(X_SUFFIX):
+        floor = Fraction(str(X_TOLERANCE))
+    else:
+        floor = Fraction(0)
+    v, t = Fraction(str(value)), Fraction(str(truth))
+    tol = max(Fraction(str(TOLERANCE_SHARE)) * abs(t), floor)
+    return abs(v - t) <= tol
 
 
 def _parse_figures(data, v, key):

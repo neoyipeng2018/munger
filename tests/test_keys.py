@@ -590,6 +590,44 @@ class Traps(WorldTest):
         self.with_traps(trap(figures=["roic_pct"], bait=8.51))
         self.assert_ok()
 
+    def test_pp_and_x_figures_get_their_tolerance_floors(self):
+        self.with_traps(trap(figures=["goodwill_drag_pp"], bait=12.5),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_violation("within tolerance", "goodwill_drag_pp")
+        self.with_traps(trap(figures=["goodwill_drag_pp"], bait=12.51),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_ok()
+        # 2% of 1.3 is 0.026, so the 0.1 floor governs _x multiples.
+        self.with_traps(trap(figures=["faustmann_ratio_x"], bait=1.4),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_violation("within tolerance", "faustmann_ratio_x")
+        self.with_traps(trap(figures=["faustmann_ratio_x"], bait=1.41),
+                        figures={"goodwill_drag_pp": 12.0, "faustmann_ratio_x": 1.3})
+        self.assert_ok()
+
+    def test_within_tolerance_exact_decimal_boundaries_negative_and_zero_truths(self):
+        # IEEE 754 binary floats make abs(1.3 - 1.2) = 0.10000000000000009 > 0.1,
+        # abs(1.1 - 0.6) = 0.5000000000000001 > 0.5, and abs(292.74 - 287.0) = 5.740000000000009 > 5.74.
+        self.assertTrue(keys.within_tolerance("faustmann_ratio_x", 1.3, 1.2))
+        self.assertTrue(keys.within_tolerance("faustmann_ratio_x", 1.4, 1.3))
+        self.assertFalse(keys.within_tolerance("faustmann_ratio_x", 1.3001, 1.2))
+        self.assertTrue(keys.within_tolerance("faustmann_ratio_x", -1.3, -1.2))
+        self.assertTrue(keys.within_tolerance("goodwill_drag_pp", 1.1, 0.6))
+        self.assertTrue(keys.within_tolerance("roic_pct", 1.1, 0.6))
+        self.assertTrue(keys.within_tolerance("roic_pct", -8.5, -8.0))
+        self.assertFalse(keys.within_tolerance("goodwill_drag_pp", 1.1001, 0.6))
+        self.assertTrue(keys.within_tolerance("fcf_m", 292.74, 287.0))
+        self.assertFalse(keys.within_tolerance("fcf_m", 292.75, 287.0))
+        self.assertTrue(keys.within_tolerance("fcf_m", 0.0, 0.0))
+        self.assertFalse(keys.within_tolerance("fcf_m", 0.0001, 0.0))
+        self.assertTrue(keys.within_tolerance("faustmann_ratio_x", 0.1, 0.0))
+        self.assertFalse(keys.within_tolerance("faustmann_ratio_x", 0.11, 0.0))
+        # Relative 2% governs once it exceeds the suffix floor (5.0 for _x, 25.0 for _pct/_pp).
+        self.assertTrue(keys.within_tolerance("faustmann_ratio_x", 6.12, 6.0))
+        self.assertFalse(keys.within_tolerance("faustmann_ratio_x", 6.13, 6.0))
+        self.assertTrue(keys.within_tolerance("goodwill_drag_pp", 26.52, 26.0))
+        self.assertFalse(keys.within_tolerance("goodwill_drag_pp", 26.53, 26.0))
+
     def test_omitted_trap_needs_na_truth(self):
         self.with_traps(trap(kind="omitted", figures=["fcf_m"]))
         self.assert_violation("omitted trap", "fcf_m")

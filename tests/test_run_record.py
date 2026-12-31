@@ -427,6 +427,26 @@ class AnswerHandling(RecordBase):
         self.assertFalse(os.path.lexists(str(run_dir / "paychecks.md")))
         self.assertEqual(rec["collection"]["paychecks"], "not a regular file")
 
+    def test_valuation_is_absent_or_copied(self):
+        # Experiment 007's deterministic valuation calculator output.
+        run_dir, rec = self.full_run()
+        self.assertFalse((run_dir / "valuation.md").exists())
+        self.assertEqual(rec["collection"]["valuation"], "absent")
+        self.assertEqual(rec["collection"]["errors"], [])
+        run_dir, rec = self.full_run(write={"out/valuation.md": "# Valuation\n"})
+        self.assertEqual((run_dir / "valuation.md").read_text(encoding="utf-8"), "# Valuation\n")
+        self.assertEqual(rec["collection"]["valuation"], "copied")
+        self.assertEqual(rec["collection"]["errors"], [])
+        self.assertFalse(os.path.lexists(rec["export"]))
+
+    def test_a_symlinked_valuation_is_not_followed(self):
+        secret = self.tmp / "elsewhere.txt"
+        secret.write_text("not the agent's to give\n", encoding="utf-8")
+        run_dir, rec = self.full_run(write={"out/valuation.md": "x\n"},
+                                     symlink={"out/valuation.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "valuation.md")))
+        self.assertEqual(rec["collection"]["valuation"], "not a regular file")
+
     def test_a_symlinked_postmortem_is_not_followed(self):
         secret = self.tmp / "elsewhere.txt"
         secret.write_text("not the agent's to give\n", encoding="utf-8")
@@ -636,6 +656,17 @@ class UncollectedAnswerKeepsTheExport(RecordBase):
         self.assertTrue(any(e.startswith("paychecks:") for e in res.errors), res.errors)
         self.assertTrue(any(e.startswith("export_removed: skipped") for e in res.errors), res.errors)
         self.assertEqual((res.export.path / "out" / "paychecks.md").read_text(encoding="utf-8"), "pc\n")
+
+    def test_a_failed_valuation_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/valuation.md": "# Val\n"})
+        with mock.patch.object(collect, "_copy_valuation", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("valuation:") for e in res.errors), res.errors)
+        self.assertIn("export_removed: skipped, the valuation report was not copied", res.errors)
+        self.assertEqual((res.export.path / "out" / "valuation.md").read_text(encoding="utf-8"), "# Val\n")
 
     def test_a_failed_working_ledger_copy_keeps_the_export(self):
         from rig import collect, export, runner

@@ -201,7 +201,7 @@ list of `{id, kind, figures, bait}` (kind `omitted`, `misattributed` or
 value it leads to). `traps` needs `key_figures`; an omitted trap's figures
 are `n/a`; and **a bait within tolerance of a targeted figure's truth is
 refused** (tolerance `keys.within_tolerance`: max(2% of |truth|, 0.5 for a
-`_pct` figure), 001's), so no answer can be both right and bait. These are
+`_pct` or `_pp` figure, 0.1 for a `_x` figure)), so no answer can be both right and bait. These are
 format rules: `load_key` and `rig key check` both refuse a violation. The
 traps live in the key, not beside it, so they are format-checked with it
 and read through the one loader that fails closed.
@@ -637,7 +637,9 @@ silently):
    agent's responses, #160; `absent` otherwise), then `out/paymap.md` ->
    `paymap.md` and `out/paychecks.md` -> `paychecks.md` the same way
    (experiment 006's incentives subagent and the main agent's checks, #181;
-   `absent` otherwise);
+   `absent` otherwise), then `out/valuation.md` -> `valuation.md` the same way
+   (experiment 007's deterministic valuation calculator output; `absent`
+   otherwise);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
    `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
@@ -666,8 +668,8 @@ silently):
    or `uappnd` on `out/`, `out/answer.md`, anything in the export; no
    symlink followed), then modes, then deletes, and raises if anything is
    left. Skipped (an error) if the answer, the working ledger, the
-   postmortem, the responses, the pay map, the paychecks or the addition log
-   could not be copied: the export holds the only copy;
+   postmortem, the responses, the pay map, the paychecks, the valuation report
+   or the addition log could not be copied: the export holds the only copy;
 7. `record.json` is completed from the transcript (telemetry and activity:
    *Telemetry and activity* below), and one line is appended
    to `runs/index.jsonl` (locked append). The line is appended even if
@@ -680,7 +682,7 @@ Before step 1 the runner reads the export's state (`export.export_state`)
 for the integrity checks, since collection deletes the export.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
-written), `working.md`, `postmortem.md`, `responses.md`, `paymap.md`, `paychecks.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
+written), `working.md`, `postmortem.md`, `responses.md`, `paymap.md`, `paychecks.md`, `valuation.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
 `session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
 project folder held anything else).
 
@@ -713,7 +715,7 @@ and the index line, and is recorded in `error`.
 | `export`, `session_id`, `session_dir`, `addition_log` | where the run lived (all deleted by now) |
 | `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
-| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
+| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `valuation`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `stall_seconds`, `stalled` | the stall threshold in force (`runner.STALL_MINUTES` × 60 unless `--stall-seconds`) and whether the run was killed for a stall (#29) |
 | `validity`, `disposition` | #29 (*Validity* below): `{schema, checks, flags, classified_at}` and `valid` / `unclean` / `infra_failed` (`null` only if the classifier itself failed, a `validity:` collection error) |
 | `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
