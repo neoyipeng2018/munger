@@ -18,10 +18,13 @@ exit 1 in standalone mode).
 Log hook names: ``valuation_gate`` and ``valuation_hint``.
 """
 
+import errno
 import importlib.util
 import json
+import math
 import os
 import re
+import stat
 import sys
 
 GATE_PREFIX = "Valuation gate:"
@@ -72,7 +75,8 @@ INPUT_PATTERNS = {
     ),
     "tax_charge": (
         r"tax(?:ation)?(?: charge| expense)?\W*$|total tax (?:charge|expense)|"
-        r"income tax(?: expense| charge)?|^\W*taxation",
+        r"income tax(?: expense| charge)?|^\W*taxation|"
+        r"tax(?:ation)?\s*\(?(?:charge|expense)\)?\s*/\s*\(?(?:credit|benefit)\)?",
         "flow",
     ),
     "profit_before_tax": (
@@ -149,7 +153,7 @@ DISQUALIFY = re.compile(
 
 YEAR_END = re.compile(r"31 December|year[- ]end|balance sheet date|as at", re.I)
 LINE_PREFIX = re.compile(r"^[ \t]*\d+(?:\t|→)", re.M)
-GREP_LINE_PREFIX = re.compile(r"^\s*\d+(?:\t|→)|^[^\s:|]+\.md:\d+[:-]")
+GREP_LINE_PREFIX = re.compile(r"^\s*\d+(?:\t|→|:)|^[^\s:|]+\.md:\d+[:-]")
 DOC_IN_COMMAND = re.compile(r"documents/([^\s/'\"*?]+\.md)")
 OWN_OUT_RE = re.compile(r"(?:^|[/\s\"'])out/|(?:answer|working|valuation|postmortem|responses|paymap|paychecks)\.md", re.I)
 NUMBER_RE = re.compile(r"\(?[-−–]?\d[\d,]*(?:\.\d+)?\)?")
@@ -267,10 +271,21 @@ def read_export_file(project_dir, *parts):
         path = os.path.join(path, part)
         if os.path.islink(path):
             raise ValueError("symlink in the export: " + path)
-    if not os.path.isfile(path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
         return None
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        return fh.read()
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("symlink in the export: " + path)
+        if exc.errno in (errno.EISDIR, errno.ENOTDIR):
+            return None
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            return None
+        return fh.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 def list_documents(project_dir):
@@ -343,27 +358,45 @@ def content_text(content):
     return ""
 
 
-def earlier_denials(transcript_path):
+def earlier_denials(transcript_path, project_dir=None):
     """Count earlier non-subagent denials from addition log and main transcript."""
     from_log = sum(
         1 for entry in log_lines(GATE_HOOK)
         if entry.get("action") == "deny" and entry.get("kind") != "subagent"
     )
     from_transcript = 0
+    uses = {}
     if transcript_path and os.path.isfile(transcript_path):
         for entry in entries(transcript_path):
-            if entry.get("type") != "user":
+            kind = entry.get("type")
+            content = (entry.get("message") or {}).get("content")
+            if kind == "assistant" and isinstance(content, list):
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        uses[b.get("id")] = (b.get("name"), b.get("input") or {}, entry.get("cwd"))
+                continue
+            if kind != "user":
                 continue
             if entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
                 continue
-            content = (entry.get("message") or {}).get("content")
             if isinstance(content, list):
                 if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
                     # PreToolUse deny feedback lands inside tool_result error blocks too.
+                    # Require the refused tool_use to be a Write/Edit/NotebookEdit on
+                    # out/answer.md so failing Bash calls cannot spend the denial budget.
                     for b in content:
-                        if (isinstance(b, dict) and b.get("type") == "tool_result"
+                        if not (isinstance(b, dict) and b.get("type") == "tool_result"
                                 and b.get("is_error") and GATE_PREFIX in content_text(b.get("content"))):
-                            from_transcript += 1
+                            continue
+                        name, tool_input, use_cwd = uses.get(b.get("tool_use_id"), (None, {}, None))
+                        if name not in TOOLS:
+                            continue
+                        if project_dir is not None and isinstance(tool_input, dict):
+                            fake_ev = {"tool_name": name, "tool_input": tool_input,
+                                       "cwd": use_cwd or entry.get("cwd")}
+                            if not is_answer_write(fake_ev, project_dir):
+                                continue
+                        from_transcript += 1
                     continue
                 text = content_text(content)
             elif isinstance(content, str):
@@ -476,7 +509,11 @@ def _parse_num(token):
     neg = s.startswith("(") and s.endswith(")")
     s = s.strip("()")
     v = float(s)
-    return -v if neg else v
+    if not math.isfinite(v):
+        raise ValueError("non-finite number")
+    if neg and v > 0.0:
+        v = -v
+    return v
 
 
 def _cells(line):
@@ -521,37 +558,83 @@ class PassageIndex:
         for doc, text, via_read in passages:
             lines = text.split("\n")
             for idx, line in enumerate(lines):
-                for m in NUMBER_RE.finditer(line):
+                for num_ord, m in enumerate(NUMBER_RE.finditer(line)):
                     try:
                         val = _parse_num(m.group(0))
-                    except ValueError:
+                        key = (doc, int(abs(val)))
+                    except (ValueError, OverflowError):
                         continue
-                    key = (doc, int(abs(val)))
-                    self.by_doc_int.setdefault(key, []).append((abs(val), lines, idx, m.start(), via_read))
+                    self.by_doc_int.setdefault(key, []).append(
+                        (abs(val), lines, idx, m.start(), via_read, num_ord, False)
+                    )
                 if line.lstrip().startswith("|"):
                     for m in re.finditer(r"\|\s*[-–—]\s*(?=\|)", line):
+                        col = line[: m.start() + 1].count("|") - 1
                         key = (doc, 0)
-                        self.by_doc_int.setdefault(key, []).append((0.0, lines, idx, m.start() + 1, via_read))
+                        self.by_doc_int.setdefault(key, []).append(
+                            (0.0, lines, idx, m.start() + 1, via_read, col, True)
+                        )
 
-    def _line_in_disk_doc(self, doc, line_text):
+    def _disk_doc(self, doc):
         if doc not in self._disk_cache:
             content = read_export_file(self.project_dir, "documents", doc) or ""
-            self._disk_cache[doc] = re.sub(r"\s+", " ", content)
+            disk_lines = content.split("\n")
+            by_norm = {}
+            for i, ln in enumerate(disk_lines):
+                norm = re.sub(r"\s+", " ", ln).strip()
+                if norm:
+                    by_norm.setdefault(norm, []).append(i)
+            self._disk_cache[doc] = (disk_lines, by_norm)
+        return self._disk_cache[doc]
+
+    def _disk_contexts(self, doc, line_text, ord_or_col, is_dash):
+        """Match a Bash-derived line against exact full lines on disk and rebuild context."""
         needle = re.sub(r"\s+", " ", line_text).strip()
-        return bool(needle) and needle in self._disk_cache[doc]
+        if not needle:
+            return
+        disk_lines, by_norm = self._disk_doc(doc)
+        for didx in by_norm.get(needle, ()):
+            dline = disk_lines[didx]
+            if is_dash:
+                pos = -1
+                pipes_seen = 0
+                for ci, ch in enumerate(dline):
+                    if ch == "|":
+                        if pipes_seen == ord_or_col:
+                            pos = ci + 1
+                            break
+                        pipes_seen += 1
+                if pos < 0:
+                    continue
+            else:
+                matches = list(NUMBER_RE.finditer(dline))
+                if ord_or_col >= len(matches):
+                    continue
+                pos = matches[ord_or_col].start()
+            yield didx, pos, _context(disk_lines, didx, pos)
 
     def occurrences(self, doc, value, dec):
-        tol = 0.5 * (10 ** (-dec)) + 1e-9
         a = abs(value)
+        if not math.isfinite(a):
+            return
+        tol = 0.5 * (10 ** (-dec)) + 1e-9
         seen = set()
         for bucket in {int(a - tol), int(a), int(a + tol)}:
-            for v, lines, idx, pos, via_read in self.by_doc_int.get((doc, bucket), ()):
-                if abs(v - a) <= tol and (id(lines), idx, pos) not in seen:
-                    seen.add((id(lines), idx, pos))
-                    ctx = _context(lines, idx, pos)
-                    if not via_read and not self._line_in_disk_doc(doc, ctx["line"]):
-                        continue
-                    yield ctx
+            for v, lines, idx, pos, via_read, ord_or_col, is_dash in self.by_doc_int.get((doc, bucket), ()):
+                if abs(v - a) > tol:
+                    continue
+                if via_read:
+                    key = ("read", id(lines), idx, pos)
+                    if key not in seen:
+                        seen.add(key)
+                        yield _context(lines, idx, pos)
+                else:
+                    line_text = lines[idx].strip()
+                    for didx, dpos, ctx in self._disk_contexts(doc, line_text, ord_or_col, is_dash):
+                        key = ("disk", doc, didx, dpos)
+                        if key not in seen:
+                            seen.add(key)
+                            yield ctx
 
 
 def segment_names(passages):
@@ -603,6 +686,20 @@ def context_ok(ctx, doc, inp, period, segments=()):
 
     if names_metric and inp in EXCLUDE:
         where = ctx["label"] if ctx.get("table") and re.search(pattern, ctx["label"], re.I) else ctx["line"]
+        if inp == "net_fixed_assets":
+            where = re.sub(r"net of (?:accumulated )?depreciation", " ", where, flags=re.I)
+        elif inp == "goodwill_and_acquired_intangibles":
+            where = re.sub(r"net of (?:accumulated )?(?:amortis[ae]tion|amortiz[ae]tion)", " ", where, flags=re.I)
+        elif inp == "current_assets_ex_cash":
+            where = re.sub(
+                r"\bex(?:cluding)?\s+(?:(?:cash and cash(?: equivalents)?|short[- ]term deposits)(?:\s*(?:,|and|/)\s*)?)+",
+                " ", where, flags=re.I,
+            )
+        elif inp == "current_liabilities_ex_debt":
+            where = re.sub(
+                r"\bex(?:cluding)?\s+(?:(?:borrowings|bank loans|lease liabilit\w*|overdraft|debt)(?:\s*(?:,|and|/)\s*)?)+",
+                " ", where, flags=re.I,
+            )
         hit = re.search(EXCLUDE[inp], where, re.I)
         if hit:
             return False, "passage is about '%s', not %s" % (hit.group(0), plain)
@@ -634,6 +731,20 @@ def context_ok(ctx, doc, inp, period, segments=()):
 
 
 # ---------------------------------------------------------------- main validation
+
+
+def _resolve_doc_source(raw_source):
+    """Return the document basename for '<file>' or 'documents/<file>', else None."""
+    src = (raw_source or "").strip().replace("\\", "/")
+    if not src or src.startswith("/"):
+        return None
+    if src.startswith("./"):
+        src = src[2:]
+    if src.startswith("documents/"):
+        src = src[len("documents/"):]
+    if "/" in src or src in (".", ".."):
+        return None
+    return src
 
 
 def validate_all(project_dir, transcript_path, tool):
@@ -668,13 +779,19 @@ def validate_all(project_dir, transcript_path, tool):
     segs = segment_names(passages)
     grounding_errors = []
 
-    # Check non-assumed risk_free_rate_pct header if it cites a document.
+    # Check non-assumed risk_free_rate_pct header: must cite a read document or `assumed`.
     rf_meta = headers.get("risk_free_rate_meta")
     if rf_meta and not rf_meta["is_na"] and rf_meta["value"] is not None:
-        rf_src = os.path.basename(rf_meta["source"]) if rf_meta["source"] else ""
-        if rf_src and rf_src.lower() not in tool.ASSUMED_SOURCES:
-            if rf_src not in docs:
-                grounding_errors.append("risk_free_rate_pct: source '%s' is not a file in documents/" % rf_src)
+        raw_rf_src = (rf_meta["source"] or "").strip()
+        if not raw_rf_src:
+            grounding_errors.append(
+                "risk_free_rate_pct = %s: must cite a file in documents/ or 'assumed' (or record n/a)"
+                % (rf_meta["value"],)
+            )
+        elif raw_rf_src.lower() not in tool.ASSUMED_SOURCES:
+            rf_src = _resolve_doc_source(raw_rf_src)
+            if not rf_src or rf_src not in docs:
+                grounding_errors.append("risk_free_rate_pct: source '%s' is not a file in documents/" % raw_rf_src)
             else:
                 occ = list(index.occurrences(rf_src, rf_meta["value"], rf_meta["dec"]))
                 if not occ:
@@ -712,8 +829,8 @@ def validate_all(project_dir, transcript_path, tool):
                     grounding_errors.append(msg)
             continue
 
-        doc = os.path.basename(r["source"])
-        if doc not in docs:
+        doc = _resolve_doc_source(r["source"])
+        if not doc or doc not in docs:
             msg = "%s | %s (%s): source '%s' is not a file in documents/" % (
                 r["group"], inp, r["period"], r["source"]
             )
@@ -820,7 +937,7 @@ def check_gate(event):
     if not transcript_path or not os.path.isfile(transcript_path):
         raise FileNotFoundError("transcript not found: %r" % (transcript_path,))
 
-    if earlier_denials(transcript_path) >= MAX_GATE_DENIALS:
+    if earlier_denials(transcript_path, project_dir) >= MAX_GATE_DENIALS:
         log_or_warn(GATE_HOOK, "PreToolUse", "allow", [], kind="limit_reached")
         return ("allow", CARRY_CONTEXT)
 

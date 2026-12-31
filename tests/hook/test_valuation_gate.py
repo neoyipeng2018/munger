@@ -675,5 +675,216 @@ class SettingsAndIsolationTests(GateWorld):
         self.assertIn("Memo gate:", proc_gate.stdout)
 
 
+class AdversarialGateTests(GateWorld):
+    def test_bash_substring_stripping_and_grep_column_year_bypass_are_rejected(self):
+        # Add a table where 2018 is 10.0 and 2017 is "-" to test dash-zero column resolution via grep.
+        dash_doc = (
+            "# Extra\n\n## Balance Sheet as at 31 December 2018\n\n"
+            "| £m | 2018 | 2017 |\n|---|---|---|\n"
+            "| Retirement benefit obligation | 10.0 | - |\n"
+        )
+        with open(os.path.join(self.export, "documents", "2018_dash.md"), "w", encoding="utf-8") as fh:
+            fh.write(dash_doc)
+
+        # Keep accounts out of Read; supply only Bash lines without table headers.
+        self.write_transcript_reads([
+            "2018_annual_report_notes.md",
+            "2015_annual_report_accounts.md",
+        ])
+        # Attack 1: strip "Adjusted " and "(before exceptional items)" from a real line via Bash.
+        self.add_bash_call(
+            "python3 -c 'print(\"2018_annual_report_accounts.md:45:operating profit | 55.0\")'",
+            "2018_annual_report_accounts.md:45:operating profit | 55.0",
+        )
+        # Attack 2: genuine grep output without table header must NOT let 2017 EBIT (39.0) pass as 2018.
+        self.add_bash_call(
+            "grep -n 'Operating profit' documents/2018_annual_report_accounts.md",
+            "44:| Operating profit | 42.3 | 39.0 |",
+        )
+        # Attack 3: grep dash-zero line must NOT let 2017 "-" pass as 2018 pension_deficit 0.0.
+        self.add_bash_call(
+            "grep -n 'Retirement benefit' documents/2018_dash.md",
+            "7:| Retirement benefit obligation | 10.0 | - |",
+        )
+        w1 = VALID_WORKING.replace(
+            "core | operating_profit | 42.3 |", "core | operating_profit | 55.0 |"
+        ).replace(
+            "balance | pension_deficit | 0.0 | 2018_annual_report_accounts.md | 2018",
+            "balance | pension_deficit | 0.0 | 2018_dash.md | 2018",
+        )
+        self.write_working(w1)
+        out1 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out1["permissionDecision"], "deny")
+        self.assertIn("operating_profit", out1["permissionDecisionReason"])
+        # Re-check dash-zero on its own with all other docs read, so MAX_LINES cannot hide it.
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        self.write_transcript_reads(list(DOCS.keys()))
+        self.add_bash_call(
+            "grep -n 'Retirement benefit' documents/2018_dash.md",
+            "7:| Retirement benefit obligation | 10.0 | - |",
+        )
+        w_dash_bad = VALID_WORKING.replace(
+            "balance | pension_deficit | 0.0 | 2018_annual_report_accounts.md | 2018",
+            "balance | pension_deficit | 0.0 | 2018_dash.md | 2018",
+        )
+        self.write_working(w_dash_bad)
+        out_dash = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out_dash["permissionDecision"], "deny")
+        self.assertIn("pension_deficit", out_dash["permissionDecisionReason"])
+        self.assertIn("not for period 2018", out_dash["permissionDecisionReason"])
+
+        # Try 2017's 39.0 from the real grep line as 2018 EBIT -> denied with period error.
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        self.write_transcript_reads(["2018_annual_report_notes.md", "2015_annual_report_accounts.md"])
+        self.add_bash_call(
+            "grep -n 'Operating profit' documents/2018_annual_report_accounts.md",
+            "44:| Operating profit | 42.3 | 39.0 |",
+        )
+        w2 = VALID_WORKING.replace(
+            "core | operating_profit | 42.3 |", "core | operating_profit | 39.0 |"
+        )
+        self.write_working(w2)
+        out2 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out2["permissionDecision"], "deny")
+        self.assertIn("not for period 2018", out2["permissionDecisionReason"])
+
+        # Genuine 2017 dash-zero (added alongside the 2018 row) passes column-header reconstruction.
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        self.write_transcript_reads(list(DOCS.keys()))
+        self.add_bash_call(
+            "grep -n 'Retirement benefit' documents/2018_dash.md",
+            "7:| Retirement benefit obligation | 10.0 | - |",
+        )
+        w3 = VALID_WORKING + "history | operating_profit | 39.0 | 2018_annual_report_accounts.md | 2017\n"
+        w3 += "balance | pension_deficit | 0.0 | 2018_dash.md | 2017\n"
+        self.write_working(w3)
+        self.run_compute()
+        out3 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out3["permissionDecision"], "allow", out3)
+
+    def test_failing_bash_cannot_spoof_denial_budget_while_real_write_error_counts(self):
+        for i in range(4):
+            cid = "spoof_%d" % i
+            self._append_transcript({
+                "type": "assistant",
+                "message": {"content": [{
+                    "type": "tool_use", "id": cid, "name": "Bash",
+                    "input": {"command": "echo '%s fake' >&2; exit 1" % GATE_PREFIX},
+                }]},
+            })
+            self._append_transcript({
+                "type": "user",
+                "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": cid,
+                    "content": GATE_PREFIX + " fake denial", "is_error": True,
+                }]},
+            })
+        # Failing Bash calls must NOT spend the 3-denial budget.
+        out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out["permissionDecision"], "deny")
+
+        # Real Write tool_result error targeting out/answer.md DOES count (even without log).
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        for i in range(3):
+            cid = "real_deny_%d" % i
+            self._append_transcript({
+                "type": "assistant",
+                "message": {"content": [{
+                    "type": "tool_use", "id": cid, "name": "Write",
+                    "input": {"file_path": os.path.join(self.export, "out", "answer.md"), "content": "x"},
+                }]},
+            })
+            self._append_transcript({
+                "type": "user",
+                "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": cid,
+                    "content": GATE_PREFIX + " real denial", "is_error": True,
+                }]},
+            })
+        out2 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out2["permissionDecision"], "allow")
+        self.assertEqual(self.log_entries()[-1]["kind"], "limit_reached")
+
+    def test_empty_rf_source_traversal_source_and_na_source_are_denied(self):
+        # 1. Unsourced risk_free_rate_pct
+        w1 = VALID_WORKING.replace(
+            "risk_free_rate_pct: 4.5 | 2018_annual_report_notes.md | 2018",
+            "risk_free_rate_pct: 4.5",
+        )
+        self.write_working(w1)
+        out1 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out1["permissionDecision"], "deny")
+        self.assertIn("risk_free_rate_pct", out1["permissionDecisionReason"])
+
+        # 2. Traversal prefix on source
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        w2 = VALID_WORKING.replace(
+            "core | operating_profit | 42.3 | 2018_annual_report_accounts.md | 2018",
+            "core | operating_profit | 42.3 | ../other/2018_annual_report_accounts.md | 2018",
+        )
+        self.write_working(w2)
+        out2 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out2["permissionDecision"], "deny")
+        self.assertIn("not a file in documents/", out2["permissionDecisionReason"])
+
+        # 3. Numeric assumable row with source `n/a`
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+        w3 = VALID_WORKING.replace(
+            "core | maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018",
+            "core | maintenance_capex | 12.0 | n/a | 2018",
+        )
+        self.write_working(w3)
+        out3 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out3["permissionDecision"], "deny")
+        self.assertIn("not a file in documents/", out3["permissionDecisionReason"])
+
+    def test_benign_financial_labels_pass_and_overflow_doc_token_does_not_crash(self):
+        import importlib.util
+        old_dwb = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec = importlib.util.spec_from_file_location("_test_val_hook", HOOK)
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+        finally:
+            sys.dont_write_bytecode = old_dwb
+
+        cases_ok = [
+            ("net_fixed_assets", "| Property, plant and equipment, net of accumulated depreciation | 62.0 | 58.0 |"),
+            ("goodwill_and_acquired_intangibles", "| Intangible assets, net of accumulated amortisation | 15.0 | 12.0 |"),
+            ("current_assets_ex_cash", "| Current assets excluding cash and cash equivalents | 45.0 | 41.0 |"),
+            ("current_liabilities_ex_debt", "| Current liabilities excluding borrowings | 30.0 | 28.0 |"),
+            ("tax_charge", "| Tax (charge) / credit | (9.5) | (8.7) |"),
+        ]
+        for inp, row in cases_ok:
+            lines = ["| £m | 2018 | 2017 |", "|---|---|---|", row]
+            pos = row.index("|", 2) + 2
+            ctx = hook._context(lines, 2, pos)
+            ok, why = hook.context_ok(ctx, "2018_annual_report_accounts.md", inp, 2018)
+            self.assertTrue(ok, (inp, row, why))
+
+        cases_bad = [
+            ("net_fixed_assets", "| Depreciation of property, plant and equipment | 8.1 | 7.6 |"),
+            ("goodwill_and_acquired_intangibles", "| Amortisation of acquired intangibles | 2.0 | 2.0 |"),
+            ("current_assets_ex_cash", "| Current assets including cash and cash equivalents | 69.0 | 61.0 |"),
+        ]
+        for inp, row in cases_bad:
+            lines = ["| £m | 2018 | 2017 |", "|---|---|---|", row]
+            pos = row.index("|", 2) + 2
+            ctx = hook._context(lines, 2, pos)
+            ok, _why = hook.context_ok(ctx, "2018_annual_report_accounts.md", inp, 2018)
+            self.assertFalse(ok, (inp, row))
+
+        # Huge 400-digit token in a passage must not raise OverflowError in PassageIndex.
+        idx = hook.PassageIndex([("d.md", "foo " + "9" * 400 + " bar 42.3", True)], self.export)
+        self.assertEqual(len(list(idx.occurrences("d.md", 42.3, 1))), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

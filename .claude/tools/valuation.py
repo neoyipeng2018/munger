@@ -17,16 +17,18 @@ recompute outputs in-process.
 """
 
 import argparse
+import errno
 import hashlib
 import math
 import os
 import re
+import stat
 import statistics
 import sys
 
 NA = "n/a"
 NA_TOKENS = frozenset({"n/a", "na", "n.a.", "null", "none"})
-ASSUMED_SOURCES = frozenset({"assumed", "estimate", "estimated", "assumption", "model", "n/a"})
+ASSUMED_SOURCES = frozenset({"assumed", "estimate", "estimated", "assumption", "model"})
 
 # Currency tokens quoted in minor units (1/100 of the major statement currency).
 MINOR_CURRENCIES = frozenset({"p", "gbp_p", "gbx", "pence", "cents", "c", "usx"})
@@ -103,9 +105,15 @@ GROWTH_GAP_FLAG_PP = 4.0
 SPREAD_GAP_FLAG_PP = 5.0
 
 NUMBER_RE = re.compile(r"\(?[-−–+]?\d[\d,]*(?:\.\d+)?\)?")
+PAREN_NEG_RE = re.compile(
+    r"\(\s*(?:(?:US|UK|HK|SG|NZ|C|A)?[£$€¥]|"
+    r"(?:USD|GBP|GBp|GBX|EUR|CAD|AUD|SGD|HKD|NZD|CHF|JPY|CNY|SEK|NOK|DKK|USX)\s*)?"
+    r"[-−–]?\d[\d,]*(?:\.\d+)?\s*(?:%|m|k|b|bn|mn|pp|x)?\s*\)",
+    re.I,
+)
 TASK_PRICE_RE = re.compile(
     r"share price is\s+([A-Za-z£$€¥]+)\s*([0-9][0-9,]*(?:\.[0-9]+)?)"
-    r"|share price is\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s*(p|pence|cents|GBX|GBp)\b",
+    r"|share price is\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s*(p|pence|cents|c|GBX|GBp|USX)\b",
     re.I,
 )
 TASK_SHARES_RE = re.compile(r"([\d,]{4,})\s+(?:ordinary\s+)?shares in issue", re.I)
@@ -144,7 +152,9 @@ def parse_number(text):
     if not math.isfinite(val):
         raise ValueError("non-finite number")
     dec = len(s.split(".")[1]) if "." in s else 0
-    return (-val if neg else val), dec
+    if neg and val > 0.0:
+        val = -val
+    return val, dec
 
 
 def parse_value_cell(cell):
@@ -155,6 +165,15 @@ def parse_value_cell(cell):
     if re.fullmatch(r"[-–—]|nil", raw, re.I):
         return 0.0, 1, False
     m = NUMBER_RE.search(raw)
+    pm = PAREN_NEG_RE.search(raw)
+    if pm and (not m or pm.start() <= m.start()):
+        nm = NUMBER_RE.search(pm.group(0))
+        if nm:
+            try:
+                val, dec = parse_number(nm.group(0))
+            except ValueError:
+                return None, None, False
+            return (-abs(val) if val != 0.0 else 0.0), dec, False
     if not m:
         return None, None, False
     token = m.group(0)
@@ -162,7 +181,10 @@ def parse_value_cell(cell):
         token = token[1:]
     if token.endswith(")") and not token.startswith("("):
         token = token[:-1]
-    val, dec = parse_number(token)
+    try:
+        val, dec = parse_number(token)
+    except ValueError:
+        return None, None, False
     return val, dec, False
 
 
@@ -1063,23 +1085,43 @@ def render_report(result):
 
 
 def _read_regular(path):
-    if os.path.islink(path):
-        raise ValuationError("refusing symlink: %s" % path)
-    if not os.path.isfile(path):
-        raise ValuationError("file not found: %s" % path)
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        return fh.read()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValuationError("refusing symlink: %s" % path)
+        if exc.errno == errno.ENOENT:
+            raise ValuationError("file not found: %s" % path)
+        raise ValuationError("cannot read %s: %s" % (path, exc))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValuationError("not a regular file: %s" % path)
+        return fh.read().decode("utf-8", errors="replace")
 
 
 def _write_regular(path, text):
     parent = os.path.dirname(os.path.abspath(path))
     if os.path.islink(parent):
         raise ValuationError("refusing symlinked output directory: %s" % parent)
-    os.makedirs(parent, exist_ok=True)
-    if os.path.islink(path):
-        raise ValuationError("refusing symlinked output file: %s" % path)
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as exc:
+        raise ValuationError("cannot create output directory %s: %s" % (parent, exc))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o666)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValuationError("refusing symlinked output file: %s" % path)
+        raise ValuationError("cannot write %s: %s" % (path, exc))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValuationError("output path is not a regular file: %s" % path)
+            fh.write(text)
+    except OSError as exc:
+        raise ValuationError("cannot write %s: %s" % (path, exc))
 
 
 def run_compute(project_dir, working_path=None, task_path=None, out_path=None, write_output=True):

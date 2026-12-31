@@ -311,6 +311,58 @@ class CliTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("symlink", proc.stderr)
 
+    def test_cli_reports_clean_error_when_out_parent_is_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "TASK.md"), "w", encoding="utf-8") as fh:
+                fh.write(BASE_TASK)
+            working_path = os.path.join(tmp, "working.md")
+            with open(working_path, "w", encoding="utf-8") as fh:
+                fh.write(BASE_WORKING)
+            blocker = os.path.join(tmp, "out")
+            with open(blocker, "w", encoding="utf-8") as fh:
+                fh.write("not a dir\n")
+
+            proc = subprocess.run(
+                [sys.executable, "-I", TOOL_PATH, "compute", "--project-dir", tmp, "--working", working_path],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("valuation.py: error:", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+
+
+class AdversarialParsingTests(unittest.TestCase):
+    def test_parenthesized_negatives_footnotes_and_overflow(self):
+        for raw, expected in [
+            ("(12.3m)", -12.3),
+            ("(12.3%)", -12.3),
+            ("($12.3)", -12.3),
+            ("(£12.3m)", -12.3),
+            ("(-4.5)", -4.5),
+            ("12.3 (1)", 12.3),
+            ("42.3 (note 4)", 42.3),
+        ]:
+            val, _dec, is_na = VAL.parse_value_cell(raw)
+            self.assertFalse(is_na, raw)
+            self.assertAlmostEqual(val, expected, places=6, msg=raw)
+        # Huge digit run overflows float -> reported cleanly, never raises.
+        val, _dec, is_na = VAL.parse_value_cell("9" * 400)
+        self.assertEqual((val, is_na), (None, False))
+        _h, _r, probs = VAL.parse_working("year_y: 2018\ncore | operating_profit | " + "9" * 400 + " | doc.md | 2018\n")
+        self.assertTrue(any("unparsable" in p for p in probs), probs)
+
+    def test_na_is_not_an_assumed_source_and_usx_c_minor_currencies_parse(self):
+        self.assertNotIn("n/a", VAL.ASSUMED_SOURCES)
+        _h, _r, probs = VAL.parse_working("year_y: 2018\ncore | maintenance_capex | 5.0 | n/a | n/a\n")
+        self.assertTrue(any("period" in p for p in probs), probs)
+
+        for price_str in ("400 USX", "400c"):
+            res = VAL.parse_task("The share price is %s and there are 100,000,000 shares in issue." % price_str)
+            self.assertTrue(res["minor_currency"], price_str)
+            self.assertAlmostEqual(res["price_major"], 4.0, places=6, msg=price_str)
+
 
 if __name__ == "__main__":
     unittest.main()
