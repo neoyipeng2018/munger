@@ -488,7 +488,8 @@ class HarnessFilesTest(unittest.TestCase):
                          [".claude/agents/incentives.md", ".claude/agents/inverter.md",
                           ".claude/hooks/answer_gate.py", ".claude/hooks/incentives.py",
                           ".claude/hooks/inversion.py", ".claude/hooks/read_before_stop.py",
-                          ".claude/settings.json"])
+                          ".claude/hooks/valuation.py", ".claude/settings.json",
+                          ".claude/tools/valuation.py"])
         for name in ("CLAUDE.md", "AGENTS.md"):
             self.assertFalse(os.path.exists(os.path.join(REPO, name)), name)
 

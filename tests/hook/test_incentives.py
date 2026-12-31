@@ -1167,7 +1167,7 @@ class TwoGatesTest(GateWorld):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
         event = self.pretool(tool, {key: path, "content": "memo"}, **extra)
         if cmd is None:
-            return self.run_hook("answer_gate", event)
+            cmd = '/usr/bin/python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py" inversion incentives'
         env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export,
                "TMPDIR": self.hook_tmp, "RIG_ADDITION_LOG": self.log_path}
         return subprocess.run(["/bin/sh", "-c", cmd], input=json.dumps(event), capture_output=True,
@@ -1458,13 +1458,14 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(entries("SessionStart"), [
             (None, cmd("inversion.py", "hint", 30)),
             (None, cmd("incentives.py", "order", 30)),
+            (None, cmd("valuation.py", "guide", 30)),
         ])
         self.assertEqual(entries("PreToolUse"), [
             ("Agent|Task", cmd("inversion.py", "prompt", 30)),
             ("*", cmd("inversion.py", "paths", 30)),
             ("Agent|Task", cmd("incentives.py", "brief", 30)),
             ("*", cmd("incentives.py", "limits", 30)),
-            ("Write|Edit|NotebookEdit", cmd("answer_gate.py", "inversion incentives", 120)),
+            ("Write|Edit|NotebookEdit", cmd("answer_gate.py", "inversion incentives valuation", 120)),
         ])
         self.assertEqual(entries("SubagentStop"), [
             ("inverter", cmd("inversion.py", "check", 60)),
