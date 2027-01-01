@@ -1,7 +1,7 @@
 {
   "sandbox": {
     "filesystem": {
-      "denyWrite": ["./out/postmortem.md", "./out/answer.md", "./out/paymap.md"]
+      "denyWrite": ["./out/postmortem.md", "./out/answer.md", "./out/paymap.md", "./out/moatmap.md"]
     }
   },
   "hooks": {
@@ -20,6 +20,15 @@
           {
             "type": "command",
             "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" order",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/moat.py\" order",
             "timeout": 30
           }
         ]
@@ -67,11 +76,31 @@
         ]
       },
       {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/moat.py\" brief",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/moat.py\" limits",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "Write|Edit|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives moat",
             "timeout": 120
           }
         ]
@@ -94,6 +123,16 @@
           {
             "type": "command",
             "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/incentives.py\" paymap",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "moat",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/moat.py\" moatmap",
             "timeout": 60
           }
         ]

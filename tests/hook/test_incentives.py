@@ -218,10 +218,11 @@ class World(unittest.TestCase):
             self.assertEqual(len(found), 1, sub)
             return found[0]
         found = []
+        script = "inversion.py" if sub in ("hint", "prompt", "paths", "check") else "incentives.py"
         for groups in settings["hooks"].values():
             for group in groups:
                 for hook in group["hooks"]:
-                    if hook["command"].rstrip().endswith(" " + sub):
+                    if script in hook["command"] and hook["command"].rstrip().endswith(" " + sub):
                         found.append(hook["command"])
         self.assertEqual(len(found), 1, sub)
         return found[0]
@@ -1167,7 +1168,7 @@ class TwoGatesTest(GateWorld):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
         event = self.pretool(tool, {key: path, "content": "memo"}, **extra)
         if cmd is None:
-            return self.run_hook("answer_gate", event)
+            cmd = "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives"
         env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "CLAUDE_PROJECT_DIR": self.export,
                "TMPDIR": self.hook_tmp, "RIG_ADDITION_LOG": self.log_path}
         return subprocess.run(["/bin/sh", "-c", cmd], input=json.dumps(event), capture_output=True,
@@ -1458,24 +1459,28 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(entries("SessionStart"), [
             (None, cmd("inversion.py", "hint", 30)),
             (None, cmd("incentives.py", "order", 30)),
+            (None, cmd("moat.py", "order", 30)),
         ])
         self.assertEqual(entries("PreToolUse"), [
             ("Agent|Task", cmd("inversion.py", "prompt", 30)),
             ("*", cmd("inversion.py", "paths", 30)),
             ("Agent|Task", cmd("incentives.py", "brief", 30)),
             ("*", cmd("incentives.py", "limits", 30)),
-            ("Write|Edit|NotebookEdit", cmd("answer_gate.py", "inversion incentives", 120)),
+            ("Agent|Task", cmd("moat.py", "brief", 30)),
+            ("*", cmd("moat.py", "limits", 30)),
+            ("Write|Edit|NotebookEdit", cmd("answer_gate.py", "inversion incentives moat", 120)),
         ])
         self.assertEqual(entries("SubagentStop"), [
             ("inverter", cmd("inversion.py", "check", 60)),
             ("incentives", cmd("incentives.py", "paymap", 60)),
+            ("moat", cmd("moat.py", "moatmap", 60)),
         ])
         self.assertEqual(entries("Stop"), [
             (None, cmd("read_before_stop.py", "", 60)),
         ])
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "SubagentStop"])
         self.assertEqual(self.settings["sandbox"], {"filesystem": {"denyWrite": [
-            "./out/postmortem.md", "./out/answer.md", "./out/paymap.md"]}})
+            "./out/postmortem.md", "./out/answer.md", "./out/paymap.md", "./out/moatmap.md"]}})
 
     def test_sandbox_denies_bash_writes_to_the_pay_map(self):
         self.assertIn("./out/paymap.md", self.settings["sandbox"]["filesystem"]["denyWrite"])
