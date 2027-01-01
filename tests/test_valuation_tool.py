@@ -46,7 +46,8 @@ core | revenue | 250.0 | 2018_annual_report_accounts.md | 2018
 balance | current_assets_ex_cash | 45.0 | 2018_annual_report_accounts.md | 2018
 balance | current_liabilities_ex_debt | 30.0 | 2018_annual_report_accounts.md | 2018
 balance | net_fixed_assets | 62.0 | 2018_annual_report_accounts.md | 2018
-balance | goodwill_and_acquired_intangibles | 110.0 | 2018_annual_report_accounts.md | 2018
+balance | goodwill | 110.0 | 2018_annual_report_accounts.md | 2018
+balance | other_intangible_assets | 7.0 | 2018_annual_report_accounts.md | 2018
 balance | cash_and_short_term_deposits | 24.0 | 2018_annual_report_accounts.md | 2018
 balance | operating_cash_needed | 5.0 | assumed | n/a
 balance | total_debt_and_leases | 48.0 | 2018_annual_report_accounts.md | 2018
@@ -138,8 +139,8 @@ class FormulaTests(unittest.TestCase):
             "core | maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018",
             "core | maintenance_capex | n/a | n/a | n/a",
         ).replace(
-            "balance | goodwill_and_acquired_intangibles | 110.0 | 2018_annual_report_accounts.md | 2018",
-            "balance | goodwill_and_acquired_intangibles | n/a | n/a | n/a",
+            "balance | goodwill | 110.0 | 2018_annual_report_accounts.md | 2018",
+            "balance | goodwill | n/a | n/a | n/a",
         )
         res = VAL.compute_valuation(working, BASE_TASK)
         m = res["metrics"]
@@ -362,6 +363,23 @@ class AdversarialParsingTests(unittest.TestCase):
             res = VAL.parse_task("The share price is %s and there are 100,000,000 shares in issue." % price_str)
             self.assertTrue(res["minor_currency"], price_str)
             self.assertAlmostEqual(res["price_major"], 4.0, places=6, msg=price_str)
+
+    def test_other_intangibles_are_recorded_but_never_counted(self):
+        base = VAL.compute_valuation(BASE_WORKING, BASE_TASK)["metrics"]
+        more = VAL.compute_valuation(BASE_WORKING.replace(
+            "other_intangible_assets | 7.0", "other_intangible_assets | 70.0"), BASE_TASK)["metrics"]
+        self.assertEqual(base, more)
+        self.assertAlmostEqual(base["invested_capital_incl_goodwill_m"], 187.0, places=4)
+
+    def test_retired_goodwill_name_is_refused_with_the_new_names(self):
+        _h, _r, problems = VAL.parse_working(
+            BASE_WORKING.replace("| goodwill |", "| goodwill_and_acquired_intangibles |"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("`goodwill`", problems[0])
+        self.assertIn("`other_intangible_assets`", problems[0])
+
+    def test_every_required_input_has_a_definition(self):
+        self.assertLessEqual(set(VAL.REQUIRED_BASE_INPUTS), set(VAL.INPUT_DEFINITIONS))
 
 
 if __name__ == "__main__":

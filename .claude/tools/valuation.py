@@ -66,7 +66,8 @@ BALANCE_INPUTS = (
     "current_assets_ex_cash",
     "current_liabilities_ex_debt",
     "net_fixed_assets",
-    "goodwill_and_acquired_intangibles",
+    "goodwill",
+    "other_intangible_assets",
     "cash_and_short_term_deposits",
     "operating_cash_needed",
     "total_debt_and_leases",
@@ -82,7 +83,8 @@ HISTORY_INPUTS = (
     "current_assets_ex_cash",
     "current_liabilities_ex_debt",
     "net_fixed_assets",
-    "goodwill_and_acquired_intangibles",
+    "goodwill",
+    "other_intangible_assets",
     "profit_for_the_year",
     "net_cash_from_operating_activities",
     "purchase_of_ppe",
@@ -93,6 +95,36 @@ HISTORY_INPUTS = (
 ALL_INPUTS = frozenset(CORE_INPUTS + OPTIONAL_CORE_INPUTS + BALANCE_INPUTS + HISTORY_INPUTS)
 # purchase_of_intangibles is required so that free cash flow never silently leaves it out.
 REQUIRED_BASE_INPUTS = CORE_INPUTS + ("purchase_of_intangibles",) + BALANCE_INPUTS
+
+# What belongs under each input. The SessionStart hint prints these beside the rows,
+# and the pre-answer gate quotes them when a number comes from another line.
+INPUT_DEFINITIONS = {
+    "operating_profit": "reported group operating profit, after exceptional items",
+    "depreciation_and_amortization": "total charge for the year; one row per printed line",
+    "purchase_of_ppe": "cash paid for property, plant and equipment",
+    "purchase_of_intangibles": "cash paid for software and capitalised development",
+    "maintenance_capex": "the spend the documents say keeps current capacity; n/a if none is stated",
+    "net_cash_from_operating_activities": "the cash flow statement total",
+    "profit_for_the_year": "profit after tax",
+    "tax_charge": "total tax charge in the income statement",
+    "profit_before_tax": "reported, after exceptional items",
+    "other_non_cash_charges": "goodwill impairment charged in the year; leave the row out if none",
+    "current_assets_ex_cash": "inventories and trade and other receivables only, one row each; not total current assets",
+    "current_liabilities_ex_debt": "trade and other payables only; not provisions, tax, borrowings or total current liabilities",
+    "net_fixed_assets": "property, plant and equipment (and right-of-use assets if printed separately); never software or other intangibles",
+    "goodwill": "the goodwill line alone; never software, development or other intangibles",
+    "other_intangible_assets": "software, capitalised development and every intangible except goodwill; recorded, but left out of the calculation",
+    "cash_and_short_term_deposits": "cash and short-term deposits at the year end",
+    "operating_cash_needed": "cash the business needs to run; 0 unless there is a reason",
+    "total_debt_and_leases": "all borrowings and lease liabilities; one row per printed line",
+    "preferred_and_minority": "preference shares and non-controlling interests",
+    "pension_deficit": "net defined benefit liability in the balance sheet, before deferred tax",
+}
+# Names the ledger no longer accepts, with what to record instead.
+RETIRED_INPUTS = {
+    "goodwill_and_acquired_intangibles": "record the goodwill line under `goodwill` and software or other "
+    "intangible assets under `other_intangible_assets`",
+}
 
 # Thresholds for deterministic analytical flags.
 GOODWILL_SHARE_FLAG_PCT = 15.0
@@ -316,7 +348,8 @@ def parse_working(text):
 
         inp = norm_input(cells[1])
         if inp not in ALL_INPUTS:
-            problems.append("line %d: unknown input %r" % (lineno, cells[1]))
+            advice = RETIRED_INPUTS.get(inp)
+            problems.append("line %d: unknown input %r%s" % (lineno, cells[1], ": " + advice if advice else ""))
             continue
 
         val, dec, is_na = parse_value_cell(cells[2])
@@ -458,7 +491,7 @@ def _historical_ic(totals, year):
     ca = totals.get(("current_assets_ex_cash", year))
     cl = totals.get(("current_liabilities_ex_debt", year))
     nfa = totals.get(("net_fixed_assets", year))
-    gw = totals.get(("goodwill_and_acquired_intangibles", year))
+    gw = totals.get(("goodwill", year))
     if None in (ca, cl, nfa, gw):
         return None
     return max(0.0, ca - cl) + nfa + abs(gw)
@@ -551,7 +584,7 @@ def compute_valuation(working_text, task_text):
         ebit_ev_pct = (ebit / enterprise_value_m) * 100.0
 
     # 3. Spitznagel Capital Efficiency & Roundaboutness (C3, E5)
-    goodwill = _positive_mag(get("goodwill_and_acquired_intangibles"))
+    goodwill = _positive_mag(get("goodwill"))
     tax = _positive_mag(get("tax_charge"))
     pbt = get("profit_before_tax")
 
@@ -996,7 +1029,7 @@ def render_report(result):
         "| Metric | Value |",
         "|---|---|",
         "| Invested capital incl. goodwill (%s) | %s |" % (unit, _fmt_table(m["invested_capital_incl_goodwill_m"])),
-        "| Goodwill & acquired intangibles share of IC | %s |" % _fmt_table(m["goodwill_share_pct"], "%"),
+        "| Goodwill share of IC | %s |" % _fmt_table(m["goodwill_share_pct"], "%"),
         "| Effective tax rate | %s |" % _fmt_table(m["effective_tax_rate_pct"], "%"),
         "| NOPAT (%s) | %s |" % (unit, _fmt_table(m["nopat_m"])),
         "| Pre-tax ROIC incl. goodwill (EBIT / IC) | %s |" % _fmt_table(m["pre_tax_roic_incl_goodwill_pct"], "%"),

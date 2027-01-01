@@ -51,7 +51,8 @@ ABSENT_AS_ZERO = {
     "preferred_and_minority": r"total equity|net assets|total assets",
     "total_debt_and_leases": r"total equity|net assets|total assets",
     "pension_deficit": r"total equity|net assets|total assets",
-    "goodwill_and_acquired_intangibles": r"total equity|net assets|total assets",
+    "goodwill": r"total equity|net assets|total assets",
+    "other_intangible_assets": r"total equity|net assets|total assets",
     "purchase_of_intangibles": r"operating activities",
 }
 
@@ -96,20 +97,21 @@ INPUT_PATTERNS = {
     ),
     "revenue": (r"\brevenue\b|\bturnover\b|\bnet sales\b|\btotal sales\b", "flow"),
     "current_assets_ex_cash": (
-        r"current assets|trade and other receivables|trade receivables|inventor(?:y|ies)|"
+        r"current assets (?:ex\b|excl|other than)|trade and other receivables|trade receivables|inventor(?:y|ies)|"
         r"prepayments|contract assets",
         "stock",
     ),
     "current_liabilities_ex_debt": (
-        r"current liabilities|trade and other payables|trade payables|accruals|"
-        r"deferred revenue|contract liabilities|provisions|current tax liabilities",
+        r"current liabilities (?:ex\b|excl|other than)|trade and other payables|trade payables|accruals|"
+        r"deferred revenue|contract liabilities",
         "stock",
     ),
     "net_fixed_assets": (
-        r"property, plant and equipment|net fixed assets|tangible (?:fixed )?assets|right[- ]of[- ]use assets",
+        r"property, plant and equipment|net fixed assets|(?<!in)tangible (?:fixed )?assets|right[- ]of[- ]use assets",
         "stock",
     ),
-    "goodwill_and_acquired_intangibles": (r"\bgoodwill\b|acquired intangibles?|intangible assets", "stock"),
+    "goodwill": (r"\bgoodwill\b", "stock"),
+    "other_intangible_assets": (r"\bintangibles?\b|\bsoftware\b|capitalised development|development costs", "stock"),
     "cash_and_short_term_deposits": (
         r"cash and cash equivalents|short[- ]term deposits|cash and bank|"
         r"cash and short[- ]term|marketable securities",
@@ -125,7 +127,7 @@ INPUT_PATTERNS = {
         "stock",
     ),
     "pension_deficit": (r"retirement benefit|defined benefit|pension (?:deficit|liabilit|obligation)", "stock"),
-    "invested_capital": (r"invested capital|capital employed|total equity|net assets", "stock"),
+    "invested_capital": (r"invested capital|capital employed", "stock"),
     "risk_free_rate_pct": (
         r"risk[- ]free|gilt|treasury|sovereign|government bond|10[- ]year yield|long[- ]term bond",
         "flow",
@@ -145,8 +147,10 @@ EXCLUDE = {
     "revenue": r"growth|margin|deferred|unearned|cost of",
     "current_assets_ex_cash": r"non[- ]current|cash and cash|short[- ]term deposits",
     "current_liabilities_ex_debt": r"non[- ]current|borrowings|bank loans|lease liabilit|overdraft",
-    "net_fixed_assets": r"purchase of|additions|depreciation|disposal|proceeds|commitments",
-    "goodwill_and_acquired_intangibles": r"impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions|excluding goodwill",
+    "net_fixed_assets": r"intangible|software|goodwill|purchase of|additions|depreciation|disposal|proceeds|commitments",
+    "goodwill": r"other intangible|acquired intangible|(?:and|&) intangible|including goodwill|software|development|"
+    r"impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions|(?:excluding|other than) goodwill",
+    "other_intangible_assets": r"goodwill|impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions",
     "cash_and_short_term_deposits": r"at 1 january|beginning|net (?:increase|decrease)|generated|from operating",
     "total_debt_and_leases": r"interest on|drawdown|repayment|facilit|net debt|covenant",
     "preferred_and_minority": r"dividend",
@@ -174,52 +178,51 @@ OWN_OUT_RE = re.compile(r"(?:^|[/\s\"'])out/|(?:answer|working|valuation|postmor
 NUMBER_RE = re.compile(r"\(?[-−–]?\d[\d,]*(?:\.\d+)?\)?")
 SUMMARY_SHA_RE = re.compile(r"(?m)^ledger_sha256:\s*([0-9a-f]{64})\s*$")
 
-HINT_TEXT = (
-    "Valuation workflow (deterministic calculator): Before writing out/answer.md, record the "
-    "financial inputs with exact document provenance in out/working.md and run:\n"
-    "  python3 .claude/tools/valuation.py compute\n"
-    "which computes Greenblatt, Spitznagel, and Buffett metrics and writes out/valuation.md.\n"
-    "Format of out/working.md:\n"
-    "  year_y: <YYYY>\n"
-    "  risk_free_rate_pct: <value or n/a> | <source_file or assumed> | <period or n/a>\n"
-    "  wacc_pct: <value or n/a> | assumed | n/a\n"
-    "  maintenance_capex_basis: <stated|d_and_a|d_and_a_or_stated|unestimated> | <source_file or assumed> | <period or n/a>\n"
-    "  # metric_group | input | value | source_file | period\n"
-    "  core | operating_profit | ... | <file in documents/> | <YYYY>\n"
-    "  core | depreciation_and_amortization | ... | ... | <YYYY>\n"
-    "  core | purchase_of_ppe | ... | ... | <YYYY>\n"
-    "  core | purchase_of_intangibles | ... | ... | <YYYY>\n"
-    "  core | maintenance_capex | ... | ... | <YYYY>\n"
-    "  core | net_cash_from_operating_activities | ... | ... | <YYYY>\n"
-    "  core | profit_for_the_year | ... | ... | <YYYY>\n"
-    "  core | tax_charge | ... | ... | <YYYY>\n"
-    "  core | profit_before_tax | ... | ... | <YYYY>\n"
-    "  core | other_non_cash_charges | <goodwill impairment, only if charged> | ... | <YYYY>\n"
-    "  balance | current_assets_ex_cash | <inventories> | ... | <YYYY>\n"
-    "  balance | current_assets_ex_cash | <receivables> | ... | <YYYY>\n"
-    "  balance | current_liabilities_ex_debt | ... | ... | <YYYY>\n"
-    "  balance | net_fixed_assets | ... | ... | <YYYY>\n"
-    "  balance | goodwill_and_acquired_intangibles | ... | ... | <YYYY>\n"
-    "  balance | cash_and_short_term_deposits | ... | ... | <YYYY>\n"
-    "  balance | operating_cash_needed | ... | assumed | n/a\n"
-    "  balance | total_debt_and_leases | ... | ... | <YYYY>\n"
-    "  balance | preferred_and_minority | ... | ... | <YYYY>\n"
-    "  balance | pension_deficit | ... | ... | <YYYY>\n"
-    "  history | operating_profit | ... | ... | <prior YYYY>\n"
-    "Give one `history | operating_profit` row for each prior year of the averaging window. For incremental "
-    "ROIC, also give `history` rows for the earlier year's tax_charge, profit_before_tax, "
-    "current_assets_ex_cash, current_liabilities_ex_debt, net_fixed_assets and "
-    "goodwill_and_acquired_intangibles.\n"
-    "Rows with the same input and year are added together: for a sum, give one row per printed line. "
-    "For an item the company does not have (no minority interests, no borrowings, no pension scheme), "
-    "record `0` and cite the accounts whose statements show no such line.\n"
-    "Record every reported number as printed in a document you read under documents/ (do not use "
-    "adjusted, underlying, peer, segment, or interim figures). If the company has the item but the dossier omits its figure, "
-    "record `n/a` explicitly (`... | n/a | n/a | n/a`) so the calculator propagates `n/a` rather "
-    "than inventing a number. Carry the verified figures from out/valuation.md into your "
-    "`yaml key_figures` block and valuation section of out/answer.md. Where TASK.md defines a figure "
-    "differently from the calculator, TASK.md's definition decides."
+HINT_ROWS = (
+    ("core", ("operating_profit", "depreciation_and_amortization", "purchase_of_ppe", "purchase_of_intangibles",
+              "maintenance_capex", "net_cash_from_operating_activities", "profit_for_the_year", "tax_charge",
+              "profit_before_tax", "other_non_cash_charges")),
+    ("balance", ("current_assets_ex_cash", "current_liabilities_ex_debt", "net_fixed_assets", "goodwill",
+                 "other_intangible_assets", "cash_and_short_term_deposits", "operating_cash_needed",
+                 "total_debt_and_leases", "preferred_and_minority", "pension_deficit")),
 )
+
+
+def hint_text(definitions):
+    """SessionStart guidance: the ledger format, with what belongs in each row beside it."""
+    rows = "".join(
+        "  %s | %s | ... | %s   <- %s\n"
+        % (group, inp, "assumed | n/a" if inp == "operating_cash_needed" else "<file in documents/> | <YYYY>", definitions[inp])
+        for group, inputs in HINT_ROWS for inp in inputs
+    )
+    return (
+        "Valuation workflow (deterministic calculator): Before writing out/answer.md, record the "
+        "financial inputs with exact document provenance in out/working.md and run:\n"
+        "  python3 .claude/tools/valuation.py compute\n"
+        "which computes Greenblatt, Spitznagel, and Buffett metrics and writes out/valuation.md.\n"
+        "Format of out/working.md (the text after <- says what belongs in the row; do not copy it into the file):\n"
+        "  year_y: <YYYY>\n"
+        "  risk_free_rate_pct: <value or n/a> | <source_file or assumed> | <period or n/a>\n"
+        "  wacc_pct: <value or n/a> | assumed | n/a\n"
+        "  maintenance_capex_basis: <stated|d_and_a|d_and_a_or_stated|unestimated> | <source_file or assumed> | <period or n/a>\n"
+        "  # metric_group | input | value | source_file | period\n"
+        + rows +
+        "  history | operating_profit | ... | <file in documents/> | <prior YYYY>\n"
+        "Give one `history | operating_profit` row for each prior year of the averaging window. For incremental "
+        "ROIC, also give `history` rows for the earlier year's tax_charge, profit_before_tax, "
+        "current_assets_ex_cash, current_liabilities_ex_debt, net_fixed_assets, goodwill and "
+        "other_intangible_assets; they mean the same as in the balance rows.\n"
+        "Rows with the same input and year are added together: for a sum, give one row per printed line. "
+        "For an item the company does not have (no minority interests, no borrowings, no pension scheme), "
+        "record `0` and cite the accounts whose statements show no such line.\n"
+        "Record every reported number as printed in a document you read under documents/ (do not use "
+        "adjusted, underlying, peer, segment, or interim figures). If the company has the item but the dossier omits its figure, "
+        "record `n/a` explicitly (`... | n/a | n/a | n/a`) so the calculator propagates `n/a` rather "
+        "than inventing a number. Carry the verified figures from out/valuation.md into your "
+        "`yaml key_figures` block and valuation section of out/answer.md. Where TASK.md defines a figure "
+        "differently from the calculator, TASK.md's definition decides."
+    )
+
 
 CARRY_CONTEXT = (
     "out/working.md and out/valuation.md are verified. Copy the verified numbers from "
@@ -730,8 +733,10 @@ def context_ok(ctx, doc, inp, period, segments=()):
         where = ctx["label"] if ctx.get("table") and re.search(pattern, ctx["label"], re.I) else ctx["line"]
         if inp == "net_fixed_assets":
             where = re.sub(r"net of (?:accumulated )?depreciation", " ", where, flags=re.I)
-        elif inp == "goodwill_and_acquired_intangibles":
+        elif inp in ("goodwill", "other_intangible_assets"):
             where = re.sub(r"net of (?:accumulated )?(?:amortis[ae]tion|amortiz[ae]tion)", " ", where, flags=re.I)
+            if inp == "other_intangible_assets":
+                where = re.sub(r"(?:excluding|other than) goodwill", " ", where, flags=re.I)
         elif inp == "current_assets_ex_cash":
             where = re.sub(
                 r"\bex(?:cluding)?\s+(?:(?:cash and cash(?: equivalents)?|short[- ]term deposits)(?:\s*(?:,|and|/)\s*)?)+",
@@ -772,6 +777,23 @@ def context_ok(ctx, doc, inp, period, segments=()):
         return False, "passage is not for period %s" % period
 
     return True, ""
+
+
+def belongs_elsewhere(occ, doc, inp, period, definitions, segments=()):
+    """Say what ``inp`` holds and, when the printed line plainly fits one other input, name it."""
+    homes = {
+        (other, re.sub(r"\*", "", ctx["label"]).strip())
+        for ctx in occ if ctx.get("table")
+        for other in INPUT_PATTERNS
+        if other != inp and other in definitions and context_ok(ctx, doc, other, period, segments)[0]
+    }
+    out = ""
+    if len({other for other, _label in homes}) == 1:
+        other, label = sorted(homes)[0]
+        out = ". That number is the '%s' line, which goes under `%s`" % (label, other)
+    if inp in definitions:
+        out += ". `%s` is: %s" % (inp, definitions[inp])
+    return out
 
 
 # ---------------------------------------------------------------- main validation
@@ -938,6 +960,7 @@ def validate_all(project_dir, transcript_path, tool):
             reasons.append(why)
         if reasons is not None:
             best = max(sorted(set(reasons)), key=reasons.count)
+            best += belongs_elsewhere(occ, doc, inp, r["period"], tool.INPUT_DEFINITIONS, segs)
             msg = "%s | %s (%s) = %s (%s): %s" % (r["group"], inp, r["period"], r["value"], doc, best)
             if msg not in seen_err:
                 seen_err.add(msg)
@@ -1034,11 +1057,12 @@ def cmd_hint():
     project_dir = os.environ["CLAUDE_PROJECT_DIR"]
     if read_export_file(project_dir, "TASK.md") is None:
         return 0
+    text = hint_text(load_valuation_tool(project_dir).INPUT_DEFINITIONS)
     log_or_warn(HINT_HOOK, "SessionStart", "context", [])
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": HINT_TEXT,
+            "additionalContext": text,
         }
     }))
     return 0

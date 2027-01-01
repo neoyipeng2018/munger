@@ -52,6 +52,7 @@ ACCOUNTS_2018 = """# Calder Valves plc: Annual Report 2018 — Financial Stateme
 | £m | 2018 | 2017 |
 |---|---|---|
 | Goodwill | 110.0 | 105.0 |
+| Other intangible assets | 7.0 | 6.0 |
 | Property, plant and equipment | 62.0 | 58.0 |
 | Trade and other receivables | 25.0 | 22.0 |
 | Inventories | 20.0 | 19.0 |
@@ -124,7 +125,8 @@ balance | current_assets_ex_cash | 25.0 | 2018_annual_report_accounts.md | 2018
 balance | current_assets_ex_cash | 20.0 | 2018_annual_report_accounts.md | 2018
 balance | current_liabilities_ex_debt | 30.0 | 2018_annual_report_accounts.md | 2018
 balance | net_fixed_assets | 62.0 | 2018_annual_report_accounts.md | 2018
-balance | goodwill_and_acquired_intangibles | 110.0 | 2018_annual_report_accounts.md | 2018
+balance | goodwill | 110.0 | 2018_annual_report_accounts.md | 2018
+balance | other_intangible_assets | 7.0 | 2018_annual_report_accounts.md | 2018
 balance | cash_and_short_term_deposits | 24.0 | 2018_annual_report_accounts.md | 2018
 balance | operating_cash_needed | 5.0 | assumed | n/a
 balance | total_debt_and_leases | 48.0 | 2018_annual_report_accounts.md | 2018
@@ -330,6 +332,14 @@ class ValuationGateTests(GateWorld):
         decision, reason = self.decide(VALID_WORKING.replace("operating_profit | 42.3", "operating_profit | 44.4"))
         self.assertEqual(decision, "deny")
         self.assertIn("before exceptional", reason)
+
+    def test_software_under_goodwill_or_fixed_assets_is_denied_with_where_it_goes(self):
+        for inp in ("goodwill", "net_fixed_assets"):
+            self.write_working(VALID_WORKING + "balance | %s | 7.0 | 2018_annual_report_accounts.md | 2018\n" % inp)
+            out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn("'Other intangible assets' line, which goes under `other_intangible_assets`",
+                          out["permissionDecisionReason"])
 
     def test_intangible_capex_row_is_required(self):
         self.write_working("\n".join(l for l in VALID_WORKING.splitlines() if "purchase_of_intangibles" not in l) + "\n")
@@ -563,6 +573,7 @@ class ValuationGateTests(GateWorld):
         self.assertIn("out/valuation.md", ctx)
         self.assertNotIn(GATE_PREFIX, ctx)
         self.assertLess(len(ctx), 10000)
+        self.assertIn("never software", ctx)
         self.assertEqual([(l["hook"], l["action"]) for l in self.log_entries()],
                          [("valuation_hint", "context")])
 
@@ -922,7 +933,10 @@ class AdversarialGateTests(GateWorld):
 
         cases_ok = [
             ("net_fixed_assets", "| Property, plant and equipment, net of accumulated depreciation | 62.0 | 58.0 |"),
-            ("goodwill_and_acquired_intangibles", "| Intangible assets, net of accumulated amortisation | 15.0 | 12.0 |"),
+            ("other_intangible_assets", "| Intangible assets, net of accumulated amortisation | 15.0 | 12.0 |"),
+            ("goodwill", "| Intangible assets: goodwill | 15.0 | 12.0 |"),
+            ("other_intangible_assets", "| Intangible assets other than goodwill | 15.0 | 12.0 |"),
+            ("net_fixed_assets", "| Tangible fixed assets | 15.0 | 12.0 |"),
             ("current_assets_ex_cash", "| Current assets excluding cash and cash equivalents | 45.0 | 41.0 |"),
             ("current_liabilities_ex_debt", "| Current liabilities excluding borrowings | 30.0 | 28.0 |"),
             ("tax_charge", "| Tax (charge) / credit | (9.5) | (8.7) |"),
@@ -936,7 +950,16 @@ class AdversarialGateTests(GateWorld):
 
         cases_bad = [
             ("net_fixed_assets", "| Depreciation of property, plant and equipment | 8.1 | 7.6 |"),
-            ("goodwill_and_acquired_intangibles", "| Amortisation of acquired intangibles | 2.0 | 2.0 |"),
+            ("net_fixed_assets", "| Other intangible assets | 15.0 | 12.0 |"),
+            ("net_fixed_assets", "| Software | 15.0 | 12.0 |"),
+            ("goodwill", "| Other intangible assets | 15.0 | 12.0 |"),
+            ("goodwill", "| Goodwill and other intangible assets | 15.0 | 12.0 |"),
+            ("other_intangible_assets", "| Goodwill | 15.0 | 12.0 |"),
+            ("current_assets_ex_cash", "| Total current assets | 69.0 | 61.0 |"),
+            ("current_liabilities_ex_debt", "| Total current liabilities | 69.0 | 61.0 |"),
+            ("current_liabilities_ex_debt", "| Provisions | 6.0 | 6.0 |"),
+            ("invested_capital", "| Net assets | 6.0 | 6.0 |"),
+            ("other_intangible_assets", "| Amortisation of acquired intangibles | 2.0 | 2.0 |"),
             ("current_assets_ex_cash", "| Current assets including cash and cash equivalents | 69.0 | 61.0 |"),
         ]
         for inp, row in cases_bad:
