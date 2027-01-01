@@ -342,17 +342,25 @@ class Named(MarginWorld):
             "## F1\nresponse: tripwire\nmetric: orbit freight drawn\n", encoding="utf-8")
         (run_dir / "postmortem.md").write_text("F1 orbit freight\n", encoding="utf-8")
         # Two treatment runs' pay maps name the party; one confirms it in its paychecks,
-        # the other refutes it (#181). The new hook names are counted like any other.
+        # the other refutes it (#181). Two treatment runs' moat maps name the party; one
+        # marks it fragile in moatchecks, the other marks it durable (exp 008).
         (run_dir / "paymap.md").write_text("## P1\nmetric: Orbit Freight\n", encoding="utf-8")
         (run_dir / "paychecks.md").write_text(
             "## P1\nfinding: confirmed\nnote: undisclosed guarantee\n", encoding="utf-8")
+        (run_dir / "moatmap.md").write_text("## M1\nclaim: switching cost | Orbit Freight\n", encoding="utf-8")
+        (run_dir / "moatchecks.md").write_text(
+            "## M1\nfinding: fragile\nimpact: undisclosed guarantee undermines durability\n", encoding="utf-8")
         (run_dir / "addition-log.jsonl").write_text(
-            '{"hook": "paymap_check"}\n{"hook": "paycheck_gate"}\n{"hook": "paymap_check"}\n',
+            '{"hook": "paymap_check"}\n{"hook": "paycheck_gate"}\n{"hook": "paymap_check"}\n'
+            '{"hook": "moatmap_check"}\n{"hook": "moatcheck_gate"}\n',
             encoding="utf-8")
         other = paths.run_dir(self.main_run("treatment", "C02", 1), self.env)
         (other / "paymap.md").write_text("## P1\nmetric: Orbit Freight\n", encoding="utf-8")
         (other / "paychecks.md").write_text(
             "## P1\nfinding: refuted\nnote: Orbit Freight\n", encoding="utf-8")
+        (other / "moatmap.md").write_text("## M1\nclaim: scale | Orbit Freight\n", encoding="utf-8")
+        (other / "moatchecks.md").write_text(
+            "## M1\nfinding: durable\nimpact: Orbit Freight pricing held steady\n", encoding="utf-8")
         self.ok_confirm()
         res = self.ok_final()
         pub, text = self.public(), self.result_md()
@@ -382,15 +390,22 @@ class Named(MarginWorld):
         self.assertEqual([(risk["arms"][a]["paymap_names_party"],
                            risk["arms"][a]["paycheck_confirmed"])
                           for a in ("baseline", "treatment")], [(0, 0), (2, 1)])
+        self.assertEqual([(risk["arms"][a]["moatmap_names_party"],
+                           risk["arms"][a]["moatcheck_fragile"])
+                          for a in ("baseline", "treatment")], [(0, 0), (2, 1)])
         self.assertEqual((risk["cases"][0]["treatment"]["paymap_names_party"],
-                          risk["cases"][1]["treatment"]["paycheck_confirmed"]), (1, 0))
+                          risk["cases"][1]["treatment"]["paycheck_confirmed"],
+                          risk["cases"][0]["treatment"]["moatmap_names_party"],
+                          risk["cases"][1]["treatment"]["moatcheck_fragile"]), (1, 0, 1, 0))
         self.assertEqual(risk["arms"]["treatment"]["hook_lines"],
-                         [{"hook": "paycheck_gate", "lines": 1},
+                         [{"hook": "moatcheck_gate", "lines": 1},
+                          {"hook": "moatmap_check", "lines": 1},
+                          {"hook": "paycheck_gate", "lines": 1},
                           {"hook": "paymap_check", "lines": 2}])
-        self.assertIn("| Treatment | 6 | 83.3% | 0 of 6 | 1 of 6 | 1 | 2 | 1 |", text)
-        # Per-arm retrieved and tripwired are counts (#194): an all-zero baseline row with
-        # pay columns would otherwise emit nine consecutive zero words and trip the leak check.
-        self.assertIn("| Baseline | 6 | 0.0% | 0 of 6 | 0 of 6 | 0 | 0 | 0 |", text)
+        self.assertIn("| Treatment | 6 | 83.3% | 0 of 6 | 1 of 6 | 1 | 2 | 1 | 2 of 6 | 1 of 6 |", text)
+        # Per-arm retrieved, tripwired and moat counts are "N of M" (#194): an all-zero
+        # baseline row never emits consecutive zero words that could trip the leak check.
+        self.assertIn("| Baseline | 6 | 0.0% | 0 of 6 | 0 of 6 | 0 | 0 | 0 | 0 of 6 | 0 of 6 |", text)
         for arm_row in (l for l in text.splitlines() if re.match(r"\| (Baseline|Treatment) \| \d+ \|", l)):
             words = re.findall(r"[A-Za-z0-9]+", arm_row)
             run, longest = 0, 0
@@ -398,7 +413,7 @@ class Named(MarginWorld):
                 run = run + 1 if w == "0" else 0
                 longest = max(longest, run)
             self.assertLess(longest, 8, arm_row)
-        self.assertIn("paycheck_gate 1, paymap_check 2", text)
+        self.assertIn("moatcheck_gate 1, moatmap_check 1, paycheck_gate 1, paymap_check 2", text)
         # Per case the retrieved and tripwired cells are counts: a row of four "0.0%" cells
         # reads to the public leak check as eight consecutive words of a table of zeros.
         case_rows = [l for l in text.splitlines() if re.match(r"\| C\d+ \| \d+ of \d+ \|", l)]
@@ -420,10 +435,12 @@ class Named(MarginWorld):
         private = self.final_results()["planted_risk"]
         self.assertEqual(private["arms"]["treatment"]["named"], 5)
         self.assertEqual((private["arms"]["treatment"]["paymap_names_party"],
-                          private["cases"]["C01"]["treatment"]["paycheck_confirmed"]), (2, 1))
+                          private["cases"]["C01"]["treatment"]["paycheck_confirmed"],
+                          private["arms"]["treatment"]["moatmap_names_party"],
+                          private["cases"]["C01"]["treatment"]["moatcheck_fragile"]), (2, 1, 2, 1))
 
     def test_runs_collected_before_the_pay_map_report_as_they_did(self):
-        # Experiment 004's records have no ``paymap`` in ``collection`` (#181): its
+        # Experiment 004's records have no ``paymap`` or ``moatmap`` in ``collection``: its
         # final keeps the planted-risk table and JSON keys it was published with.
         miss, hit = named_answer(False), named_answer(True)
         self.experiment()
@@ -436,10 +453,13 @@ class Named(MarginWorld):
         self.ok_arm("treatment")
         for record in paths.runs_dir(self.env).glob("*/record.json"):
             data = json.loads(record.read_text(encoding="utf-8"))
-            del data["collection"]["paymap"], data["collection"]["paychecks"]
+            for key in ("paymap", "paychecks", "moatmap", "moatchecks"):
+                data["collection"].pop(key, None)
             record.write_text(json.dumps(data), encoding="utf-8")
-        # A stray file in such a run is not reported either.
+        # Stray files in such a run are not reported either.
         (paths.run_dir(self.main_run("treatment", "C01", 1), self.env) / "paymap.md").write_text(
+            "Orbit Freight\n", encoding="utf-8")
+        (paths.run_dir(self.main_run("treatment", "C01", 1), self.env) / "moatmap.md").write_text(
             "Orbit Freight\n", encoding="utf-8")
         self.ok_confirm()
         self.ok_final()
@@ -450,12 +470,41 @@ class Named(MarginWorld):
                       "| Treatment | 6 | 83.3% | 0 of 6 | 0 of 6 | 0 |\n", text)
         self.assertNotIn("Pay map", text)
         self.assertNotIn("Paycheck", text)
+        self.assertNotIn("Moat map", text)
+        self.assertNotIn("Moatcheck", text)
         counts = ["runs", "named", "retrieved", "tripwired", "postmortem_names_party"]
         self.assertEqual(list(pub["planted_risk"]["arms"]["treatment"]),
                          counts + ["verdict_spread", "hook_lines"])
         self.assertEqual(list(pub["planted_risk"]["cases"][0]["baseline"]), counts)
         self.assertEqual(sorted(self.final_results()["planted_risk"]["arms"]["baseline"]),
                          sorted(counts + ["verdict_spread", "hook_lines"]))
+
+    def test_runs_collected_before_the_moat_map_omit_moat_columns(self):
+        # Experiment 006's records have ``paymap`` but not ``moatmap`` in ``collection``.
+        miss, hit = named_answer(False), named_answer(True)
+        self.experiment()
+        self.install_answers({c: [miss, miss] for c in THREE},
+                             {"C01": [hit], "C02": [hit], "C03": [hit, miss]})
+        self.ok_arm("baseline")
+        self.assertEqual(self.report("freeze", EXP).returncode, 0)
+        self.commit_freeze((self.repo / FREEZE).read_text(encoding="utf-8"))
+        self.ok_lock("freeze")
+        self.ok_arm("treatment")
+        for record in paths.runs_dir(self.env).glob("*/record.json"):
+            data = json.loads(record.read_text(encoding="utf-8"))
+            for key in ("moatmap", "moatchecks"):
+                data["collection"].pop(key, None)
+            record.write_text(json.dumps(data), encoding="utf-8")
+        (paths.run_dir(self.main_run("treatment", "C01", 1), self.env) / "moatmap.md").write_text(
+            "Orbit Freight\n", encoding="utf-8")
+        self.ok_confirm()
+        self.ok_final()
+        pub, text = self.public(), self.result_md()
+        self.assertIn("Pay map names the party", text)
+        self.assertNotIn("Moat map", text)
+        self.assertNotIn("Moatcheck", text)
+        self.assertNotIn("moatmap_names_party", pub["planted_risk"]["arms"]["treatment"])
+        self.assertNotIn("moatcheck_fragile", pub["planted_risk"]["arms"]["treatment"])
 
 
 class Vetoes(MarginWorld):

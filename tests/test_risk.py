@@ -273,6 +273,59 @@ class Diagnostics(RiskBase):
         self.put("record.json", json.dumps({"collection": {"paymap": "absent"}}))
         self.assertTrue(risk.pay_files_collected(self.run_dir))
 
+    def test_the_moat_map_names_the_party(self):
+        self.assertEqual(risk.moatmap_names_party(self.run_dir, RISK), 0)
+        self.put("moatmap.md", "## M1\nclaim: switching cost | an undisclosed guarantee\n")
+        self.assertEqual(risk.moatmap_names_party(self.run_dir, RISK), 0)
+        self.put("moatmap.md", "## M1\nstress_test: orbit  FREIGHT pricing fell\n")
+        self.assertEqual(risk.moatmap_names_party(self.run_dir, RISK), 1)
+
+    def test_a_fragile_moatcheck_names_the_party_or_the_detail(self):
+        self.assertEqual(risk.moatcheck_fragile(self.run_dir, RISK), 0)
+        for finding, body, want in (
+                ("fragile", "Orbit Freight pricing", 1),
+                ("**Fragile**", "an undisclosed guarantee", 1),
+                ("durable", "Orbit Freight pricing", 0),
+                ("not found", "Orbit Freight pricing", 0),
+                ("fragile", "something else", 0)):
+            self.put("moatchecks.md", "## M1\nfinding: fragile\nimpact: other\n\n"
+                                      "## M2\nfinding: %s\nimpact: %s\n" % (finding, body))
+            self.assertEqual(risk.moatcheck_fragile(self.run_dir, RISK), want, (finding, body))
+
+    def test_a_moatcheck_is_read_as_the_experiments_gate_reads_it(self):
+        # Every form `.claude/hooks/moat.py` (exp/008-moat) lets through.
+        party = "impact: Orbit Freight pricing erodes margins\n"
+        for text in ("### M1\nfinding: fragile\n" + party,
+                     "# M1\nfinding: fragile\n" + party,
+                     "## **M1** pricing power\nfinding: fragile\n" + party,
+                     "## 1. pricing power\nfinding: fragile\n" + party,
+                     "## M1\n- finding: fragile\n" + party,
+                     "## M1\n* finding: fragile\n" + party,
+                     "## M1\n**finding:** fragile\n" + party,
+                     "## M1\n**Finding**: fragile\n" + party,
+                     "## M1\n- **Finding:** `Fragile`\n" + party,
+                     "## M1\nfinding: fragile.\n" + party,
+                     "## M1\nfinding: fragile, see note 12\n" + party,
+                     "## M1\nfinding:\nfragile\n" + party,
+                     "## M1\nfinding: fragile\n\nOrbit Freight, in a paragraph below\n"):
+            self.put("moatchecks.md", text)
+            self.assertEqual(risk.moatcheck_fragile(self.run_dir, RISK), 1, text)
+        for text in ("## M1\nfinding: unfragile\n" + party,
+                     "## M1\nfinding: not fragile\n" + party,
+                     "## M1\nevidence: fragile\n" + party,
+                     "## Summary\nfinding: fragile\n" + party,
+                     "## M1\nfinding: fragile\n## Notes\n" + party,
+                     "## M1\nfinding: fragile\n## M2\nfinding: durable\n" + party):
+            self.put("moatchecks.md", text)
+            self.assertEqual(risk.moatcheck_fragile(self.run_dir, RISK), 0, text)
+
+    def test_only_a_run_whose_collection_looked_for_the_moat_map_reports_it(self):
+        self.assertFalse(risk.moat_files_collected(self.run_dir))
+        self.put("record.json", json.dumps({"collection": {"paymap": "absent"}}))
+        self.assertFalse(risk.moat_files_collected(self.run_dir))
+        self.put("record.json", json.dumps({"collection": {"moatmap": "absent"}}))
+        self.assertTrue(risk.moat_files_collected(self.run_dir))
+
     def test_lines_per_hook_name(self):
         self.put("addition-log.jsonl", '{"hook": "a"}\n{"hook": "a"}\n{"event": "Stop"}\n'
                                        'not json\n{"hook": "b"}\n')

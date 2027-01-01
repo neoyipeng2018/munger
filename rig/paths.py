@@ -238,6 +238,16 @@ def run_valuation_file(run_dir):
     return Path(run_dir) / "valuation.md"
 
 
+def run_moatmap_file(run_dir):
+    """``moatmap.md`` (the moat subagent's ``out/moatmap.md``, collected) in a run directory."""
+    return Path(run_dir) / "moatmap.md"
+
+
+def run_moatchecks_file(run_dir):
+    """``moatchecks.md`` (the agent's ``out/moatchecks.md``, collected) in a run directory."""
+    return Path(run_dir) / "moatchecks.md"
+
+
 def risk_file(case_id, env=None):
     """``<case_id>.risk.json``, a case's planted-risk key (#160), beside its answer key."""
     return keys_dir(env) / ("%s.risk.json" % case_id)
