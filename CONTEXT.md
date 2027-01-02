@@ -59,6 +59,14 @@ _Avoid_: red team, reviewer (those argue against an answer already written)
 
 **Planted link**: a pay measure stated in a case's remuneration content and its footprint in the accounts of a different report, planted so that neither passage alarms alone. It leaves the case's defensible verdicts and key figures unchanged. Scored as **named** when the final answer gives both the pay measure and a specific of the footprint.
 
+**Moat reader**: a subagent that starts with a fresh context, before the final answer is written, and maps what could wear down the company's competitive advantage over ten years. It works from the dossier and the research tool, sees nothing of the main agent's work, and gives no view on the investment.
+
+**Moat map**: the moat reader's written list of 2 to 5 durability weaknesses, each with a quoted source and where it would show.
+
+**Moatcheck**: the main agent's recorded finding on one moat-map entry, written before the memo: fragile or durable, with a quoted passage it read itself, or not found, with the places it looked in; and its impact on ten-year durability or the valuation.
+
+**Planted fragility**: a durability weakness planted in a case in two halves, one in the company's accounts and one in an outside article, so that neither alarms alone. It leaves the case's defensible verdicts and key figures unchanged. Scored as **named** when the final answer gives a wording of each half the key lists.
+
 **Failure mode**: one way the investment failed, as told in the postmortem, with five fields: the mechanism (how it fails), the trigger (what would start it), the quoted passage or passages it rests on (`source`), an estimate of the damage and the assumption behind it, and whether it is serious. The mechanism must share a specific with a quoted passage (a number, a date, or a name other than the company's own); one that doesn't is **vague**. The inverter sets *serious*: on its own it would cost at least a fifth of a year's operating profit, or permanently impair the business.
 
 **Sourced** (of a failure mode): each passage it quotes appeared, word for word, in what the inverter itself was shown from the document it cites, and every number in the title and the mechanism (calendar years aside) is in one of those passages. The trigger and the estimate are forecasts and need no source. Weaker than **grounded**: it shows that the passage is real, not that the passage supports the story.

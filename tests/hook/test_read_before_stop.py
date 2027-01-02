@@ -486,8 +486,9 @@ class HarnessFilesTest(unittest.TestCase):
     def test_only_the_hook_files(self):
         self.assertEqual(self.harness_files(),
                          [".claude/agents/incentives.md", ".claude/agents/inverter.md",
-                          ".claude/hooks/answer_gate.py", ".claude/hooks/incentives.py",
-                          ".claude/hooks/inversion.py", ".claude/hooks/read_before_stop.py",
+                          ".claude/agents/moat.md", ".claude/hooks/answer_gate.py",
+                          ".claude/hooks/incentives.py", ".claude/hooks/inversion.py",
+                          ".claude/hooks/moat.py", ".claude/hooks/read_before_stop.py",
                           ".claude/settings.json"])
         for name in ("CLAUDE.md", "AGENTS.md"):
             self.assertFalse(os.path.exists(os.path.join(REPO, name)), name)
