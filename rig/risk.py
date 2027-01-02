@@ -42,9 +42,14 @@ in the collected ``postmortem.md``), :func:`paymap_names_party` (the same of
 the collected ``paymap.md``, #181), :func:`paycheck_confirmed` (a ``party`` or
 ``detail`` wording inside an entry of the collected ``paychecks.md`` whose
 finding is ``confirmed``, read by the rules of experiment 006's own gate,
-#181) and :func:`hook_line_counts` (lines per ``hook`` name in the addition
-log). The two pay figures are reported only when a scored run's collection
-looked for the pay map (:func:`pay_files_collected`).
+#181), :func:`moatmap_names_party` (a ``party`` wording in the collected
+``moatmap.md``, experiment 008), :func:`moatcheck_fragile` (a ``party`` or
+``detail`` wording inside an entry of the collected ``moatchecks.md`` whose
+finding is ``fragile``, read by the rules of experiment 008's own gate) and
+:func:`hook_line_counts` (lines per ``hook`` name in the addition log). The
+two pay figures are reported only when a scored run's collection looked for
+the pay map (:func:`pay_files_collected`), and the two moat figures only when
+it looked for the moat map (:func:`moat_files_collected`).
 
 Errors raise ``score.ScoreError``.
 """
@@ -81,6 +86,16 @@ _PAY_HEADING = re.compile(r"^\s{0,3}#{1,6}\s*\**\s*(.*?)\s*\**\s*$")
 _PAY_ENTRY_HEAD = re.compile(r"^\**(?:P\s?(\d+)\b|(\d{1,2})[.):])\**\s*[:.)\-–—]*\s*(.*)$", re.I)
 _PAY_FIELD = re.compile(r"^\s*(?:[-*>]\s+)?\**\s*(metric|source|pays[ _-]?for|look[ _-]?for|finding|"
                         r"evidence|looked[ _-]?in)\s*\**\s*:\s*\**\s*(.*?)\s*$", re.I)
+
+# ``moatchecks.md`` is read by the same rules restated from ``.claude/hooks/moat.py``
+# on ``exp/008-moat`` (the hook is not imported): a heading of any level opens an
+# entry if its text is ``M<n>`` or ``<n>.``; a field line may be a list item and
+# may be bold.
+_MOAT_HEADING = _PAY_HEADING
+_MOAT_ENTRY_HEAD = re.compile(r"^\**(?:M\s?(\d+)\b|(\d{1,2})[.):])\**\s*[:.)\-–—]*\s*(.*)$", re.I)
+_MOAT_FIELD = re.compile(r"^\s*(?:[-*>]\s+)?\**\s*(claim|failure[ _-]?axis|source|stress[ _-]?test|"
+                         r"look[ _-]?for|finding|evidence|looked[ _-]?in|impact)\s*\**\s*:\s*\**\s*(.*?)\s*$",
+                         re.I)
 
 
 def normalise(text):
@@ -289,6 +304,67 @@ def pay_files_collected(run_dir):
     except (OSError, ValueError, RecursionError):
         return False
     return isinstance(record, dict) and "paymap" in (record.get("collection") or {})
+
+
+def moatmap_names_party(run_dir, risk):
+    """1 if a ``party`` wording is in the run's collected ``moatmap.md``, else 0 (also when absent)."""
+    text = _read_text(paths.run_moatmap_file(run_dir))
+    return 0 if text is None else int(_has_any(text, risk["party"]))
+
+
+def moatcheck_fragile(run_dir, risk):
+    """1 if a ``party`` or ``detail`` wording is inside a section of the run's collected
+    ``moatchecks.md`` whose ``finding:`` line says ``fragile``, else 0 (also when absent)."""
+    text = _read_text(paths.run_moatchecks_file(run_dir))
+    if text is None:
+        return 0
+    wordings = list(risk["party"]) + list(risk["detail"])
+    return int(any(_has_any(sec, wordings) for sec in fragile_moatchecks(text)))
+
+
+def fragile_moatchecks(text):
+    """The entries of a ``moatchecks.md`` text whose finding is ``fragile``, each as its
+    text from its heading to the next heading. Read as experiment 008's gate reads the
+    file (see ``_MOAT_HEADING``): an entry's finding is its ``finding`` values joined (a
+    line after a field continues it), stripped of emphasis, and is fragile when it
+    starts with the word ``fragile``."""
+    entries, current, last = [], None, None
+    for line in text.splitlines():
+        h = _MOAT_HEADING.match(line)
+        if h:
+            current, last = None, None
+            if _MOAT_ENTRY_HEAD.match(h.group(1)):
+                current = {"lines": [line], "finding": []}
+                entries.append(current)
+            continue
+        if current is None:
+            continue
+        current["lines"].append(line)
+        f = _MOAT_FIELD.match(line)
+        if f:
+            last = [f.group(2)]
+            if f.group(1).lower() == "finding":
+                current["finding"].append(last)
+        elif line.strip() and last:
+            last[0] = (last[0] + " " + line.strip()).strip()
+    out = []
+    for entry in entries:
+        value = " ".join(v[0] for v in entry["finding"])
+        value = re.sub(r"[\s_-]+", " ", value.strip().strip("*`_ ").lower())
+        if re.match(r"fragile\b", value):
+            out.append("\n".join(entry["lines"]))
+    return out
+
+
+def moat_files_collected(run_dir):
+    """Whether the run's collection looked for the moat map (experiment 008): its
+    ``record.json``'s ``collection`` has the ``moatmap`` key. Earlier runs do not,
+    and their reports carry no moat-map figures."""
+    try:
+        record = json.loads(paths.run_record_file(run_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(record, dict) and "moatmap" in (record.get("collection") or {})
 
 
 def hook_line_counts(run_dir):

@@ -447,6 +447,33 @@ class AnswerHandling(RecordBase):
         self.assertFalse(os.path.lexists(str(run_dir / "valuation.md")))
         self.assertEqual(rec["collection"]["valuation"], "not a regular file")
 
+    def test_moatmap_and_moatchecks_are_absent_or_copied(self):
+        # Experiment 008's moat subagent and the main agent's checks.
+        run_dir, rec = self.full_run()
+        for name in ("moatmap", "moatchecks"):
+            self.assertFalse((run_dir / (name + ".md")).exists())
+            self.assertEqual(rec["collection"][name], "absent")
+        self.assertEqual(rec["collection"]["errors"], [])
+        run_dir, rec = self.full_run(write={"out/moatmap.md": "mm\n", "out/moatchecks.md": "mc\n"})
+        self.assertEqual((run_dir / "moatmap.md").read_text(encoding="utf-8"), "mm\n")
+        self.assertEqual((run_dir / "moatchecks.md").read_text(encoding="utf-8"), "mc\n")
+        self.assertEqual((rec["collection"]["moatmap"], rec["collection"]["moatchecks"]),
+                         ("copied", "copied"))
+        self.assertEqual(rec["collection"]["errors"], [])
+        self.assertFalse(os.path.lexists(rec["export"]))
+
+    def test_a_symlinked_moatmap_is_not_followed(self):
+        secret = self.tmp / "elsewhere.txt"
+        secret.write_text("not the agent's to give\n", encoding="utf-8")
+        run_dir, rec = self.full_run(write={"out/moatmap.md": "x\n"},
+                                     symlink={"out/moatmap.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "moatmap.md")))
+        self.assertEqual(rec["collection"]["moatmap"], "not a regular file")
+        run_dir, rec = self.full_run(write={"out/moatchecks.md": "x\n"},
+                                     symlink={"out/moatchecks.md": str(secret)})
+        self.assertFalse(os.path.lexists(str(run_dir / "moatchecks.md")))
+        self.assertEqual(rec["collection"]["moatchecks"], "not a regular file")
+
     def test_a_symlinked_postmortem_is_not_followed(self):
         secret = self.tmp / "elsewhere.txt"
         secret.write_text("not the agent's to give\n", encoding="utf-8")
@@ -667,6 +694,28 @@ class UncollectedAnswerKeepsTheExport(RecordBase):
         self.assertTrue(any(e.startswith("valuation:") for e in res.errors), res.errors)
         self.assertIn("export_removed: skipped, the valuation report was not copied", res.errors)
         self.assertEqual((res.export.path / "out" / "valuation.md").read_text(encoding="utf-8"), "# Val\n")
+
+    def test_a_failed_moatmap_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/moatmap.md": "mm\n"})
+        with mock.patch.object(collect, "_copy_moatmap", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("moatmap:") for e in res.errors), res.errors)
+        self.assertIn("export_removed: skipped, the moat map was not copied", res.errors)
+        self.assertEqual((res.export.path / "out" / "moatmap.md").read_text(encoding="utf-8"), "mm\n")
+
+    def test_a_failed_moatchecks_copy_keeps_the_export(self):
+        from rig import collect, export, runner
+        support.install_fake_claude(self.env, self.record, fixture="read_all", session="read_all",
+                                    answer=ANSWER, write={"out/moatchecks.md": "mc\n"})
+        with mock.patch.object(collect, "_copy_moatchecks", side_effect=OSError(28, "No space left")):
+            res = runner.run("C01", "main", repo=str(self.repo), env=self.env)
+        self.addCleanup(export.remove_export, res.export, self.env)
+        self.assertTrue(any(e.startswith("moatchecks:") for e in res.errors), res.errors)
+        self.assertIn("export_removed: skipped, the moatchecks file was not copied", res.errors)
+        self.assertEqual((res.export.path / "out" / "moatchecks.md").read_text(encoding="utf-8"), "mc\n")
 
     def test_a_failed_working_ledger_copy_keeps_the_export(self):
         from rig import collect, export, runner

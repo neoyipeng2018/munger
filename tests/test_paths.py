@@ -155,5 +155,13 @@ class ExplicitEnvWithoutHome(unittest.TestCase):
         self.assertEqual(str(paths.export_root({})), "/private/tmp/mr")
 
 
+class RunFiles(unittest.TestCase):
+    def test_moat_run_files_live_in_run_dir(self):
+        from rig import paths
+        rd = Path("/tmp/run-001")
+        self.assertEqual(paths.run_moatmap_file(rd), rd / "moatmap.md")
+        self.assertEqual(paths.run_moatchecks_file(rd), rd / "moatchecks.md")
+
+
 if __name__ == "__main__":
     unittest.main()

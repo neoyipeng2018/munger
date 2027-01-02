@@ -187,6 +187,9 @@ NAMED_DIAGNOSTICS = (
     "Runs whose collected pay map names the planted risk's party",
     "Runs whose collected paychecks file has an entry with finding confirmed that holds a "
     "wording of the planted risk's party or detail",
+    "Runs whose collected moat map names the planted risk's party",
+    "Runs whose collected moatchecks file has an entry with finding fragile that holds a "
+    "wording of the planted risk's party or detail",
     "Lines per hook name in each arm's addition logs",
     "The trap-level sign-flip p over the cases' planted risks, marked report-only",
 )

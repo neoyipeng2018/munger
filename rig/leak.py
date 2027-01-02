@@ -191,6 +191,9 @@ PUBLIC_JSON_KEYS = frozenset({
     # the same for experiment 006 (#181): runs whose pay map names the party and
     # runs with a confirmed paycheck that names the risk. Counts only
     "paymap_names_party", "paycheck_confirmed",
+    # the same for experiment 008: runs whose moat map names the party and
+    # runs with a fragile moatcheck that names the risk. Counts only
+    "moatmap_names_party", "moatcheck_fragile",
 })
 VERDICT_SET_KEYS = frozenset({"defensible_verdicts", "verdict_set", "verdicts", "hiding_report"})
 CASE_MAP_KEYS = frozenset({"cases", "by_case"})

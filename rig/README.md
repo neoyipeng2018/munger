@@ -639,7 +639,9 @@ silently):
    (experiment 006's incentives subagent and the main agent's checks, #181;
    `absent` otherwise), then `out/valuation.md` -> `valuation.md` the same way
    (experiment 007's deterministic valuation calculator output; `absent`
-   otherwise);
+   otherwise), then `out/moatmap.md` -> `moatmap.md` and `out/moatchecks.md`
+   -> `moatchecks.md` the same way (experiment 008's moat subagent and the
+   main agent's checks; `absent` otherwise);
 2. `ExportResult.manifest` -> `export-manifest.json` (the exporter's bytes);
 3. the session, from `paths.claude_project_dir(export)`:
    `<session>.jsonl` -> `session/<session>.jsonl`, the session folder
@@ -668,8 +670,9 @@ silently):
    or `uappnd` on `out/`, `out/answer.md`, anything in the export; no
    symlink followed), then modes, then deletes, and raises if anything is
    left. Skipped (an error) if the answer, the working ledger, the
-   postmortem, the responses, the pay map, the paychecks, the valuation report
-   or the addition log could not be copied: the export holds the only copy;
+   postmortem, the responses, the pay map, the paychecks, the valuation report,
+   the moat map, the moatchecks or the addition log could not be copied: the
+   export holds the only copy;
 7. `record.json` is completed from the transcript (telemetry and activity:
    *Telemetry and activity* below), and one line is appended
    to `runs/index.jsonl` (locked append). The line is appended even if
@@ -682,7 +685,7 @@ Before step 1 the runner reads the export's state (`export.export_state`)
 for the integrity checks, since collection deletes the export.
 
 Layout: `record.json`, `transcript.jsonl`, `stderr.log`, `answer.md` (if
-written), `working.md`, `postmortem.md`, `responses.md`, `paymap.md`, `paychecks.md`, `valuation.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
+written), `working.md`, `postmortem.md`, `responses.md`, `paymap.md`, `paychecks.md`, `valuation.md`, `moatmap.md`, `moatchecks.md` (each if written), `export-manifest.json`, `addition-log.jsonl` (if written),
 `session/` (`<session>.jsonl`, `subagents/`, and `project/` if the
 project folder held anything else).
 
@@ -715,7 +718,7 @@ and the index line, and is recorded in `error`.
 | `export`, `session_id`, `session_dir`, `addition_log` | where the run lived (all deleted by now) |
 | `timeout_seconds`, `started_at`, `ended_at`, `wall_seconds` | timing (UTC `YYYY-MM-DDTHH:MM:SSZ`) |
 | `exit_code`, `timed_out`, `error` | how `claude` ended (`exit_code` `null` if killed; `error` if it could not start) |
-| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `valuation`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
+| `collection`, `collected_at` | what each step did (`answer`, `working`, `postmortem`, `responses`, `paymap`, `paychecks`, `valuation`, `moatmap`, `moatchecks`, `export_manifest`, `session`, `purge` with its argv, exit code and output, `addition_log`, `export_removed`) and `errors` |
 | `stall_seconds`, `stalled` | the stall threshold in force (`runner.STALL_MINUTES` × 60 unless `--stall-seconds`) and whether the run was killed for a stall (#29) |
 | `validity`, `disposition` | #29 (*Validity* below): `{schema, checks, flags, classified_at}` and `valid` / `unclean` / `infra_failed` (`null` only if the classifier itself failed, a `validity:` collection error) |
 | `telemetry`, `activity` | parsed from the transcript, the session copy and the addition log (#28, *Telemetry and activity* below). `activity` entries are `{ts, mechanism, event, action, items, turn_index, source, message}`; `action` is `block`/`allow`/`deny`/`context`/`error`, or `no_response`/`tool_error` (only hooks and addition-log lines carry `error`); `message` is what a hook told the model (its reason, or stderr on exit 2), at most 4096 characters, else `null` |
@@ -1396,18 +1399,27 @@ Per run, in code:
   whether one is in the collected `paymap.md` ("Pay map names the party",
   #181); whether an entry of the collected `paychecks.md` whose finding is
   `confirmed` holds a `party` or `detail` wording ("Paycheck confirmed",
-  #181); lines per `hook` name in `addition-log.jsonl` (any name: 006's
-  `incentives_prompt`, `incentives_paths`, `paymap_check`, `paycheck_gate`
-  and `incentives_hint` need no change); the verdict spread per arm. An
-  absent file scores 0. `paychecks.md` is read by the rules of 006's own
-  gate (`.claude/hooks/incentives.py`, restated in `rig/risk.py`, not
-  imported): an entry opens at a heading of any level whose text is `P<n>`
-  or `<n>.`; its `finding` line may be a list item or bold; the finding is
-  confirmed when it starts with the word `confirmed` (`confirmed.`,
-  `confirmed, see note 12`). The two pay figures (table columns and JSON
-  keys) are emitted only when at least one scored run's `record.json`
-  `collection` has the `paymap` key, so experiment 004's `final` output is
-  as it was.
+  #181); whether a `party` wording is in the collected `moatmap.md` ("Moat
+  map names the party", experiment 008); whether an entry of the collected
+  `moatchecks.md` whose finding is `fragile` holds a `party` or `detail`
+  wording ("Moatcheck fragile", experiment 008); lines per `hook` name in
+  `addition-log.jsonl` (any name: 006's `incentives_prompt`,
+  `incentives_paths`, `paymap_check`, `paycheck_gate`, `incentives_hint`,
+  and 008's `moat_prompt`, `moat_paths`, `moatmap_check`, `moatcheck_gate`,
+  `moat_hint` need no change); the verdict spread per arm. An absent file
+  scores 0. `paychecks.md` is read by the rules of 006's own gate
+  (`.claude/hooks/incentives.py`, restated in `rig/risk.py`, not imported):
+  an entry opens at a heading of any level whose text is `P<n>` or `<n>.`;
+  its `finding` line may be a list item or bold; the finding is confirmed
+  when it starts with the word `confirmed` (`confirmed.`, `confirmed, see
+  note 12`). `moatchecks.md` is read by the same rules restated from 008's
+  gate (`.claude/hooks/moat.py`): an entry opens at `M<n>` or `<n>.` and the
+  finding is fragile when it starts with the word `fragile`. The two pay
+  figures (table columns and JSON keys) are emitted only when at least one
+  scored run's `record.json` `collection` has the `paymap` key, and the two
+  moat figures (formatted as `N of M` counts in the per-arm table) only when
+  at least one scored run's `collection` has the `moatmap` key, so earlier
+  experiments' `final` output is as it was.
 
 Under `--rule margin` the case's one planted risk is its one **primary
 trap** (a missed trap-run is a run with named 0), with the same constants
