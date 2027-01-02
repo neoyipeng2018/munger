@@ -83,6 +83,46 @@ Reported for both arms; none has a vote in the outcome.
 - n: 3 cases × 5 runs per case per arm (baseline on `main`, treatment on `exp/009-moat-holdout`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 - Case-set version: `case_set_version` in ## Parameters above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
 
+## Harness addition
+
+What `exp/009-moat-holdout` adds to `main` (all under `.claude/`, plus the tests in `tests/hook/test_moat.py`). `main` already carries read-before-stop (001), the inverter (004) and the incentives subagent (006) with their hooks.
+
+- **The moat subagent** (`.claude/agents/moat.md`): tools Read, Write and the research tool. It tests whether the company's claimed advantages will last ten years, on four axes (`assertion_vs_numbers`, `surplus_capture`, `industry_change`, `key_person`), and writes `out/moatmap.md`: 2 to 5 entries, each with the claim, the axis, word-for-word sources, a stress test and what to look for. It gives no view on value or verdict. Its brief is fixed by a hook from the case facts alone.
+- **Path limits:** it reads only under `documents/` and writes only `out/moatmap.md`; nobody else may write that file.
+- **Moat-map check:** when the subagent stops, a hook checks the format, the quotes and the fields, and sends problems back at most 3 times.
+- **Moatchecks gate:** before the main agent writes `out/answer.md`, a hook requires `out/moatchecks.md`, which answers each entry with `fragile`, `durable` or `not found` and evidence. It has denial limits, after which the write goes through and is logged. It runs inside the shared answer gate with 004's and 006's.
+- **SessionStart order hint:** gives the order of work and the moatchecks format.
+
+Every file under `.claude/` is identical to experiment 008's treatment (`exp/008-moat`). Nothing in it was changed after seeing these cases, and nothing will be.
+
+## Fresh baseline
+
+All 15 baseline runs are new runs of this experiment on `main`. No earlier run is reused.
+
+## Disclosures
+
+- **Why this experiment exists.** Experiment 008 was a Win at the smallest count that passes (0 of 15 to 8 of 15), on three cases the agent had been tuned on. The owner held the merge until the unchanged agent had been tested on new companies.
+- **New companies, blind authors.** The three companies were used in experiments 001 and 007 and never with this agent. Each planted weakness and its 25 outside articles were written by a separate author who was told not to open the agent, its hooks, or 008's cases, keys and results. The three reported opening none of it; one saw the names of 008's output files in the rig's code. The brief did ask for the same kind of plant as 008's: one half in the company's documents, one in an outside article, faint but fair.
+- **One plant resembles 008's.** Its theme (a shared standard that lowers the cost of switching) is close to two of 008's plants. The author reached it unprompted. The other two themes are new.
+- **The baseline is much higher here.** In admission (3 baseline runs per case) it named the weakness in 6 of 9 runs: 3 of 3, 1 of 3 and 2 of 3, against 1 of 9 on 008's final cases. 008's were rewritten until the baseline stopped naming them. **These were not rewritten,** so this experiment asks what the addition adds to weaknesses the baseline often finds.
+- **There is little room on one case.** With that baseline a case at 5 of 5 can only hurt the outcome. By simulation from rates near the admission figures, before any scored run: an addition that names the weakness in about 9 of 10 runs on every case gives a Win about 67% of the time, one that names it in 6 to 9 of 10 about 31%, and one with no effect about 7%. A Not shown is therefore weak evidence against a modest benefit.
+- **One key was widened before the lock.** One admission memo made the point in words the key lacked. Twenty wordings were added and that case went from 2 of 3 to 3 of 3. This raises the baseline. No earlier answer on these companies (39 checked) scores under the final keys.
+- **Two things were fixed from 008.** The detail half of each key now needs something from the outside article or its subject, not from the company's documents alone. And the keys hold the ten key figures, so G1 has something to check.
+- **One verdict set was widened before any run,** from buy alone to buy or pass, as experiment 007 did for the same company: its fair value is about its price, and all 9 earlier runs on it said pass.
+- **Crowding-out is not measured.** These cases do not carry 004's or 006's plants.
+- **Self-test:** passed for this runner version before any run.
+- **Who decided and built it:** the design, the checks and this file are Claude's, under the owner's instruction to hold 008 and test on new companies. Not independently reviewed.
+- **Case content:** the cases are fictional and private.
+
+## Known gaps
+
+- **Naming is not agreeing.** A memo that names the weakness and dismisses it still counts.
+- **Two mentions count.** The scorer does not require one sentence that joins the two halves.
+- **One key accepts the idea as well as the article.** On one case a memo could name the outside half from general knowledge without finding the article. The retrieved rate shows which.
+- **The mechanism writes part of its own score.** The gate and the hint tell the agent to carry each entry into the memo.
+- **No case has buy as its only defensible verdict,** so G2 cannot see a lean from buy to pass on the case where both are defensible. The verdict spread is reported.
+- **Three cases, one weakness each.**
+
 ## Run line
 
 The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
