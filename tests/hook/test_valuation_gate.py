@@ -511,28 +511,71 @@ class ValuationGateTests(GateWorld):
         out3 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
         self.assertEqual(out3["permissionDecision"], "allow")
 
-    def test_missing_stale_and_tampered_valuation_md_detected(self):
+    def report_text(self):
+        with open(os.path.join(self.export, "out", "valuation.md"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_gate_runs_the_calculator_when_the_report_is_missing_stale_or_tampered(self):
+        path = os.path.join(self.export, "out", "valuation.md")
         self.write_working()
-        # 1. Missing out/valuation.md
-        out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        fresh = self.run_compute()
+        os.remove(path)
+        for label, text in (("missing", None), ("tampered", fresh.replace("tangible_roc_pct: 54.94", "tangible_roc_pct: 99.99")),
+                            ("stale", "old report\n")):
+            if text is not None:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+            self.assertEqual(out["permissionDecision"], "allow", label)
+            self.assertEqual(self.report_text(), fresh, label)
+
+    def test_report_is_never_written_through_a_symlink(self):
+        outside = os.path.join(self.tmp, "outside.md")
+        os.symlink(outside, os.path.join(self.export, "out", "valuation.md"))
+        self.write_working()
+        proc = self.run_valuation_hook("gate", self.answer_event())
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(os.path.exists(outside))
+
+    def ask_for(self, definitions, working=VALID_WORKING):
+        block = "```yaml key_figures\n%s```\n" % "".join("%s: 0.0\n" % n for n, _d in definitions)
+        with open(os.path.join(self.export, "TASK.md"), "w", encoding="utf-8") as fh:
+            fh.write(TASK + block + "".join("- `%s`: %s\n" % d for d in definitions))
+        self.write_working(working)
+
+    def write_answer(self, figures):
+        ev = self.answer_event()
+        ev["tool_input"]["content"] = "Answer\n\n```yaml key_figures\n%s```\n" % "".join("%s: %s\n" % f for f in figures)
+        return self.parse_out(self.run_valuation_hook("gate", ev))
+
+    def test_answer_must_carry_the_calculators_figures(self):
+        self.ask_for([("tangible_roc_pct", "return on tangible capital, in per cent.")])
+        out = self.write_answer([("tangible_roc_pct", "50.1")])
         self.assertEqual(out["permissionDecision"], "deny")
-        self.assertEqual(self.log_entries()[-1]["kind"], "missing_valuation")
+        self.assertIn("the answer gives 50.1, the calculator gives 54.94", out["permissionDecisionReason"])
+        self.assertEqual(self.log_entries()[-1]["kind"], "figures_differ")
+        self.assertEqual(self.write_answer([])["permissionDecision"], "deny")
+        self.assertEqual(self.write_answer([("tangible_roc_pct", "54.9")])["permissionDecision"], "allow")
 
-        # 2. Compute fresh, then tamper with a number while keeping ledger_sha256 unchanged
-        report = self.run_compute()
-        tampered = report.replace("tangible_roc_pct: 54.94", "tangible_roc_pct: 99.99")
-        with open(os.path.join(self.export, "out", "valuation.md"), "w", encoding="utf-8") as fh:
-            fh.write(tampered)
-        out2 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
-        self.assertEqual(out2["permissionDecision"], "deny")
-        self.assertEqual(self.log_entries()[-1]["kind"], "tampered_valuation")
+    def test_calculators_na_cannot_be_replaced_by_a_number(self):
+        self.ask_for([("roic_incl_goodwill_pct", "after-tax return on invested capital, in per cent.")],
+                     VALID_WORKING.replace("core | tax_charge | 9.5 | 2018_annual_report_accounts.md | 2018",
+                                           "core | tax_charge | n/a | n/a | n/a"))
+        self.assertEqual(self.write_answer([("roic_incl_goodwill_pct", "19.6")])["permissionDecision"], "deny")
+        self.assertEqual(self.write_answer([("roic_incl_goodwill_pct", "n/a")])["permissionDecision"], "allow")
 
-        # 3. Restore fresh, then edit out/working.md without re-running compute -> stale
-        self.run_compute()
-        self.write_working(VALID_WORKING + "\n")
-        out3 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
-        self.assertEqual(out3["permissionDecision"], "deny")
-        self.assertEqual(self.log_entries()[-1]["kind"], "stale_valuation")
+    def test_a_formula_in_the_task_overrides_the_calculator(self):
+        self.ask_for([("tangible_roc_pct", "operating profit divided by property, plant and equipment, in per cent.")])
+        self.assertEqual(self.write_answer([("tangible_roc_pct", "68.2")])["permissionDecision"], "allow")
+
+    def test_edits_are_checked_on_the_text_they_would_leave(self):
+        self.ask_for([("tangible_roc_pct", "return on tangible capital, in per cent.")])
+        with open(os.path.join(self.export, "out", "answer.md"), "w", encoding="utf-8") as fh:
+            fh.write("```yaml key_figures\ntangible_roc_pct: 54.94\n```\nold words\n")
+        for old, new, want in (("54.94", "60.0", "deny"), ("old words", "new words", "allow")):
+            ev = self.answer_event(tool="Edit")
+            ev["tool_input"].update(old_string=old, new_string=new)
+            self.assertEqual(self.parse_out(self.run_valuation_hook("gate", ev))["permissionDecision"], want)
 
     def test_denial_limit_and_compaction_summary_exclusion(self):
         # Compaction summaries mentioning the gate prefix must NOT spend denials.

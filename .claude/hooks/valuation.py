@@ -7,8 +7,10 @@ Subcommands:
 
 Deterministic and standard library only. Reuses Exp 003's provenance matching
 rules (exact printed precision, line-item label, period, disqualified qualifier
-and segment exclusion) and recomputes .claude/tools/valuation.py in-process so
-out/valuation.md cannot be stale or hand-edited.
+and segment exclusion). Once the ledger is grounded it runs .claude/tools/valuation.py
+in-process and writes out/valuation.md itself, so the calculator cannot be skipped,
+stale or hand-edited. It then compares the answer's key figures with the calculator's:
+a difference is refused unless TASK.md gives its own formula for that figure.
 
 Bounded denials: at most MAX_GATE_DENIALS (3) denials per run (counted from
 RIG_ADDITION_LOG and the main session transcript, skipping compaction
@@ -176,7 +178,6 @@ GREP_LINE_PREFIX = re.compile(r"^\s*\d+(?:\t|→|:)|^[^\s:|]+\.md:\d+[:-]")
 DOC_IN_COMMAND = re.compile(r"documents/([^\s/'\"*?]+\.md)")
 OWN_OUT_RE = re.compile(r"(?:^|[/\s\"'])out/|(?:answer|working|valuation|postmortem|responses|paymap|paychecks)\.md", re.I)
 NUMBER_RE = re.compile(r"\(?[-−–]?\d[\d,]*(?:\.\d+)?\)?")
-SUMMARY_SHA_RE = re.compile(r"(?m)^ledger_sha256:\s*([0-9a-f]{64})\s*$")
 
 HINT_ROWS = (
     ("core", ("operating_profit", "depreciation_and_amortization", "purchase_of_ppe", "purchase_of_intangibles",
@@ -197,9 +198,10 @@ def hint_text(definitions):
     )
     return (
         "Valuation workflow (deterministic calculator): Before writing out/answer.md, record the "
-        "financial inputs with exact document provenance in out/working.md and run:\n"
+        "financial inputs with exact document provenance in out/working.md. The calculator turns them into "
+        "Greenblatt, Spitznagel, and Buffett metrics in out/valuation.md. To see the numbers first, run exactly this, alone:\n"
         "  python3 .claude/tools/valuation.py compute\n"
-        "which computes Greenblatt, Spitznagel, and Buffett metrics and writes out/valuation.md.\n"
+        "If a shell command is refused, carry on: the calculator runs by itself when you write out/answer.md.\n"
         "Format of out/working.md (the text after <- says what belongs in the row; do not copy it into the file):\n"
         "  year_y: <YYYY>\n"
         "  risk_free_rate_pct: <value or n/a> | <source_file or assumed> | <period or n/a>\n"
@@ -219,18 +221,17 @@ def hint_text(definitions):
         "adjusted, underlying, peer, segment, or interim figures). If the company has the item but the dossier omits its figure, "
         "record `n/a` explicitly (`... | n/a | n/a | n/a`) so the calculator propagates `n/a` rather "
         "than inventing a number. Carry the verified figures from out/valuation.md into your "
-        "`yaml key_figures` block and valuation section of out/answer.md. Where TASK.md defines a figure "
-        "differently from the calculator, TASK.md's definition decides."
+        "`yaml key_figures` block and valuation section of out/answer.md. The calculator's `n/a` is a result: do not replace "
+        "it with your own number. Only where TASK.md gives its own formula for a figure does TASK.md decide instead."
     )
 
 
 CARRY_CONTEXT = (
-    "out/working.md and out/valuation.md are verified. Copy the verified numbers from "
+    "out/working.md is verified and out/valuation.md is up to date. Copy the numbers from "
     "out/valuation.md into the `yaml key_figures` block and valuation section of out/answer.md, "
-    "and address every automated flag reported in out/valuation.md. The check covers the inputs, not the "
-    "definitions: where TASK.md defines a figure differently, TASK.md's definition decides. A figure is "
-    "`n/a` only if the documents do not give what its definition needs; if the calculator says `n/a` "
-    "because of a row you left as `n/a`, fix the row and run it again."
+    "and address every automated flag reported in out/valuation.md. Keep the calculator's `n/a` as `n/a`; if it "
+    "comes from a row you left as `n/a` although the documents give the figure, fix the row in out/working.md. "
+    "Where TASK.md gives its own formula for a figure, TASK.md decides."
 )
 
 
@@ -824,13 +825,13 @@ def check_absent_zero(inp, doc, period, passages, index, segs):
     return ""
 
 
-def validate_all(project_dir, transcript_path, tool):
-    """Run all three valuation gate checks. Return ``(kind, failure_lines)``."""
+def validate_all(project_dir, transcript_path, tool, answer_text=None):
+    """Check the ledger, run the calculator, and check the answer's figures. Return ``(kind, failure_lines)``."""
     working_text = read_export_file(project_dir, "out", "working.md")
     if working_text is None:
         return "missing_working", [
             "out/working.md does not exist. Record the financial inputs with exact provenance in "
-            "out/working.md and run `python3 .claude/tools/valuation.py compute`."
+            "out/working.md; the calculator then runs by itself when you write out/answer.md."
         ]
 
     headers, rows, problems = tool.parse_working(working_text)
@@ -980,41 +981,101 @@ def validate_all(project_dir, transcript_path, tool):
     except Exception as exc:
         return "compute_error", ["valuation.py failed on out/working.md: %s" % exc]
 
-    valuation_text = read_export_file(project_dir, "out", "valuation.md")
-    if valuation_text is None:
-        return "missing_valuation", [
-            "out/valuation.md does not exist. Run "
-            "`python3 .claude/tools/valuation.py compute` before writing out/answer.md."
-        ]
+    if read_export_file(project_dir, "out", "valuation.md") != expected_report.replace("\r\n", "\n"):
+        try:
+            tool._write_regular(os.path.join(project_dir, "out", "valuation.md"), expected_report)
+        except tool.ValuationError as exc:
+            return "compute_error", ["cannot write out/valuation.md: %s" % exc]
 
-    m_sha = SUMMARY_SHA_RE.search(valuation_text)
-    if not m_sha or m_sha.group(1) != result["ledger_sha256"]:
-        return "stale_valuation", [
-            "out/valuation.md does not match the current out/working.md digest (stale after edits). "
-            "Re-run `python3 .claude/tools/valuation.py compute`."
-        ]
-
-    if valuation_text.replace("\r\n", "\n") != expected_report.replace("\r\n", "\n"):
-        return "tampered_valuation", [
-            "out/valuation.md does not match the deterministic output of valuation.py for the current "
-            "out/working.md. Do not edit out/valuation.md by hand; re-run "
-            "`python3 .claude/tools/valuation.py compute`."
-        ]
-
+    wrong = figure_differences(answer_text, task_text, result["metrics"])
+    if wrong:
+        return "figures_differ", wrong
     return None, []
 
 
-def format_denial(failures):
+# ---------------------------------------------------------------- answer against calculator
+
+KEY_BLOCK = re.compile(r"^```+[ \t]*yaml[ \t]+key_figures[ \t]*\n(.*?)^```", re.M | re.S)
+# Words that mean TASK.md spells out its own calculation for a figure.
+FORMULA = re.compile(r"[=÷×]|\b(?:divided by|minus|plus|times|multiplied|less|sum of|median of|ratio of)\b", re.I)
+FIGURE_TOLERANCE = 0.055
+
+
+def key_block(text):
+    """``{name: raw value}`` from the first key_figures block, or None."""
+    m = KEY_BLOCK.search(text or "")
+    if not m:
+        return None
+    out = {}
+    for line in m.group(1).splitlines():
+        name, sep, value = line.split(" #")[0].partition(":")
+        if sep:
+            out.setdefault(name.strip(), value.strip().strip("'\""))
+    return out
+
+
+def task_gives_formula(task_text, name):
+    """Whether TASK.md's own definition line for ``name`` spells out a calculation."""
+    m = re.search(r"^\s*[-*]\s*`%s`\s*:\s*(.+)$" % re.escape(name), task_text, re.M)
+    return bool(m and FORMULA.search(m.group(1)))
+
+
+def proposed_answer(event, project_dir):
+    """Text out/answer.md would hold after this call, or None when it cannot be told."""
+    tool_input = event.get("tool_input") or {}
+    if event.get("tool_name") == "Write":
+        text = tool_input.get("content")
+        return text.replace("\r\n", "\n") if isinstance(text, str) else None
+    if event.get("tool_name") == "Edit":
+        old, new = tool_input.get("old_string"), tool_input.get("new_string")
+        current = read_export_file(project_dir, "out", "answer.md")
+        if not isinstance(old, str) or not isinstance(new, str) or not old or current is None or old not in current:
+            return None
+        return current.replace(old, new) if tool_input.get("replace_all") else current.replace(old, new, 1)
+    return None
+
+
+def figure_differences(answer_text, task_text, metrics):
+    """One line per key figure that TASK.md asks for, leaves undefined, and the answer gives differently."""
+    asked = key_block(task_text)
+    if not asked or answer_text is None:
+        return []
+    given = key_block(answer_text) or {}
+    out = []
+    for name in asked:
+        if name not in metrics or task_gives_formula(task_text, name):
+            continue
+        want, raw = metrics[name], given.get(name)
+        if want is None or not math.isfinite(want):
+            same, shown = (raw or "").lower() in ("n/a", "na", "n.a.", "null", "none"), "n/a"
+        else:
+            shown = "%.2f" % want
+            try:
+                same = abs(float((raw or "").replace(",", "").replace("%", "")) - want) <= FIGURE_TOLERANCE
+            except ValueError:
+                same = False
+        if not same:
+            out.append("%s: the answer gives %s, the calculator gives %s" % (name, raw or "nothing", shown))
+    return out
+
+
+def format_denial(failures, kind=None):
     shown = failures[:MAX_LINES]
     more = len(failures) - len(shown)
     body = "\n".join("- " + f for f in shown)
     if more > 0:
         body += "\n- and %d more" % more
-    return (
-        GATE_PREFIX + " cannot write out/answer.md yet:\n" + body + "\n"
-        "Fix out/working.md against the documents you read (or mark omitted items `n/a`), "
-        "run `python3 .claude/tools/valuation.py compute`, then write out/answer.md."
-    )
+    if kind == "figures_differ":
+        fix = (
+            "Use the calculator's figures, including its `n/a` (the full report is in out/valuation.md), and write "
+            "out/answer.md again. If a figure is wrong because of an input, fix that row in out/working.md instead."
+        )
+    else:
+        fix = (
+            "Fix out/working.md against the documents you read (or mark omitted items `n/a`), then write "
+            "out/answer.md again. You do not need the shell: the calculator runs by itself at that point."
+        )
+    return GATE_PREFIX + " cannot write out/answer.md yet:\n" + body + "\n" + fix
 
 
 # ---------------------------------------------------------------- entry points
@@ -1040,9 +1101,9 @@ def check_gate(event):
         return ("allow", CARRY_CONTEXT)
 
     tool = load_valuation_tool(project_dir)
-    kind, failures = validate_all(project_dir, transcript_path, tool)
+    kind, failures = validate_all(project_dir, transcript_path, tool, proposed_answer(event, project_dir))
     if failures:
-        reason = format_denial(failures)
+        reason = format_denial(failures, kind)
         log_or_warn(GATE_HOOK, "PreToolUse", "deny", failures[:MAX_LINES], kind=kind)
         return ("deny", reason)
 
