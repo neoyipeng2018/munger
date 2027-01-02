@@ -962,9 +962,9 @@ def brief(facts, project_dir):
         "The documents folder is %s. It holds these files:\n\n%s\n\n"
         "Audit the company's claimed or implied competitive advantages and 10-year durability across the four "
         "axes in your instructions (assertion_vs_numbers, surplus_capture, industry_change, key_person). "
-        "Prioritize MD&A, strategic/chairman reports, segment notes, competitive risk disclosures and "
-        "key-person/succession disclosures, and run 4 to 8 focused `research(query)` searches on named "
-        "competitors, product categories, industry pricing/capex trends and former incumbents. "
+        "Read the latest strategic report, then the notes in the latest annual accounts file in full, then the "
+        "same notes two and four years earlier, and run 6 to 10 focused `research(query)` searches on what each "
+        "claimed advantage is and who else makes or uses it, as set out in your instructions. "
         "Write out/moatmap.md to %s in the format in your instructions. Write nothing else and give no view "
         "on valuation or the investment verdict."
         % (facts["company"], facts["as_of"], docs, files, moatmap_path(project_dir))
