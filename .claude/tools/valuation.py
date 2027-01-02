@@ -12,8 +12,8 @@ Writes:
 
 Standard library only. Propagates ``n/a`` cleanly whenever a required input is
 absent or marked ``n/a`` rather than inventing defaults. Embeds the SHA-256
-digest of ``out/working.md`` so the pre-answer gate can verify freshness and
-recompute outputs in-process.
+digest of ``out/working.md`` so a reader can tell which ledger a report came from.
+The pre-answer gate recomputes the report in-process.
 """
 
 import argparse
@@ -58,7 +58,6 @@ CORE_INPUTS = (
 )
 OPTIONAL_CORE_INPUTS = (
     "purchase_of_intangibles",
-    "working_capital_maintenance",
     "other_non_cash_charges",
     "revenue",
 )
@@ -118,8 +117,14 @@ INPUT_DEFINITIONS = {
     "operating_cash_needed": "cash the business needs to run; 0 unless there is a reason",
     "total_debt_and_leases": "all borrowings and lease liabilities; one row per printed line",
     "preferred_and_minority": "preference shares and non-controlling interests",
-    "pension_deficit": "net defined benefit liability in the balance sheet, before deferred tax",
+    "pension_deficit": "net defined benefit liability in the balance sheet, before deferred tax; 0 if the scheme is in surplus",
 }
+# Inputs that are amounts by nature. Accounts often print them in brackets, so each row counts as its size.
+MAGNITUDE_INPUTS = frozenset({
+    "depreciation_and_amortization", "purchase_of_ppe", "purchase_of_intangibles", "maintenance_capex",
+    "other_non_cash_charges", "current_liabilities_ex_debt", "goodwill", "other_intangible_assets",
+    "total_debt_and_leases", "preferred_and_minority", "pension_deficit",
+})
 # Names the ledger no longer accepts, with what to record instead.
 RETIRED_INPUTS = {
     "goodwill_and_acquired_intangibles": "record the goodwill line under `goodwill` and software or other "
@@ -149,7 +154,8 @@ TASK_PRICE_RE = re.compile(
     r"|share price is\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s*(p|pence|cents|c|GBX|GBp|USX)\b",
     re.I,
 )
-TASK_SHARES_RE = re.compile(r"([\d,]{4,})\s+(?:ordinary\s+)?shares in issue", re.I)
+TASK_SHARES_RE = re.compile(
+    r"(?:([\d,]{4,})|([\d,]+(?:\.\d+)?)\s*(million|m|billion|bn))\s+(?:ordinary\s+)?shares in issue", re.I)
 
 
 class ValuationError(Exception):
@@ -243,7 +249,12 @@ def parse_task(text):
             price = float(m.group(3).replace(",", ""))
             currency = m.group(4).strip()
     ms = TASK_SHARES_RE.search(text)
-    shares = int(ms.group(1).replace(",", "")) if ms else None
+    shares = None
+    if ms and ms.group(1):
+        shares = int(ms.group(1).replace(",", ""))
+    elif ms:
+        scale = 1e9 if ms.group(3).lower().startswith("b") else 1e6
+        shares = int(round(float(ms.group(2).replace(",", "")) * scale))
     if price is None or shares is None:
         missing = []
         if price is None:
@@ -277,7 +288,6 @@ def parse_working(text):
         "risk_free_rate_pct": None,
         "risk_free_rate_meta": None,
         "wacc_pct": None,
-        "wacc_meta": None,
         "maintenance_capex_basis": None,
         "reporting_unit": "millions",
     }
@@ -312,15 +322,9 @@ def parse_working(text):
                     problems.append("line %d: %s must be a number or n/a, got %r" % (lineno, key, val_str))
                 else:
                     headers[key] = v
-                meta_key = "risk_free_rate_meta" if key == "risk_free_rate_pct" else "wacc_meta"
-                headers[meta_key] = {
-                    "value": v,
-                    "dec": dec,
-                    "is_na": is_na,
-                    "source": source,
-                    "period": period,
-                    "line": lineno,
-                }
+                if key == "risk_free_rate_pct":
+                    headers["risk_free_rate_meta"] = {
+                        "value": v, "dec": dec, "is_na": is_na, "source": source, "period": period}
             elif key == "maintenance_capex_basis":
                 headers[key] = val_str.strip() or None
             elif key == "reporting_unit":
@@ -369,14 +373,12 @@ def parse_working(text):
             "line": lineno,
             "group": group,
             "input": inp,
-            "raw_input": cells[1].strip(),
             "value": val,
             "dec": dec,
             "is_na": is_na,
             "source": source,
             "assumed": assumed,
             "period": period,
-            "raw_period": raw_period,
         })
 
     if headers["year_y"] is None:
@@ -404,7 +406,10 @@ def _aggregate(rows, year_y):
     """
     totals = {}
     na_keys = set()
+    current = {r["input"] for r in rows if r["group"] in ("core", "balance") and r["period"] in (None, year_y)}
     for r in rows:
+        if r["group"] == "history" and r["period"] == year_y and r["input"] in current:
+            continue  # year Y is already in its core or balance row; counting it again would double it
         p = r["period"]
         if p is None and r["group"] in ("core", "balance"):
             p = year_y
@@ -417,12 +422,27 @@ def _aggregate(rows, year_y):
             continue
         if key in na_keys:
             continue
-        totals[key] = totals.get(key, 0.0) + r["value"]
+        totals[key] = totals.get(key, 0.0) + (abs(r["value"]) if r["input"] in MAGNITUDE_INPUTS else r["value"])
     return totals, na_keys
 
 
 def _positive_mag(val):
     return None if val is None else abs(val)
+
+
+def _tax_charge(totals, year):
+    """Tax for ``year``: positive for a charge, negative for a credit.
+
+    Accounts print a charge with or without brackets, so its printed sign says nothing. Profit before tax and
+    profit for the year settle it; without them it is read as a charge.
+    """
+    tax, pbt, profit = (totals.get((k, year)) for k in ("tax_charge", "profit_before_tax", "profit_for_the_year"))
+    if tax is None:
+        return None
+    size = abs(tax)
+    if None not in (pbt, profit) and abs(pbt + size - profit) < abs(pbt - size - profit):
+        return -size
+    return size
 
 
 def _reverse_gordon_growth(value, cash_flow, rate_pct):
@@ -585,7 +605,7 @@ def compute_valuation(working_text, task_text):
 
     # 3. Spitznagel Capital Efficiency & Roundaboutness (C3, E5)
     goodwill = _positive_mag(get("goodwill"))
-    tax = _positive_mag(get("tax_charge"))
+    tax = _tax_charge(totals, year_y)
     pbt = get("profit_before_tax")
 
     ic_incl_gw_m = None
@@ -643,15 +663,14 @@ def compute_valuation(working_text, task_text):
     ppe = _positive_mag(get("purchase_of_ppe"))
     intangibles_capex = _positive_mag(get_opt_zero("purchase_of_intangibles"))
     maint_capex = _positive_mag(get("maintenance_capex"))
-    wc_maint = get_opt_zero("working_capital_maintenance")
     other_non_cash = get_opt_zero("other_non_cash_charges")
     ocf = get("net_cash_from_operating_activities")
 
     owner_earnings_m = None
     if maint_capex is None:
         flags.append("MAINTENANCE_CAPEX_UNESTIMATED: maintenance_capex is n/a or missing")
-    elif None not in (net_income, da, wc_maint, other_non_cash):
-        owner_earnings_m = net_income + da + other_non_cash - maint_capex - wc_maint
+    elif None not in (net_income, da, other_non_cash):
+        owner_earnings_m = net_income + da + other_non_cash - maint_capex
         if da > 0.0:
             ratio = maint_capex / da
             if ratio >= MAINT_CAPEX_HIGH_RATIO:
@@ -751,10 +770,12 @@ def compute_valuation(working_text, task_text):
         if ic_yr is None or ebit_yr is None:
             continue
         hist_ic_points.append((yr, ic_yr, ebit_yr))
-        tax_yr = _positive_mag(totals.get(("tax_charge", yr)))
+        tax_yr = _tax_charge(totals, yr)
         pbt_yr = totals.get(("profit_before_tax", yr))
         if tax_yr is not None and pbt_yr is not None and pbt_yr > 0.0:
             nopat_yr = ebit_yr * (1.0 - tax_yr / pbt_yr)
+        elif pbt_yr is not None and pbt_yr <= 0.0:
+            nopat_yr = None  # a loss year has no tax rate of its own, and borrowing year Y's would invent one
         elif fallback_tax is not None:
             nopat_yr = ebit_yr * (1.0 - fallback_tax)
         else:
@@ -768,7 +789,10 @@ def compute_valuation(working_text, task_text):
 
     incremental_roic_pct = None
     incremental_pre_tax_roic_pct = None
-    if len(hist_roic_points) >= 2:
+    # Only from the first to the last year given: a loss at either end leaves it n/a rather than moving the window.
+    ends_given = hist_ic_points and hist_roic_points and (hist_roic_points[0][0], hist_roic_points[-1][0]) == (
+        hist_ic_points[0][0], hist_ic_points[-1][0])
+    if len(hist_roic_points) >= 2 and ends_given:
         y0, _, nopat0, ic0 = hist_roic_points[0]
         y1, _, nopat1, ic1 = hist_roic_points[-1]
         delta_ic = ic1 - ic0
@@ -1137,7 +1161,7 @@ def _read_regular(path):
         return fh.read().decode("utf-8", errors="replace")
 
 
-def _write_regular(path, text):
+def write_regular(path, text):
     parent = os.path.dirname(os.path.abspath(path))
     if os.path.islink(parent):
         raise ValuationError("refusing symlinked output directory: %s" % parent)
@@ -1161,17 +1185,13 @@ def _write_regular(path, text):
         raise ValuationError("cannot write %s: %s" % (path, exc))
 
 
-def run_compute(project_dir, working_path=None, task_path=None, out_path=None, write_output=True):
+def run_compute(project_dir, working_path=None):
     """Run full calculation from files under ``project_dir``; return ``(result, report_text)``."""
-    working_path = working_path or os.path.join(project_dir, "out", "working.md")
-    task_path = task_path or os.path.join(project_dir, "TASK.md")
-    out_path = out_path or os.path.join(project_dir, "out", "valuation.md")
-    working_text = _read_regular(working_path)
-    task_text = _read_regular(task_path)
+    working_text = _read_regular(working_path or os.path.join(project_dir, "out", "working.md"))
+    task_text = _read_regular(os.path.join(project_dir, "TASK.md"))
     result = compute_valuation(working_text, task_text)
     report = render_report(result)
-    if write_output:
-        _write_regular(out_path, report)
+    write_regular(os.path.join(project_dir, "out", "valuation.md"), report)
     return result, report
 
 
@@ -1184,9 +1204,6 @@ def main(argv=None):
     p_comp = sub.add_parser("compute", help="Compute valuation metrics from out/working.md and TASK.md.")
     p_comp.add_argument("--project-dir", default=None, help="Project root (default: CLAUDE_PROJECT_DIR or cwd).")
     p_comp.add_argument("--working", default=None, help="Path to working.md (default: <project>/out/working.md).")
-    p_comp.add_argument("--task", default=None, help="Path to TASK.md (default: <project>/TASK.md).")
-    p_comp.add_argument("--out", default=None, help="Path to output valuation.md (default: <project>/out/valuation.md).")
-    p_comp.add_argument("--no-write", action="store_true", help="Print report to stdout without writing out/valuation.md.")
 
     args = parser.parse_args(argv)
     if args.command != "compute":
@@ -1198,9 +1215,6 @@ def main(argv=None):
         _result, report = run_compute(
             project_dir,
             working_path=args.working,
-            task_path=args.task,
-            out_path=args.out,
-            write_output=not args.no_write,
         )
     except ValuationError as exc:
         print("valuation.py: error: %s" % exc, file=sys.stderr)

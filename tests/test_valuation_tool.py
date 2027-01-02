@@ -364,6 +364,45 @@ class AdversarialParsingTests(unittest.TestCase):
             self.assertTrue(res["minor_currency"], price_str)
             self.assertAlmostEqual(res["price_major"], 4.0, places=6, msg=price_str)
 
+    def metrics(self, *edits, extra=""):
+        text = BASE_WORKING
+        for old, new in edits:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        return VAL.compute_valuation(text + extra, BASE_TASK)["metrics"]
+
+    def test_bracketed_amounts_count_as_their_size(self):
+        base = self.metrics()
+        for inp in ("current_liabilities_ex_debt", "goodwill", "total_debt_and_leases", "maintenance_capex"):
+            line = next(ln for ln in BASE_WORKING.splitlines() if "| %s |" % inp in ln)
+            cells = line.split("|")
+            cells[2] = " (%s) " % cells[2].strip()
+            self.assertEqual(self.metrics((line, "|".join(cells))), base, inp)
+        row = "core | other_non_cash_charges | %s | 2018_annual_report_accounts.md | 2018\n"
+        self.assertEqual(self.metrics(extra=row % "(20.0)"), self.metrics(extra=row % "20.0"))
+        self.assertAlmostEqual(self.metrics(extra=row % "(20.0)")["owner_earnings_m"], base["owner_earnings_m"] + 20.0)
+
+    def test_year_y_history_row_does_not_double_the_core_row(self):
+        self.assertEqual(self.metrics(extra="history | operating_profit | 42.3 | 2018_annual_report_accounts.md | 2018\n"),
+                         self.metrics())
+
+    def test_tax_credit_is_told_from_a_charge_by_the_profit_lines(self):
+        line = next(ln for ln in BASE_WORKING.splitlines() if "| profit_for_the_year |" in ln)
+        credit = self.metrics((line, "core | profit_for_the_year | 50.2 | 2018_annual_report_accounts.md | 2018"))
+        self.assertLess(credit["effective_tax_rate_pct"], 0)
+        self.assertGreater(self.metrics()["effective_tax_rate_pct"], 0)
+
+    def test_loss_in_the_first_year_leaves_incremental_roic_na(self):
+        row = "history | %s | %s | 2015_annual_report_accounts.md | 2015\n"
+        taxed = row % ("tax_charge", "5.0") + row % ("profit_before_tax", "30.0")
+        loss = row % ("tax_charge", "5.0") + row % ("profit_before_tax", "-3.0")
+        self.assertIsNotNone(self.metrics(extra=taxed)["incremental_roic_pct"])
+        self.assertIsNone(self.metrics(extra=loss)["incremental_roic_pct"])
+
+    def test_share_count_in_words(self):
+        for text, want in (("100 million", 100000000), ("1.25 billion", 1250000000), ("100,000,000", 100000000)):
+            self.assertEqual(VAL.parse_task("The share price is GBP 4.00 and there are %s shares in issue." % text)["shares_in_issue"], want)
+
     def test_other_intangibles_are_recorded_but_never_counted(self):
         base = VAL.compute_valuation(BASE_WORKING, BASE_TASK)["metrics"]
         more = VAL.compute_valuation(BASE_WORKING.replace(

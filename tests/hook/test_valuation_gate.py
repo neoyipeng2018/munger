@@ -573,13 +573,133 @@ class ValuationGateTests(GateWorld):
             self.assertEqual(out["permissionDecision"], "allow", label)
             self.assertEqual(self.report_text(), fresh, label)
 
-    def test_report_is_never_written_through_a_symlink(self):
+    def test_linked_report_is_replaced_and_linked_ledger_refused(self):
         outside = os.path.join(self.tmp, "outside.md")
-        os.symlink(outside, os.path.join(self.export, "out", "valuation.md"))
+        report = os.path.join(self.export, "out", "valuation.md")
+        os.symlink(outside, report)
         self.write_working()
+        self.assertEqual(self.gate_now()["permissionDecision"], "allow")
+        self.assertFalse(os.path.exists(outside) or os.path.islink(report))
+        self.assertIn("valuation_summary", self.report_text())
+        ledger = os.path.join(self.export, "out", "working.md")
+        os.rename(ledger, outside)
+        os.symlink(outside, ledger)
+        out = self.gate_now()
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("symbolic link", out["permissionDecisionReason"])
+
+    def gate_now(self):
+        return self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+
+    def put_accounts(self, *edits, name="2018_annual_report_accounts.md"):
+        """Change the accounts on disk and in what the agent read."""
+        body = DOCS[name]
+        for old, new in edits:
+            self.assertIn(old, body)
+            body = body.replace(old, new)
+        with open(os.path.join(self.export, "documents", name), "w", encoding="utf-8") as fh:
+            fh.write(body)
+        with mock.patch.dict(DOCS, {name: body}):
+            self.write_transcript_reads(list(DOCS))
+        if os.path.exists(self.log_path):
+            os.remove(self.log_path)
+
+    def test_ordinary_line_names_are_accepted(self):
+        for old, new in (
+            ("| Profit for the year |", "| Profit for the financial year |"), ("| Operating profit |", "| Operating (loss)/profit |"),
+            ("| Profit before tax |", "| Profit on ordinary activities before taxation |"), ("| Taxation |", "| Tax on profit |"),
+            ("| Net cash from operating activities |", "| Net cash inflow from operating activities |"),
+            ("| Purchase of property, plant and equipment |", "| Purchases of property, plant and equipment |"),
+            ("| Inventories |", "| Stocks |"), ("| Trade and other receivables |", "| Debtors |"),
+            ("as at 31 December 2018", "as at 30 June 2018"),
+            ("| Marine Valves |", "| Trade Counters |"), ("| Marine Valves |", "| Property Services |"),
+        ):
+            self.put_accounts((old, new))
+            self.write_working()
+            self.assertEqual(self.gate_now()["permissionDecision"], "allow", new)
+
+    def test_a_loss_must_be_recorded_as_negative(self):
+        for label, printed in (("Operating profit", "(42.3)"), ("Operating (loss)/profit", "(42.3)"), ("Operating loss", "42.3")):
+            self.put_accounts(("| Operating profit | 42.3 |", "| %s | %s |" % (label, printed)))
+            self.write_working()
+            out = self.gate_now()
+            self.assertEqual(out["permissionDecision"], "deny", label)
+            self.assertIn("negative", out["permissionDecisionReason"])
+            self.write_working(VALID_WORKING.replace("operating_profit | 42.3", "operating_profit | -42.3"))
+            self.assertEqual(self.gate_now()["permissionDecision"], "allow", label)
+
+    def test_note_references_and_income_statement_minorities_are_not_figures(self):
+        self.put_accounts(("| £m | 2018 | 2017 |\n|---|---|---|\n| Goodwill | 110.0 | 105.0 |", "| £m | Note | 2018 | 2017 |\n|---|---|---|---|\n| Goodwill | 12 | 110.0 | 105.0 |"))
+        self.write_working(VALID_WORKING.replace("goodwill | 110.0", "goodwill | 12"))
+        self.assertEqual(self.gate_now()["permissionDecision"], "deny")
+        self.put_accounts(("| Profit for the year |", "| Profit attributable to non-controlling interests | 3.0 | 2.0 |\n| Profit for the year |"))
+        self.write_working(VALID_WORKING.replace("preferred_and_minority | 0.0", "preferred_and_minority | 3.0"))
+        self.assertEqual(self.gate_now()["permissionDecision"], "deny")
+
+    def test_missing_lines_cannot_be_recorded_as_zero_or_left_out(self):
+        for row, told in (("| Purchase of software | (6.0) | (5.0) |", "purchase_of_intangibles"),
+                          ("| Impairment of goodwill | 20.0 | - |", "other_non_cash_charges")):
+            self.put_accounts(("| Depreciation and amortisation |", row + "\n| Depreciation and amortisation |"))
+            self.write_working()
+            out = self.gate_now()
+            self.assertEqual(out["permissionDecision"], "deny", row)
+            self.assertIn(told, out["permissionDecisionReason"])
+
+    def test_debt_free_company_with_an_interest_line_may_record_zero(self):
+        self.put_accounts(("| Borrowings | 48.0 | 44.0 |\n", "| Total assets | 241.0 | 224.0 |\n"),
+                          ("| Taxation |", "| Interest expense on bank loans | 1.6 | 1.5 |\n| Taxation |"))
+        self.write_working(VALID_WORKING.replace("total_debt_and_leases | 48.0", "total_debt_and_leases | 0"))
+        self.assertEqual(self.gate_now()["permissionDecision"], "allow")
+
+    def test_assumed_maintenance_capex_cannot_replace_the_stated_figure(self):
+        self.write_working(VALID_WORKING.replace("maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018", "maintenance_capex | 3.0 | assumed | n/a"))
+        out = self.gate_now()
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("recorded as assumed", out["permissionDecisionReason"])
+
+    def test_prose_figure_is_converted_to_the_ledgers_unit(self):
+        rows = []
+        for line in VALID_WORKING.splitlines():
+            cells = line.split(" | ")
+            if len(cells) == 5 and cells[0] in ("core", "balance", "history"):
+                cells[2] = "%.0f" % (float(cells[2]) * 1000)
+            rows.append(" | ".join(cells))
+        thousands = "\n".join(rows).replace("year_y: 2018", "year_y: 2018\nreporting_unit: thousands") + "\n"
+        import re as _re
+        for name in ("2018_annual_report_accounts.md", "2015_annual_report_accounts.md"):
+            body = _re.sub(r"(?<=[| (])(\d+\.\d)(?=[ )])", lambda m: "%.0f" % (float(m.group(1)) * 1000), DOCS[name]).replace("£m", "£000")
+            with open(os.path.join(self.export, "documents", name), "w", encoding="utf-8") as fh:
+                fh.write(body)
+            patcher = mock.patch.dict(DOCS, {name: body})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.write_transcript_reads(list(DOCS))
+        self.write_working(thousands)
+        out = self.gate_now()
+        self.assertEqual(out["permissionDecision"], "allow", out)
+        self.write_working(thousands.replace("maintenance_capex | 12000", "maintenance_capex | 12.0"))
+        self.assertEqual(self.gate_now()["permissionDecision"], "deny")
+
+    def test_limit_does_not_claim_the_ledger_is_verified(self):
+        self.write_working(VALID_WORKING.replace("goodwill | 110.0", "goodwill | 62.0"))
+        for _ in range(3):
+            self.assertEqual(self.gate_now()["permissionDecision"], "deny")
+        out = self.gate_now()
+        self.assertEqual(out["permissionDecision"], "allow")
+        self.assertIn("unverified", out["additionalContext"])
+        self.assertIn("valuation_summary", self.report_text())
+
+    def test_unreadable_task_fails_open(self):
+        self.write_working()
+        with open(os.path.join(self.export, "TASK.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Task\n\nJudge the business.\n")
         proc = self.run_valuation_hook("gate", self.answer_event())
-        self.assertEqual(proc.returncode, 1)
-        self.assertFalse(os.path.exists(outside))
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (1, ""))
+
+    def test_what_counts_as_a_formula_in_the_task(self):
+        for words, free in (("operating profit / enterprise value, in per cent.", True), ("return, in times; less than zero if a loss.", False)):
+            self.ask_for([("tangible_roc_pct", words)])
+            self.assertEqual(self.write_answer([("tangible_roc_pct", "99.0")])["permissionDecision"], "allow" if free else "deny", words)
 
     def ask_for(self, definitions, working=VALID_WORKING):
         block = "```yaml key_figures\n%s```\n" % "".join("%s: 0.0\n" % n for n, _d in definitions)

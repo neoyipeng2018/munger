@@ -44,7 +44,6 @@ TOOLS = ("Write", "Edit", "NotebookEdit")
 ASSUMABLE_INPUTS = frozenset({
     "operating_cash_needed",
     "maintenance_capex",
-    "working_capital_maintenance",
 })
 
 # Items a company may simply not have. A `0` for one of these needs no printed
@@ -61,15 +60,17 @@ ABSENT_AS_ZERO = {
 
 # (line-item regex, flow|stock) for provenance matching.
 INPUT_PATTERNS = {
-    "operating_profit": (r"operating profit|operating income|\bebit\b|profit from operations", "flow"),
+    "operating_profit": (
+        r"operating (?:profit|loss)|operating income|\bebit\b|(?:profit|loss) from operations", "flow"),
     "depreciation_and_amortization": (r"depreciation|amortis[ae]tion|amortiz[ae]tion|d&a", "flow"),
     "purchase_of_ppe": (
-        r"purchase of property|capital expenditure|capex|additions to property|"
-        r"payments for property|acquisition of property",
+        r"(?:purchases?|additions?|payments?|acquisitions?)\b[^|]{0,15}\b(?:property|plant|tangible)|"
+        r"capital expenditure|capex",
         "flow",
     ),
     "purchase_of_intangibles": (
-        r"purchase of intangibles?|additions to intangibles?|capitalised development|software additions",
+        r"(?:purchases?|additions?|payments?|acquisitions?|expenditure|investment)\b[^|]{0,25}"
+        r"\b(?:intangibles?|software|development)|capitalised development|software additions",
         "flow",
     ),
     "maintenance_capex": (
@@ -77,35 +78,35 @@ INPUT_PATTERNS = {
         r"stay[- ]in[- ]business|maintain (?:existing |current )?(?:capacity|fleet|operations|asset)",
         "flow",
     ),
-    "working_capital_maintenance": (r"working capital|change in working capital", "flow"),
-    "other_non_cash_charges": (r"non[- ]cash|impairment|share[- ]based|stock[- ]based|provision", "flow"),
+    "other_non_cash_charges": (
+        r"impairment\b[^|]{0,20}\bgoodwill|goodwill\b[^|]{0,20}\bimpairment|^\W*impairment(?: charge| loss)?\W*$", "flow"),
     "net_cash_from_operating_activities": (
-        r"net cash (?:from|generated from|provided by) operating activities|"
-        r"cash flows? from operating activities|operating cash flow",
+        r"net cash\b[^|]{0,40}\boperating activities|cash flows? from operating activities|operating cash flow",
         "flow",
     ),
     "profit_for_the_year": (
-        r"profit(?:/\(loss\))? for the (?:year|period)|net income|net profit|profit attributable",
+        r"(?:profit|loss)(?: after tax(?:ation)?)? for the (?:financial )?(?:year|period)|(?:profit|loss) after tax|"
+        r"net income|net profit|profit attributable",
         "flow",
     ),
     "tax_charge": (
         r"tax(?:ation)?(?: charge| expense)?\W*$|total tax (?:charge|expense)|"
-        r"income tax(?: expense| charge)?|^\W*taxation|"
+        r"income tax(?: expense| charge)?|^\W*taxation|tax on (?:profit|loss|ordinary)|"
         r"tax(?:ation)?\s*\(?(?:charge|expense)\)?\s*/\s*\(?(?:credit|benefit)\)?",
         "flow",
     ),
     "profit_before_tax": (
-        r"profit(?:/\(loss\))? before tax|earnings before tax|income before (?:income )?tax",
+        r"(?:profit|loss)(?: on ordinary activities)? before (?:income )?tax|earnings before tax|income before (?:income )?tax",
         "flow",
     ),
     "revenue": (r"\brevenue\b|\bturnover\b|\bnet sales\b|\btotal sales\b", "flow"),
     "current_assets_ex_cash": (
         r"current assets (?:ex\b|excl|other than)|trade and other receivables|trade receivables|inventor(?:y|ies)|"
-        r"prepayments|contract assets",
+        r"prepayments|contract assets|\bdebtors\b|\bstocks?\b(?!-)|work in progress",
         "stock",
     ),
     "current_liabilities_ex_debt": (
-        r"current liabilities (?:ex\b|excl|other than)|trade and other payables|trade payables|accruals|"
+        r"current liabilities (?:ex\b|excl|other than)|trade and other (?:payables|creditors)|trade (?:payables|creditors)|accruals|"
         r"deferred revenue|contract liabilities",
         "stock",
     ),
@@ -129,7 +130,7 @@ INPUT_PATTERNS = {
         r"preferred (?:stock|shares|equity)|preference shares|non[- ]controlling interest|minority interest",
         "stock",
     ),
-    "pension_deficit": (r"retirement benefit|defined benefit|pension (?:deficit|liabilit|obligation)", "stock"),
+    "pension_deficit": (r"retirement benefit|defined benefit|pension\b[^|]{0,20}\b(?:deficit|liabilit|obligation)", "stock"),
     "invested_capital": (r"invested capital|capital employed", "stock"),
     "risk_free_rate_pct": (
         r"risk[- ]free|gilt|treasury|sovereign|government bond|10[- ]year yield|long[- ]term bond",
@@ -139,14 +140,15 @@ INPUT_PATTERNS = {
 
 # Nearby phrases that indicate a different accounting line than the target input.
 EXCLUDE = {
-    "tax_charge": r"before tax|after tax|tax paid|deferred tax|tax rate|tax at|tax on|receivable|payable",
-    "pension_deficit": r"present value|fair value|remeasurement|cost|interest|contribution|actuarial|service|income",
+    "tax_charge": r"before tax|after tax|tax paid|deferred tax|tax rate|tax at|tax on (?:items|other)|receivable|payable",
+    "pension_deficit": r"\bassets?\b|surplus|present value|fair value|remeasurement|cost|interest|contribution|actuarial|service|income",
     "operating_profit": r"service cost|margin|before working capital",
     "depreciation_and_amortization": r"accumulated|useful life",
     "purchase_of_ppe": r"proceeds|disposal|depreciation|net book|carrying",
     "purchase_of_intangibles": r"amortis[ae]tion|amortiz[ae]tion|goodwill|impairment",
     "net_cash_from_operating_activities": r"discontinued|before working capital",
-    "profit_for_the_year": r"before tax|operating|gross|discontinued",
+    "profit_for_the_year": r"before tax|operating|gross|discontinued|non[- ]controlling|minority",
+    "other_non_cash_charges": r"tax purposes|accumulated|reversal",
     "revenue": r"growth|margin|deferred|unearned|cost of",
     "current_assets_ex_cash": r"increase|decrease|non[- ]current|cash and cash|short[- ]term deposits",
     "current_liabilities_ex_debt": r"increase|decrease|non[- ]current|borrowings|bank loans|lease liabilit|overdraft",
@@ -155,8 +157,8 @@ EXCLUDE = {
     r"impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions|(?:excluding|other than) goodwill",
     "other_intangible_assets": r"goodwill|impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions",
     "cash_and_short_term_deposits": r"at 1 january|beginning|net (?:increase|decrease)|generated|from operating",
-    "total_debt_and_leases": r"net cash|interest on|drawdown|repayment|facilit|net debt|covenant",
-    "preferred_and_minority": r"dividend",
+    "total_debt_and_leases": r"net cash|interest (?:on|expense|payable|cost|paid)|finance cost|drawdown|repayment|facilit|net debt|covenant",
+    "preferred_and_minority": r"dividend|profit|loss|income|attributable",
     "invested_capital": r"return on|at 1 january",
 }
 
@@ -165,7 +167,7 @@ DISQUALIFY = re.compile(
     r"underlying|adjusted|before exceptional|pre[- ]exceptional|excluding exceptional|"
     r"non[- ]gaap|pro[- ]forma|"
     r"\bpeers?\b|comparable compan|sector median|industry (?:median|average)|"
-    r"\binterim\b|half[- ]year|six months|\bH1\b|30 June",
+    r"\binterim\b|half[- ]year|six months|\b2[67] weeks\b|\bH1\b",
     re.I,
 )
 
@@ -178,7 +180,16 @@ MAINTENANCE_NAMED = re.compile(
     r"(?:maintenance|sustaining|replacement|stay[- ]in[- ]business) (?:capex\b|capital\b|investment\b|spend)", re.I)
 MONEY = re.compile(r"(?:[£$€¥]|\b(?:GBP|USD|EUR) ?)\d[\d,]*(?:\.\d+)? ?(?:m\b|million|bn\b|billion|k\b|thousand)?", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z*\"£$€])")
-YEAR_END = re.compile(r"31 December|year[- ]end|balance sheet date|as at", re.I)
+YEAR_END = re.compile(
+    r"\b(?:2[89]|3[01]) (?:January|February|March|April|May|June|July|August|September|October|November|December)\b|"
+    r"year[- ]end|balance sheet date|as at", re.I)
+# "(Loss)/profit", "profit/(loss)": one line that can be either, read as the profit line.
+EITHER_WAY = re.compile(r"\(?\bloss\)?\s*/\s*|\s*/\s*\(?loss\b\)?", re.I)
+# Inputs whose sign carries meaning: a loss or an outflow must be recorded as negative.
+SIGNED_INPUTS = frozenset({
+    "operating_profit", "profit_before_tax", "profit_for_the_year", "net_cash_from_operating_activities"})
+PROSE_UNIT = re.compile(r"\s*(million|m|billion|bn|thousand|k)\b", re.I)
+PROSE_SCALES = {"million": 1e6, "m": 1e6, "billion": 1e9, "bn": 1e9, "thousand": 1e3, "k": 1e3}
 LINE_PREFIX = re.compile(r"^[ \t]*\d+(?:\t|→)", re.M)
 GREP_LINE_PREFIX = re.compile(r"^\s*\d+(?:\t|→|:)|^[^\s:|]+\.md:\d+[:-]")
 DOC_IN_COMMAND = re.compile(r"documents/([^\s/'\"*?]+\.md)")
@@ -238,6 +249,12 @@ CARRY_CONTEXT = (
     "and address every automated flag reported in out/valuation.md. Keep the calculator's `n/a` as `n/a`; if it "
     "comes from a row you left as `n/a` although the documents give the figure, fix the row in out/working.md. "
     "Where TASK.md gives its own formula for a figure, TASK.md decides."
+)
+
+
+LIMIT_CONTEXT = (
+    "The valuation gate has refused this answer %d times and now lets it through unverified. Its last complaints still "
+    "stand: say in out/answer.md which inputs or figures are unverified." % MAX_GATE_DENIALS
 )
 
 
@@ -560,8 +577,13 @@ def _cells(line):
 
 def _context(lines, idx, pos):
     line = lines[idx]
+    token = NUMBER_RE.match(line, pos)
     start = max([m.end() for m in SENTENCE_END.finditer(line) if m.end() <= pos] or [0])
     ctx = {"line": line.strip(), "table": False, "sentence": SENTENCE_END.split(line[start:], maxsplit=1)[0]}
+    if token:
+        unit = PROSE_UNIT.match(line, token.end())
+        ctx["printed"] = _parse_num(token.group(0))
+        ctx["scale"] = PROSE_SCALES[unit.group(1).lower()] if unit else None
     if line.lstrip().startswith("|"):
         cells = _cells(line)
         col = line[:pos].count("|") - 1
@@ -580,7 +602,7 @@ def _context(lines, idx, pos):
         ctx.update(
             table=True,
             in_label=col == 0,
-            label=cells[0] if cells else "",
+            label=EITHER_WAY.sub("", cells[0]) if cells else "",
             col_header=(header[col] if header and 0 <= col < len(header) else ""),
             first_header=(header[0] if header else ""),
             heading=heading,
@@ -729,6 +751,8 @@ def context_ok(ctx, doc, inp, period, segments=()):
     plain = inp.replace("_", " ")
     if ctx.get("in_label"):
         return False, "that number is part of a row's name, not a figure"
+    if re.match(r"\W*notes?\b", ctx.get("col_header", ""), re.I):
+        return False, "that number is a note reference, not a figure"
     if ctx.get("table"):
         label, hdr = ctx["label"], ctx["col_header"]
         names_metric = bool(re.search(pattern, label, re.I)) or (
@@ -775,7 +799,8 @@ def context_ok(ctx, doc, inp, period, segments=()):
         return False, "disqualified qualifier '%s'" % bad[0]
 
     seg_words = {w for n in segments for w in re.findall(r"[A-Za-z]{4,}", n)}
-    seg_hit = [w for w in sorted(seg_words) if re.search(r"\b%s\b" % re.escape(w), subject)]
+    beyond = re.sub(pattern, " ", subject, flags=re.I)  # "Trade receivables" is no sign of a "Trade Counters" segment
+    seg_hit = [w for w in sorted(seg_words) if re.search(r"\b%s\b" % re.escape(w), beyond)]
     if seg_hit:
         return False, "passage is about segment '%s', not the group" % seg_hit[0]
 
@@ -788,6 +813,33 @@ def context_ok(ctx, doc, inp, period, segments=()):
         return False, "passage is not for period %s" % period
 
     return True, ""
+
+
+def value_ok(ctx, inp, value, unit_scale):
+    """Whether the printed number has the sign and the unit the ledger gives it."""
+    printed = ctx.get("printed")
+    if not ctx.get("table"):
+        scale = ctx.get("scale")
+        if scale and printed is not None and abs(abs(printed) * scale - abs(value) * unit_scale) > 0.0006 * scale + 1e-6:
+            return False, "the document gives this in another unit; convert it to the ledger's reporting_unit"
+        return True, ""
+    if inp in SIGNED_INPUTS and printed and value:
+        label = ctx["label"]
+        loss = printed < 0 or (re.search(r"\bloss\b|outflow|used in", label, re.I) and not re.search(r"\bprofit\b|inflow", label, re.I))
+        if bool(loss) != (value < 0):
+            return False, "the accounts print this as a %s, so record it as a %s number" % (
+                ("loss or outflow", "negative") if loss else ("profit or inflow", "positive"))
+    return True, ""
+
+
+def figure_occurrences(index, doc, value, dec, unit_scale):
+    """Places ``doc`` prints ``value``, including prose that states it in a larger or smaller unit."""
+    yield from index.occurrences(doc, value, dec)
+    for scale in sorted(set(PROSE_SCALES.values())):
+        if scale != unit_scale and value:
+            for ctx in index.occurrences(doc, value * unit_scale / scale, 3):
+                if not ctx.get("table") and ctx.get("scale") == scale:
+                    yield ctx
 
 
 def belongs_elsewhere(occ, doc, inp, period, definitions, segments=()):
@@ -835,10 +887,28 @@ def check_absent_zero(inp, doc, period, passages, index, segs):
     return ""
 
 
+NOT_COMPANY_ANNUAL = re.compile(r"interim|broker|analyst|industry", re.I)
+GOODWILL_IMPAIRMENT = re.compile(r"goodwill", re.I)
+
+
+def unrecorded_impairment(year, project_dir, docs, definitions):
+    """Why the ledger needs an impairment row, when the year's accounts print a goodwill impairment; else ``""``."""
+    own = sorted(d for d in docs if d.startswith("%d_" % year) and not NOT_COMPANY_ANNUAL.search(d))
+    texts = [(d, read_export_file(project_dir, "documents", d) or "", True) for d in own]
+    index = PassageIndex(texts, project_dir)
+    for doc in own:
+        for _value, ctx in index.table_figures(doc):
+            if GOODWILL_IMPAIRMENT.search(ctx["label"]) and context_ok(ctx, doc, "other_non_cash_charges", year)[0]:
+                return "core | other_non_cash_charges (%d): no row, but documents/%s prints '%s'. It is: %s" % (
+                    year, doc, ctx["label"], definitions["other_non_cash_charges"])
+    return ""
+
+
 def na_problem(row, year, project_dir, docs, read_docs, definitions):
     """Why ``n/a`` cannot stand for ``row`` in ``year``, or ``""``. Looks only in that year's company documents."""
     inp = row["input"]
-    own = sorted(d for d in docs if d.startswith("%d_" % year) and "interim" not in d.lower())
+    said = "recorded as assumed" if row.get("assumed") else "recorded as n/a"
+    own = sorted(d for d in docs if d.startswith("%d_" % year) and not NOT_COMPANY_ANNUAL.search(d))
     texts = [(d, read_export_file(project_dir, "documents", d) or "", True) for d in own]
     segs = segment_names(texts)
     if inp == "maintenance_capex":
@@ -851,8 +921,8 @@ def na_problem(row, year, project_dir, docs, read_docs, definitions):
                 if _resolve_doc_source(row["source"]) == doc and doc in read_docs:
                     return ""
                 return (
-                    "recorded as n/a, but documents/%s says: \"%s\" Read it there. If that is the whole-group figure for "
-                    "%d, record it; if not, keep `n/a` and cite that file as the source" % (doc, sentence.strip()[:400], year)
+                    "%s, but documents/%s says: \"%s\" Read it there. If that is the whole-group figure for "
+                    "%d, record it; if not, record `n/a` and cite that file as the source" % (said, doc, sentence.strip()[:400], year)
                 )
         return ""
     index = PassageIndex(texts, project_dir)
@@ -862,9 +932,24 @@ def na_problem(row, year, project_dir, docs, read_docs, definitions):
     return ""
 
 
+def refresh_report(project_dir, tool, working_text, task_text):
+    """Run the calculator and make out/valuation.md its report, replacing a stale, edited or linked one."""
+    result = tool.compute_valuation(working_text, task_text)
+    report = tool.render_report(result)
+    path = os.path.join(project_dir, "out", "valuation.md")
+    if os.path.islink(path):
+        os.unlink(path)
+    if read_export_file(project_dir, "out", "valuation.md") != report.replace("\r\n", "\n"):
+        tool.write_regular(path, report)
+    return result["metrics"]
+
+
 def validate_all(project_dir, transcript_path, tool, answer_text=None):
     """Check the ledger, run the calculator, and check the answer's figures. Return ``(kind, failure_lines)``."""
-    working_text = read_export_file(project_dir, "out", "working.md")
+    try:
+        working_text = read_export_file(project_dir, "out", "working.md")
+    except ValueError:
+        return "invalid_working", ["out/working.md is a symbolic link. Write it as an ordinary file."]
     if working_text is None:
         return "missing_working", [
             "out/working.md does not exist. Record the financial inputs with exact provenance in "
@@ -875,7 +960,12 @@ def validate_all(project_dir, transcript_path, tool, answer_text=None):
     if problems:
         return "invalid_working", problems
 
+    task_text = read_export_file(project_dir, "TASK.md")
+    if task_text is not None:
+        tool.parse_task(task_text)  # a TASK.md the tool cannot read is not the agent's to fix: raise, and fail open
+
     year_y = headers["year_y"]
+    unit_scale = tool.UNIT_SCALES[headers["reporting_unit"]]
     present_base = {
         r["input"] for r in rows
         if r["group"] in ("core", "balance") and (r["period"] == year_y or r["period"] is None)
@@ -939,6 +1029,10 @@ def validate_all(project_dir, transcript_path, tool, answer_text=None):
                     grounding_errors.append("%s | %s (%d): %s" % (r["group"], inp, year, why))
             continue
         if r["assumed"]:
+            if inp == "maintenance_capex":
+                why = na_problem(r, r["period"] or year_y, project_dir, docs, set(), tool.INPUT_DEFINITIONS)
+                if why:
+                    grounding_errors.append("%s | %s: %s" % (r["group"], inp, why))
             if inp in ABSENT_AS_ZERO and r["value"] == 0.0:
                 msg = (
                     "%s | %s: for an item the company does not have, record 0 and cite the accounts whose "
@@ -971,7 +1065,7 @@ def validate_all(project_dir, transcript_path, tool, answer_text=None):
         if inp not in INPUT_PATTERNS:
             continue
 
-        occ = list(index.occurrences(doc, r["value"], r["dec"]))
+        occ = list(figure_occurrences(index, doc, r["value"], r["dec"], unit_scale))
         if inp in ABSENT_AS_ZERO and r["value"] == 0.0 and not any(
             context_ok(ctx, doc, inp, r["period"], segs)[0] for ctx in occ
         ):
@@ -994,42 +1088,42 @@ def validate_all(project_dir, transcript_path, tool, answer_text=None):
                 grounding_errors.append(msg)
             continue
 
-        reasons = []
+        reasons, right_line = [], ""
         for ctx in occ:
             ok, why = context_ok(ctx, doc, inp, r["period"], segs)
+            if ok:
+                ok, why = value_ok(ctx, inp, r["value"], unit_scale)
+                right_line = right_line or why
             if ok:
                 reasons = None
                 break
             reasons.append(why)
         if reasons is not None:
-            best = max(sorted(set(reasons)), key=reasons.count)
-            best += belongs_elsewhere(occ, doc, inp, r["period"], tool.INPUT_DEFINITIONS, segs)
+            best = right_line or max(sorted(set(reasons)), key=reasons.count)
+            best += "" if right_line else belongs_elsewhere(occ, doc, inp, r["period"], tool.INPUT_DEFINITIONS, segs)
             msg = "%s | %s (%s) = %s (%s): %s" % (r["group"], inp, r["period"], r["value"], doc, best)
             if msg not in seen_err:
                 seen_err.add(msg)
                 grounding_errors.append(msg)
 
+    if not any(r["input"] == "other_non_cash_charges" and r["period"] in (None, year_y) for r in rows):
+        why = unrecorded_impairment(year_y, project_dir, docs, tool.INPUT_DEFINITIONS)
+        if why:
+            grounding_errors.append(why)
+
     if grounding_errors:
         return "ungrounded", grounding_errors
 
-    # In-process tamper-proof recalculation and out/valuation.md verification
-    task_text = read_export_file(project_dir, "TASK.md")
     if task_text is None:
         return "missing_task", ["TASK.md not found in project root"]
-
     try:
-        result = tool.compute_valuation(working_text, task_text)
-        expected_report = tool.render_report(result)
-    except Exception as exc:
+        metrics = refresh_report(project_dir, tool, working_text, task_text)
+    except tool.ValuationError as exc:
         return "compute_error", ["valuation.py failed on out/working.md: %s" % exc]
 
-    if read_export_file(project_dir, "out", "valuation.md") != expected_report.replace("\r\n", "\n"):
-        try:
-            tool._write_regular(os.path.join(project_dir, "out", "valuation.md"), expected_report)
-        except tool.ValuationError as exc:
-            return "compute_error", ["cannot write out/valuation.md: %s" % exc]
-
-    wrong = figure_differences(answer_text, task_text, result["metrics"])
+    # A name ending in _m asks for millions, whatever unit the ledger is in.
+    metrics = {k: v * unit_scale / 1e6 if k.endswith("_m") and v is not None else v for k, v in metrics.items()}
+    wrong = figure_differences(answer_text, task_text, metrics)
     if wrong:
         return "figures_differ", wrong
     return None, []
@@ -1039,7 +1133,8 @@ def validate_all(project_dir, transcript_path, tool, answer_text=None):
 
 KEY_BLOCK = re.compile(r"^```+[ \t]*yaml[ \t]+key_figures[ \t]*\n(.*?)^```", re.M | re.S)
 # Words that mean TASK.md spells out its own calculation for a figure.
-FORMULA = re.compile(r"[=÷×]|\b(?:divided by|minus|plus|times|multiplied|less|sum of|median of|ratio of)\b", re.I)
+FORMULA = re.compile(
+    r"[=÷×]|\s/\s|\b(?:divided by|minus|plus|multiplied by|sum of|median of|ratio of)\b|\btimes \(|\bless\b(?! than)", re.I)
 FIGURE_TOLERANCE = 0.055
 
 
@@ -1138,11 +1233,16 @@ def check_gate(event):
     if not transcript_path or not os.path.isfile(transcript_path):
         raise FileNotFoundError("transcript not found: %r" % (transcript_path,))
 
+    tool = load_valuation_tool(project_dir)
     if earlier_denials(transcript_path, project_dir) >= MAX_GATE_DENIALS:
         log_or_warn(GATE_HOOK, "PreToolUse", "allow", [], kind="limit_reached")
-        return ("allow", CARRY_CONTEXT)
+        try:
+            refresh_report(project_dir, tool, read_export_file(project_dir, "out", "working.md") or "",
+                           read_export_file(project_dir, "TASK.md") or "")
+        except (tool.ValuationError, ValueError, OSError):
+            pass  # the ledger cannot be computed; the write still goes through
+        return ("allow", LIMIT_CONTEXT)
 
-    tool = load_valuation_tool(project_dir)
     kind, failures = validate_all(project_dir, transcript_path, tool, proposed_answer(event, project_dir))
     if failures:
         reason = format_denial(failures, kind)
@@ -1199,11 +1299,11 @@ def cmd_gate():
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("guide", "hint", "gate"):
+    if len(argv) != 2 or argv[1] not in ("guide", "gate"):
         print("usage: valuation.py guide|gate", file=sys.stderr)
         return 1
     cmd = argv[1]
-    is_hint = cmd in ("guide", "hint")
+    is_hint = cmd == "guide"
     try:
         return cmd_hint() if is_hint else cmd_gate()
     except Exception as exc:
