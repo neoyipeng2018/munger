@@ -550,7 +550,7 @@ The treatment runs on the harness of `{treatment_commit}` (harness hash `{harnes
 
 ## Next
 
-1. Commit and push this file on `{branch}`, then `rig lock freeze {name}`.
+1. Commit and push this file on `{branch}`, then run `rig lock freeze {name}` to lock it.
 2. `rig run-arm {name} treatment`.
 """.format(
         name=params["experiment"], parameters_title=experiment.PARAMETERS,
