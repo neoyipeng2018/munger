@@ -11,6 +11,7 @@ and segment exclusion). Once the ledger is grounded it runs .claude/tools/valuat
 in-process and writes out/valuation.md itself, so the calculator cannot be skipped,
 stale or hand-edited. It then compares the answer's key figures with the calculator's:
 a difference is refused unless TASK.md gives its own formula for that figure.
+An `n/a` is checked too: it is refused when that year's company documents give the figure.
 
 Bounded denials: at most MAX_GATE_DENIALS (3) denials per run (counted from
 RIG_ADDITION_LOG and the main session transcript, skipping compaction
@@ -64,7 +65,7 @@ INPUT_PATTERNS = {
     "depreciation_and_amortization": (r"depreciation|amortis[ae]tion|amortiz[ae]tion|d&a", "flow"),
     "purchase_of_ppe": (
         r"purchase of property|capital expenditure|capex|additions to property|"
-        r"property, plant and equipment|payments for property|acquisition of property",
+        r"payments for property|acquisition of property",
         "flow",
     ),
     "purchase_of_intangibles": (
@@ -72,7 +73,7 @@ INPUT_PATTERNS = {
         "flow",
     ),
     "maintenance_capex": (
-        r"maintenance capex|maintenance capital|sustaining capex|replacement capex|"
+        r"(?:maintenance|sustaining|replacement|stay[- ]in[- ]business) (?:capex\b|capital\b|investment\b|spend)|"
         r"stay[- ]in[- ]business|maintain (?:existing |current )?(?:capacity|fleet|operations|asset)",
         "flow",
     ),
@@ -80,7 +81,7 @@ INPUT_PATTERNS = {
     "other_non_cash_charges": (r"non[- ]cash|impairment|share[- ]based|stock[- ]based|provision", "flow"),
     "net_cash_from_operating_activities": (
         r"net cash (?:from|generated from|provided by) operating activities|"
-        r"cash (?:generated from|flow from) operations|operating cash flow",
+        r"cash flows? from operating activities|operating cash flow",
         "flow",
     ),
     "profit_for_the_year": (
@@ -139,7 +140,7 @@ INPUT_PATTERNS = {
 # Nearby phrases that indicate a different accounting line than the target input.
 EXCLUDE = {
     "tax_charge": r"before tax|after tax|tax paid|deferred tax|tax rate|tax at|tax on|receivable|payable",
-    "pension_deficit": r"remeasurement|cost|interest|contribution|actuarial|service|income",
+    "pension_deficit": r"present value|fair value|remeasurement|cost|interest|contribution|actuarial|service|income",
     "operating_profit": r"service cost|margin|before working capital",
     "depreciation_and_amortization": r"accumulated|useful life",
     "purchase_of_ppe": r"proceeds|disposal|depreciation|net book|carrying",
@@ -147,14 +148,14 @@ EXCLUDE = {
     "net_cash_from_operating_activities": r"discontinued|before working capital",
     "profit_for_the_year": r"before tax|operating|gross|discontinued",
     "revenue": r"growth|margin|deferred|unearned|cost of",
-    "current_assets_ex_cash": r"non[- ]current|cash and cash|short[- ]term deposits",
-    "current_liabilities_ex_debt": r"non[- ]current|borrowings|bank loans|lease liabilit|overdraft",
+    "current_assets_ex_cash": r"increase|decrease|non[- ]current|cash and cash|short[- ]term deposits",
+    "current_liabilities_ex_debt": r"increase|decrease|non[- ]current|borrowings|bank loans|lease liabilit|overdraft",
     "net_fixed_assets": r"intangible|software|goodwill|purchase of|additions|depreciation|disposal|proceeds|commitments",
     "goodwill": r"other intangible|acquired intangible|(?:and|&) intangible|including goodwill|software|development|"
     r"impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions|(?:excluding|other than) goodwill",
     "other_intangible_assets": r"goodwill|impairment|amortis[ae]tion|amortiz[ae]tion|purchase of|additions",
     "cash_and_short_term_deposits": r"at 1 january|beginning|net (?:increase|decrease)|generated|from operating",
-    "total_debt_and_leases": r"interest on|drawdown|repayment|facilit|net debt|covenant",
+    "total_debt_and_leases": r"net cash|interest on|drawdown|repayment|facilit|net debt|covenant",
     "preferred_and_minority": r"dividend",
     "invested_capital": r"return on|at 1 january",
 }
@@ -172,6 +173,11 @@ DISQUALIFY = re.compile(
 # introduced as "before exceptional items" still gives the reported charge.
 EXCEPTIONAL = re.compile(r"(?:before|pre[- ]|excluding) ?exceptional", re.I)
 
+# Names for maintenance capital expenditure when a sentence, not a table, gives it.
+MAINTENANCE_NAMED = re.compile(
+    r"(?:maintenance|sustaining|replacement|stay[- ]in[- ]business) (?:capex\b|capital\b|investment\b|spend)", re.I)
+MONEY = re.compile(r"(?:[£$€¥]|\b(?:GBP|USD|EUR) ?)\d[\d,]*(?:\.\d+)? ?(?:m\b|million|bn\b|billion|k\b|thousand)?", re.I)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z*\"£$€])")
 YEAR_END = re.compile(r"31 December|year[- ]end|balance sheet date|as at", re.I)
 LINE_PREFIX = re.compile(r"^[ \t]*\d+(?:\t|→)", re.M)
 GREP_LINE_PREFIX = re.compile(r"^\s*\d+(?:\t|→|:)|^[^\s:|]+\.md:\d+[:-]")
@@ -554,7 +560,8 @@ def _cells(line):
 
 def _context(lines, idx, pos):
     line = lines[idx]
-    ctx = {"line": line.strip(), "table": False}
+    start = max([m.end() for m in SENTENCE_END.finditer(line) if m.end() <= pos] or [0])
+    ctx = {"line": line.strip(), "table": False, "sentence": SENTENCE_END.split(line[start:], maxsplit=1)[0]}
     if line.lstrip().startswith("|"):
         cells = _cells(line)
         col = line[:pos].count("|") - 1
@@ -572,6 +579,7 @@ def _context(lines, idx, pos):
                 break
         ctx.update(
             table=True,
+            in_label=col == 0,
             label=cells[0] if cells else "",
             col_header=(header[col] if header and 0 <= col < len(header) else ""),
             first_header=(header[0] if header else ""),
@@ -719,6 +727,8 @@ def context_ok(ctx, doc, inp, period, segments=()):
     """Check whether one numeric occurrence matches ``inp`` for the group in ``period``."""
     pattern, kind = INPUT_PATTERNS[inp]
     plain = inp.replace("_", " ")
+    if ctx.get("in_label"):
+        return False, "that number is part of a row's name, not a figure"
     if ctx.get("table"):
         label, hdr = ctx["label"], ctx["col_header"]
         names_metric = bool(re.search(pattern, label, re.I)) or (
@@ -728,7 +738,7 @@ def context_ok(ctx, doc, inp, period, segments=()):
         subject = label
     else:
         names_metric = bool(re.search(pattern, ctx["line"], re.I))
-        text = subject = ctx["line"]
+        text, subject = ctx["line"], ctx.get("sentence") or ctx["line"]
 
     if names_metric and inp in EXCLUDE:
         where = ctx["label"] if ctx.get("table") and re.search(pattern, ctx["label"], re.I) else ctx["line"]
@@ -825,6 +835,33 @@ def check_absent_zero(inp, doc, period, passages, index, segs):
     return ""
 
 
+def na_problem(row, year, project_dir, docs, read_docs, definitions):
+    """Why ``n/a`` cannot stand for ``row`` in ``year``, or ``""``. Looks only in that year's company documents."""
+    inp = row["input"]
+    own = sorted(d for d in docs if d.startswith("%d_" % year) and "interim" not in d.lower())
+    texts = [(d, read_export_file(project_dir, "documents", d) or "", True) for d in own]
+    segs = segment_names(texts)
+    if inp == "maintenance_capex":
+        for doc, text, _via in texts:
+            for sentence in (s for line in text.split("\n") for s in SENTENCE_END.split(line)):
+                if not MAINTENANCE_NAMED.search(sentence) or not MONEY.search(sentence):
+                    continue
+                if any(re.search(r"\b%s\b" % re.escape(s), sentence) for s in segs):
+                    continue
+                if _resolve_doc_source(row["source"]) == doc and doc in read_docs:
+                    return ""
+                return (
+                    "recorded as n/a, but documents/%s says: \"%s\" Read it there. If that is the whole-group figure for "
+                    "%d, record it; if not, keep `n/a` and cite that file as the source" % (doc, sentence.strip()[:400], year)
+                )
+        return ""
+    index = PassageIndex(texts, project_dir)
+    for doc in own:
+        if any(context_ok(ctx, doc, inp, year, segs)[0] for _value, ctx in index.table_figures(doc)):
+            return "recorded as n/a, but documents/%s gives it. `%s` is: %s" % (doc, inp, definitions[inp])
+    return ""
+
+
 def validate_all(project_dir, transcript_path, tool, answer_text=None):
     """Check the ledger, run the calculator, and check the answer's figures. Return ``(kind, failure_lines)``."""
     working_text = read_export_file(project_dir, "out", "working.md")
@@ -893,9 +930,14 @@ def validate_all(project_dir, transcript_path, tool, answer_text=None):
 
     seen_err = set()
     for r in rows:
-        if r["is_na"]:
-            continue
         inp = r["input"]
+        if r["is_na"]:
+            year = r["period"] or (year_y if r["group"] in ("core", "balance") else None)
+            if year and inp in tool.REQUIRED_BASE_INPUTS and inp in INPUT_PATTERNS:
+                why = na_problem(r, year, project_dir, docs, {d for d, _t, _v in passages}, tool.INPUT_DEFINITIONS)
+                if why:
+                    grounding_errors.append("%s | %s (%d): %s" % (r["group"], inp, year, why))
+            continue
         if r["assumed"]:
             if inp in ABSENT_AS_ZERO and r["value"] == 0.0:
                 msg = (

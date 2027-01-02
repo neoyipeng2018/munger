@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import support
 from rig import costactivity, export
@@ -393,11 +394,12 @@ class ValuationGateTests(GateWorld):
         # Mark omitted inputs explicitly as n/a -> allowed once computed
         na_working = VALID_WORKING.replace(
             "core | maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018",
-            "core | maintenance_capex | n/a | n/a | n/a",
+            "core | maintenance_capex | n/a | 2018_annual_report_notes.md | 2018",
         ).replace(
             "balance | pension_deficit | 0.0 | 2018_annual_report_accounts.md | 2018",
             "balance | pension_deficit | n/a | n/a | n/a",
         )
+        self.replace_in_doc("2018_annual_report_accounts.md", "| Retirement benefit obligation | 0.0 | 0.0 |\n", "")
         self.write_working(na_working)
         self.run_compute()
         out2 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
@@ -511,6 +513,48 @@ class ValuationGateTests(GateWorld):
         out3 = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
         self.assertEqual(out3["permissionDecision"], "allow")
 
+    def replace_in_doc(self, name, old, new):
+        path = os.path.join(self.export, "documents", name)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn(old, text)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text.replace(old, new))
+
+    def test_na_is_refused_when_the_accounts_or_the_company_give_the_figure(self):
+        rows = (("balance | goodwill | 110.0 | 2018_annual_report_accounts.md | 2018", "balance | goodwill | n/a | n/a | n/a", "goodwill line alone"),
+                ("core | maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018",
+                 "core | maintenance_capex | n/a | 2018_annual_report_accounts.md | 2018", "maintenance capex required"))
+        for old, new, told in rows:
+            self.assertIn(old, VALID_WORKING)
+            self.write_working(VALID_WORKING.replace(old, new))
+            out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn("recorded as n/a", out["permissionDecisionReason"])
+            self.assertIn(told, out["permissionDecisionReason"])
+
+    def test_group_figure_beside_a_sentence_about_a_segment_is_accepted(self):
+        sentence = "Management estimates annual maintenance capex required to sustain current unit volume at £12.0m in 2018."
+        for text, want in (("Spending supported the Marine Valves programme. Replacement capital expenditure for the Group was £12.0m in 2018.", "allow"),
+                           ("Replacement capital expenditure in Marine Valves was £12.0m in 2018.", "deny")):
+            body = NOTES_2018.replace(sentence, text)
+            self.write_working()
+            with open(os.path.join(self.export, "documents", "2018_annual_report_notes.md"), "w", encoding="utf-8") as fh:
+                fh.write(body)
+            with mock.patch.dict(DOCS, {"2018_annual_report_notes.md": body}):
+                self.write_transcript_reads(list(DOCS))
+            self.assertEqual(self.parse_out(self.run_valuation_hook("gate", self.answer_event()))["permissionDecision"], want)
+
+    def test_maintenance_na_stands_for_segment_or_broker_figures(self):
+        sentence = "Management estimates annual maintenance capex required to sustain current unit volume at £12.0m in 2018."
+        self.replace_in_doc("2018_annual_report_notes.md", sentence, "Maintenance capital expenditure in Marine Valves was £4.0m.")
+        with open(os.path.join(self.export, "documents", "broker_note_2018.md"), "w", encoding="utf-8") as fh:
+            fh.write("We model maintenance capital expenditure of £9.0m for 2018.\n")
+        self.write_working(VALID_WORKING.replace("core | maintenance_capex | 12.0 | 2018_annual_report_notes.md | 2018",
+                                                 "core | maintenance_capex | n/a | n/a | n/a"))
+        out = self.parse_out(self.run_valuation_hook("gate", self.answer_event()))
+        self.assertEqual(out["permissionDecision"], "allow", out)
+
     def report_text(self):
         with open(os.path.join(self.export, "out", "valuation.md"), encoding="utf-8") as fh:
             return fh.read()
@@ -561,6 +605,7 @@ class ValuationGateTests(GateWorld):
         self.ask_for([("roic_incl_goodwill_pct", "after-tax return on invested capital, in per cent.")],
                      VALID_WORKING.replace("core | tax_charge | 9.5 | 2018_annual_report_accounts.md | 2018",
                                            "core | tax_charge | n/a | n/a | n/a"))
+        self.replace_in_doc("2018_annual_report_accounts.md", "| Taxation | (9.5) | (8.7) |\n", "")
         self.assertEqual(self.write_answer([("roic_incl_goodwill_pct", "19.6")])["permissionDecision"], "deny")
         self.assertEqual(self.write_answer([("roic_incl_goodwill_pct", "n/a")])["permissionDecision"], "allow")
 
@@ -1001,6 +1046,11 @@ class AdversarialGateTests(GateWorld):
             ("current_assets_ex_cash", "| Total current assets | 69.0 | 61.0 |"),
             ("current_liabilities_ex_debt", "| Total current liabilities | 69.0 | 61.0 |"),
             ("current_liabilities_ex_debt", "| Provisions | 6.0 | 6.0 |"),
+            ("current_liabilities_ex_debt", "| Increase in trade and other payables | 6.0 | 6.0 |"),
+            ("net_cash_from_operating_activities", "| Cash generated from operations | 6.0 | 6.0 |"),
+            ("total_debt_and_leases", "| Net cash/(debt) | 6.0 | 6.0 |"),
+            ("pension_deficit", "| Present value of defined benefit obligation | 6.0 | 6.0 |"),
+            ("purchase_of_ppe", "| Property, plant and equipment | 62.0 | 58.0 |"),
             ("invested_capital", "| Net assets | 6.0 | 6.0 |"),
             ("other_intangible_assets", "| Amortisation of acquired intangibles | 2.0 | 2.0 |"),
             ("current_assets_ex_cash", "| Current assets including cash and cash equivalents | 69.0 | 61.0 |"),

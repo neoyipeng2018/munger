@@ -103,7 +103,7 @@ INPUT_DEFINITIONS = {
     "depreciation_and_amortization": "total charge for the year; one row per printed line",
     "purchase_of_ppe": "cash paid for property, plant and equipment",
     "purchase_of_intangibles": "cash paid for software and capitalised development",
-    "maintenance_capex": "the spend the documents say keeps current capacity; n/a if none is stated",
+    "maintenance_capex": "the whole-group figure the company states for the year; look in its annual review, results and results call before recording n/a",
     "net_cash_from_operating_activities": "the cash flow statement total",
     "profit_for_the_year": "profit after tax",
     "tax_charge": "total tax charge in the income statement",
