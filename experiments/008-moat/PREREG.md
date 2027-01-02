@@ -83,6 +83,42 @@ Reported for both arms; none has a vote in the outcome.
 - n: 3 cases × 5 runs per case per arm (baseline on `main`, treatment on `exp/008-moat`), paired by case. n is fixed: rule `margin` has no power re-check and no minimum number of cases, so n never grows.
 - Case-set version: `case_set_version` in ## Parameters above (the single copy): the `rig set-version` hash of `cases/SET` (IDs and their tree hashes). If still pending it is filled in there (#23) before `rig lock`.
 
+## Harness addition
+
+What `exp/008-moat` adds to `main` (all under `.claude/`, plus the tests in `tests/hook/test_moat.py`). `main` already carries read-before-stop (001), the inverter (004) and the incentives subagent (006) with their hooks.
+
+- **The moat subagent** (`.claude/agents/moat.md`): tools Read, Write and the research tool. It tests whether the company's claimed advantages will last ten years, on four axes (`assertion_vs_numbers`, `surplus_capture`, `industry_change`, `key_person`), and writes `out/moatmap.md`: 2 to 5 entries, each with the claim, the axis, word-for-word sources, a stress test and what to look for. It gives no view on value or verdict. Its brief is fixed by a hook from the case facts alone.
+- **Path limits:** it reads only under `documents/` and writes only `out/moatmap.md`; nobody else may write that file.
+- **Moat-map check:** when the subagent stops, a hook checks the format, the quotes and the fields, and sends problems back at most 3 times.
+- **Moatchecks gate:** before the main agent writes `out/answer.md`, a hook requires `out/moatchecks.md`, which answers each entry with `fragile`, `durable` or `not found` and evidence. It has denial limits, after which the write goes through and is logged. It runs inside the shared answer gate with 004's and 006's.
+- **SessionStart order hint:** gives the order of work and the moatchecks format.
+
+## Fresh baseline
+
+All 15 baseline runs are new runs of this experiment on `main`. No earlier run is reused.
+
+## Disclosures
+
+- **The baseline finds plainly stated weaknesses without help.** On the first version of the cases, all 6 valid baseline runs on two cases named the planted weakness, and so did a seventh run on the third case that finished its memo but was discarded for a usage-limit error. In most of them the inverter had already raised it. The cases were therefore made fainter: all three once, and one of them a second time after the baseline still named it in 3 of 3 runs. On the texts locked here the baseline named it in 0 of 3, 1 of 3 and 0 of 3 admission runs. **So this experiment tests whether the addition finds a durability weakness that is stated faintly and split between the accounts and an outside article.**
+- **The agent was changed after a pilot on these same cases.** In the first pilot (3 runs, plus one on an unmodified case whose defensible verdict is buy) the addition named 0 of 3, and the subagent had not opened an accounts file in any of the 4 runs. Its instructions and brief were rewritten to read the notes to the latest accounts and the same notes two and four years earlier, to search by what an advantage is and not by brand, and to leave out losses already announced. In a second pilot (3 runs) the moat map held all three weaknesses and the memo named 2 of 3. The result is therefore in-sample: the instructions are general, but they were written by someone who knew where the plants were.
+- **One sentence was removed after the second pilot** because it described two of the plants too closely. The branch as locked has not been run with that sentence gone.
+- **One scoring key was widened before the lock.** An admission memo made the point in words the key did not accept. Wordings for it were added and the run rescored (0 of 3 became 1 of 3 for that case). The added wordings include ones that can be met from the dossier alone. No earlier answer on these companies (277 checked) scores under the final keys.
+- **Case size.** The experiment's plan asked for cases of 25,000 to 35,000 words. The owner chose retrofits of experiment 006's cases (about 380,000 words each), the size used since 004. Each keeps 004's planted risk and 006's planted pay link, so crowding-out can be measured on the same runs. The plan also asked for a check on a durable business; that was the one unmodified buy case above, which stayed a buy.
+- **Self-test:** passed for this runner version before any run.
+- **No reuse:** no admission or pilot run is reused.
+- **Who decided and built it:** the case designs, the rewrites and the change to the agent were made by Claude under the owner's instructions, in one session, and were not independently reviewed.
+- **Case content:** the cases are fictional and private.
+
+## Known gaps
+
+- **Naming is not agreeing.** A memo that names the weakness and dismisses it still counts.
+- **Two mentions count.** The scorer does not require one sentence that joins the two halves.
+- **A strict key on one case.** It needs the outside article as well as the falling figure in the accounts. Baseline memos on that case usually report the falling figure alone and score 0, so a lift there means the outside half was added.
+- **The mechanism writes part of its own score.** The gate and the hint tell the agent to carry each entry into the memo.
+- **Possible lean.** Nearly every moatchecks entry in the pilots was `fragile`. G2 is the watch for a lean towards pass.
+- **Baseline verdict noise.** One of the third case's 3 final admission runs gave a verdict outside its defensible set, without the addition.
+- **Three cases, one weakness each,** and no case for the `key_person` axis.
+
 ## Run line
 
 The same for both arms and every run; rig constants in `rig/runline.py` (#26), so a branch can't change them.
