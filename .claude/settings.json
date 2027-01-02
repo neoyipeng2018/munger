@@ -23,6 +23,15 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/valuation.py\" guide",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -71,7 +80,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives",
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/answer_gate.py\" inversion incentives valuation",
             "timeout": 120
           }
         ]

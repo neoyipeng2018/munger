@@ -67,7 +67,7 @@ Read-before-stop was fixed after experiment 006 not to count context-compaction 
 
 | Row | Lever | Concrete form | Status | Result |
 |---|---|---|---|---|
-| CLI scripts / make targets | Tools | `ratios` script that computes ROIC, EV/EBIT and earnings yield from `financials.csv` | Candidate | |
+| CLI scripts / make targets | Tools | `valuation.py` calculator with the house definitions, fed by a working ledger, and a gate on `out/answer.md` that checks inputs and key figures against it | Kept by owner (durable definitions, compensating gate), Exp 007 | *Handwritten: no pre-registered run.* Metrics named but not defined: 29% of figures right on plain main, 92% with the tool (first three cases); 100% on three new companies, the same as a one-page definitions sheet ([RESULT](experiments/007-valuation/RESULT.md)) |
 | Glossary | Context | Financial definitions (ROIC, earnings yield, roundabout ratio) the agent can read | Candidate | |
 | Unit / integration / e2e tests | Feedback | Numeric fact-check that recomputes the ratios the verdict cites and compares them with `financials.csv` | Candidate | |
 
